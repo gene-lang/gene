@@ -1,0 +1,555 @@
+# An independent, named-variable reference checker.
+#
+# This is **not** part of the trusted core and is never imported by `src/`. Its
+# job is to catch de Bruijn mistakes in the kernel: it represents binders by
+# unique names, keeps named typing contexts, and implements capture-avoiding
+# substitution with explicit renaming. Typing and conversion are reimplemented
+# here rather than shared with the kernel (§7.3).
+#
+# The differential spec compares the two implementations on fixed fixtures,
+# single-edit variants, and a small type-directed generator.
+
+(mod reference_checker
+  @doc "Independent named-variable type checker for differential testing")
+
+(type RReject : Error)
+
+(type RInconclusive : Error
+  ^props {^used Int})
+
+(var r_steps 0)
+
+(fn r_reset []
+  (set r_steps 0))
+
+(fn tick []
+  (set r_steps (+ r_steps 1))
+  (if (> r_steps 300000)
+    (fail (RInconclusive ^_msg "reference checker work bound exhausted" ^used r_steps))))
+
+# ---------------------------------------------------------------------------
+# Named term constructors
+# ---------------------------------------------------------------------------
+#
+#   (RSort u)                      universe level
+#   (RVar "x")                     named binder reference
+#   (RConst "Math.x")              global constant
+#   (RApp f a)
+#   (RLam ^b "x" A B)              binder name in the ^b property
+#   (RPi ^b "x" A B)
+#   (RLet ^b "x" A V B)
+
+(fn r_sort [level : Int] `(RSort %level))
+
+(fn r_var [name : Str] `(RVar %name))
+
+(fn r_const [name : Str] `(RConst %name))
+
+(fn r_app [func, arg] `(RApp %func %arg))
+
+(fn r_lam [name : Str, domain, body] `(RLam ^b %name %domain %body))
+
+(fn r_pi [name : Str, domain, body] `(RPi ^b %name %domain %body))
+
+(fn r_let [name : Str, domain, value, body] `(RLet ^b %name %domain %value %body))
+
+(fn r_tag [term] : Str
+  ($to_str ($head term)))
+
+(fn r_binder [term] : Str
+  (let props ($props term))
+  (?? props/b "?"))
+
+(fn reject [message : Str] : Nil
+  (fail (RReject ^_msg message)))
+
+# ---------------------------------------------------------------------------
+# Conversion from canonical IR and from raw hinted data
+# ---------------------------------------------------------------------------
+
+(fn from_core [term] : Node
+  (from_core_named term []))
+
+(fn from_core_named [term, names : (List Str)] : Node
+  (let tag ($to_str ($head term)))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" (r_sort (kids .get 0)))
+    (when "Var"
+      (let index (kids .get 0))
+      (if (>= index ($size names))
+        (then (reject ($to_str "reference checker: unbound index " index)))
+        (else (r_var (names .get index)))))
+    (when "Const" (r_const (kids .get 0)))
+    (when "App" (r_app (from_core_named (kids .get 0) names)
+                       (from_core_named (kids .get 1) names)))
+    (when "Lam"
+      (let name (pick_name (binder_hint term) ($size names) names))
+      (let domain (from_core_named (kids .get 0) names))
+      (let body (from_core_named (kids .get 1) [name names...]))
+      (r_lam name domain body))
+    (when "Pi"
+      (let name (pick_name (binder_hint term) ($size names) names))
+      (let domain (from_core_named (kids .get 0) names))
+      (let body (from_core_named (kids .get 1) [name names...]))
+      (r_pi name domain body))
+    (when "Let"
+      (let name (pick_name (binder_hint term) ($size names) names))
+      (let domain (from_core_named (kids .get 0) names))
+      (let value (from_core_named (kids .get 1) names))
+      (let body (from_core_named (kids .get 2) [name names...]))
+      (r_let name domain value body))
+    (else (reject ($to_str "reference checker: unknown tag " tag)))))
+
+# Convert raw declaration data (de Bruijn + optional hints) to named terms.
+# This deliberately duplicates the kernel's binder bookkeeping.
+(fn from_raw [raw] : Node
+  (from_raw_named raw []))
+
+(fn from_raw_named [raw, names : (List Str)] : Node
+  (let tag ($to_str ($head raw)))
+  (let kids ($body raw))
+  (match tag
+    (when "Sort" (r_sort (kids .get 0)))
+    (when "Var"
+      (let index (kids .get 0))
+      (if (>= index ($size names))
+        (then (reject ($to_str "reference checker: unbound index " index)))
+        (else (r_var (names .get index)))))
+    (when "Const" (r_const (kids .get 0)))
+    (when "App" (r_app (from_raw_named (kids .get 0) names)
+                       (from_raw_named (kids .get 1) names)))
+    (when "Lam"
+      (let name (pick_name (binder_hint raw) ($size names) names))
+      (let domain (from_raw_named (kids .get 0) names))
+      (let body (from_raw_named (kids .get 1) [name names...]))
+      (r_lam name domain body))
+    (when "Pi"
+      (let name (pick_name (binder_hint raw) ($size names) names))
+      (let domain (from_raw_named (kids .get 0) names))
+      (let body (from_raw_named (kids .get 1) [name names...]))
+      (r_pi name domain body))
+    (when "Let"
+      (let name (pick_name (binder_hint raw) ($size names) names))
+      (let domain (from_raw_named (kids .get 0) names))
+      (let value (from_raw_named (kids .get 1) names))
+      (let body (from_raw_named (kids .get 2) [name names...]))
+      (r_let name domain value body))
+    (else (reject ($to_str "reference checker: unknown tag " tag)))))
+
+(fn binder_hint [term] : Str
+  (let props ($props term))
+  (let hint (?? props/hint nil))
+  (if ($present? hint) hint ""))
+
+# Keep every binder name unique so lookup and substitution stay simple even when
+# two binders carry the same display hint.
+(fn pick_name [hint : Str, depth : Int, names : (List Str)] : Str
+  (var base (if (== hint "") ($to_str "x" depth) hint))
+  (var candidate base)
+  (var suffix 0)
+  (while ($contains? names candidate)
+    (set suffix (+ suffix 1))
+    (set candidate ($to_str base "#" suffix)))
+  candidate)
+
+# ---------------------------------------------------------------------------
+# Reduction (named)
+# ---------------------------------------------------------------------------
+
+(fn r_whnf [environment : (List Any), term] : Node
+  (tick)
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" term)
+    (when "RVar" term)
+    (when "RLam" term)
+    (when "RPi" term)
+    (when "RConst"
+      (let entry (r_env_lookup environment (kids .get 0)))
+      (if (&& ($present? entry) entry/reducible)
+        (then (r_whnf environment entry/value))
+        (else term)))
+    (when "RLet"
+      (r_whnf environment
+              (r_subst (r_binder term) (kids .get 1) (kids .get 2))))
+    (when "RApp"
+      (let reduced (r_whnf environment (kids .get 0)))
+      (if (== (r_tag reduced) "RLam")
+        (then
+          (r_whnf environment
+                  (r_subst (r_binder reduced) (kids .get 1)
+                           (($body reduced) .get 1))))
+        (else (r_app reduced (kids .get 1)))))
+    (else (reject ($to_str "reference checker: whnf on " tag)))))
+
+(fn r_normalize [environment : (List Any), term] : Node
+  (tick)
+  (let reduced (r_whnf environment term))
+  (let tag (r_tag reduced))
+  (let kids ($body reduced))
+  (match tag
+    (when "RSort" reduced)
+    (when "RVar" reduced)
+    (when "RConst" reduced)
+    (when "RLam"
+      (r_lam (r_binder reduced)
+             (r_normalize environment (kids .get 0))
+             (r_normalize environment (kids .get 1))))
+    (when "RPi"
+      (r_pi (r_binder reduced)
+            (r_normalize environment (kids .get 0))
+            (r_normalize environment (kids .get 1))))
+    (when "RApp"
+      (r_app (r_normalize environment (kids .get 0))
+             (r_normalize environment (kids .get 1))))
+    (when "RLet"
+      (r_normalize environment
+                   (r_subst (r_binder reduced) (kids .get 1) (kids .get 2))))
+    (else (reject ($to_str "reference checker: normalize on " tag)))))
+
+(fn r_def_eq [environment : (List Any), left, right] : Bool
+  (if (r_equal left right)
+    (then true)
+    (else (r_equal (r_normalize environment left)
+                   (r_normalize environment right)))))
+
+# Structural equality modulo alpha-renaming.
+#
+# Binder names are unique inside one term, but two alpha-equivalent terms that
+# were built at different depths (a type and its shifted copy) may still use
+# different names, so comparison carries a rename map.
+(fn r_equal [left, right] : Bool
+  (r_equal_renamed left right []))
+
+(fn r_equal_renamed [left, right, renames : (List Any)] : Bool
+  (tick)
+  (if (! (== (r_tag left) (r_tag right)))
+    (then false)
+    (else
+      (let tag (r_tag left))
+      (let left_kids ($body left))
+      (let right_kids ($body right))
+      (if (== tag "RVar")
+        (then (== (r_resolve (left_kids .get 0) renames) (right_kids .get 0)))
+        (elif (|| (== tag "RSort") (== tag "RConst"))
+          (== (left_kids .get 0) (right_kids .get 0)))
+        (elif (== tag "RApp")
+          (&& (r_equal_renamed (left_kids .get 0) (right_kids .get 0) renames)
+              (r_equal_renamed (left_kids .get 1) (right_kids .get 1) renames)))
+        (elif (|| (== tag "RLam") (== tag "RPi"))
+          (&& (r_equal_renamed (left_kids .get 0) (right_kids .get 0) renames)
+              (r_equal_renamed (left_kids .get 1) (right_kids .get 1)
+                               (r_extend_renames renames
+                                                 (r_binder left)
+                                                 (r_binder right)))))
+        (elif (== tag "RLet")
+          (&& (r_equal_renamed (left_kids .get 0) (right_kids .get 0) renames)
+              (&& (r_equal_renamed (left_kids .get 1) (right_kids .get 1) renames)
+                  (r_equal_renamed (left_kids .get 2) (right_kids .get 2)
+                                   (r_extend_renames renames
+                                                     (r_binder left)
+                                                     (r_binder right))))))
+        (else false)))))
+
+# Resolve a name through the rename map, transitivity included.
+(fn r_resolve [name : Str, renames : (List Any)] : Str
+  (var current name)
+  (var changed true)
+  (while changed
+    (set changed false)
+    (for pair in renames
+      (if (&& (== (pair .get 0) current) (!= (pair .get 1) current))
+        (then
+          (set current (pair .get 1))
+          (set changed true)))))
+  current)
+
+(fn r_extend_renames [renames : (List Any), from : Str, to : Str] : (List Any)
+  [[from to] renames...])
+
+# ---------------------------------------------------------------------------
+# Substitution (named, capture-avoiding)
+# ---------------------------------------------------------------------------
+
+(fn r_subst [name : Str, replacement, term] : Node
+  (tick)
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" term)
+    (when "RConst" term)
+    (when "RVar"
+      (if (== (kids .get 0) name) replacement term))
+    (when "RApp"
+      (r_app (r_subst name replacement (kids .get 0))
+             (r_subst name replacement (kids .get 1))))
+    (when "RLam" (r_subst_under_binder name replacement term 1))
+    (when "RPi" (r_subst_under_binder name replacement term 1))
+    (when "RLet"
+      # The let value is in scope; the let body is under the binder.
+      (let domain (r_subst name replacement (kids .get 0)))
+      (let value (r_subst name replacement (kids .get 1)))
+      (let body (r_subst_under_body name replacement (kids .get 2) (r_binder term)))
+      (r_let (r_binder term) domain value body))
+    (else (reject ($to_str "reference checker: subst on " tag)))))
+
+(fn r_subst_under_binder [name : Str, replacement, term, body_index : Int] : Node
+  (let kids ($body term))
+  (let binder (r_binder term))
+  (let domain (r_subst name replacement (kids .get 0)))
+  (let body (r_subst_under_body name replacement
+                                 (kids .get body_index) binder))
+  (let tag (r_tag term))
+  (if (== tag "RLam")
+    (then (r_lam binder domain body))
+    (elif (== tag "RPi")
+      (r_pi binder domain body))
+    (else (r_let binder domain (r_subst name replacement (kids .get 1)) body))))
+
+# Substitute into a binder body. If the binder name collides with the
+# replacement's free names, rename the binder first (capture avoidance).
+(fn r_subst_under_body [name : Str, replacement, body, binder : Str] : Node
+  (if (== binder name)
+    (then body)
+    (elif ($contains? (r_free_names replacement) binder)
+      (let fresh (fresh_name binder body))
+      (let renamed (r_subst binder (r_var fresh) body))
+      (r_subst name replacement renamed))
+    (else (r_subst name replacement body))))
+
+(fn fresh_name [binder : Str, term] : Str
+  (var candidate ($to_str binder "'"))
+  (var all (r_all_names term))
+  (while ($contains? all candidate)
+    (set candidate ($to_str candidate "'")))
+  candidate)
+
+(fn r_free_names [term] : (List Str)
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" [])
+    (when "RConst" [])
+    (when "RVar" [(kids .get 0)])
+    (when "RApp"
+      [(r_free_names (kids .get 0))... (r_free_names (kids .get 1))...])
+    (when "RLam"
+      (r_without [(r_free_names (kids .get 0))...
+                  (r_free_names (kids .get 1))...]
+                 (r_binder term)))
+    (when "RPi"
+      (r_without [(r_free_names (kids .get 0))...
+                  (r_free_names (kids .get 1))...]
+                 (r_binder term)))
+    (when "RLet"
+      (r_without [(r_free_names (kids .get 0))...
+                  (r_free_names (kids .get 1))...
+                  (r_free_names (kids .get 2))...]
+                 (r_binder term)))
+    (else [])))
+
+(fn r_without [names : (List Str), binder : Str] : (List Str)
+  ($filter names (fn [name] (!= name binder))))
+
+(fn r_all_names [term] : (List Str)
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" [])
+    (when "RConst" [])
+    (when "RVar" [(kids .get 0)])
+    (when "RApp" [(r_all_names (kids .get 0))... (r_all_names (kids .get 1))...])
+    (when "RLam"
+      [(r_binder term) (r_all_names (kids .get 0))... (r_all_names (kids .get 1))...])
+    (when "RPi"
+      [(r_binder term) (r_all_names (kids .get 0))... (r_all_names (kids .get 1))...])
+    (when "RLet"
+      [(r_binder term) (r_all_names (kids .get 0))...
+       (r_all_names (kids .get 1))... (r_all_names (kids .get 2))...])
+    (else [])))
+
+# ---------------------------------------------------------------------------
+# Type checking (named)
+# ---------------------------------------------------------------------------
+
+(fn r_env_lookup [environment : (List Any), name : Str] : Map?
+  (var result nil)
+  (for entry in environment
+    (if (&& ($absent? result) (== entry/name name))
+      (set result entry)))
+  result)
+
+(fn r_context_type [context : (List Any), name : Str] : Node
+  (var result nil)
+  (var index 0)
+  (while (&& ($absent? result) (< index ($size context)))
+    (let entry (context .get index))
+    (if (== (entry .get 0) name)
+      (set result (entry .get 1)))
+    (set index (+ index 1)))
+  (if ($present? result)
+    (then result)
+    (else (reject ($to_str "reference checker: unbound name " name)))))
+
+(fn r_sort_level [environment : (List Any), term] : Int
+  (let reduced (r_whnf environment term))
+  (if (== (r_tag reduced) "RSort")
+    (then (($body reduced) .get 0))
+    (else (reject "reference checker: expected a sort"))))
+
+(fn r_pi_parts [environment : (List Any), term] : (List Any)
+  (let reduced (r_whnf environment term))
+  (if (== (r_tag reduced) "RPi")
+    (then [(r_binder reduced) ($body reduced)])
+    (else (reject "reference checker: expected a Pi"))))
+
+(fn r_infer [environment : (List Any), context : (List Any), term] : Node
+  (tick)
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" (r_sort (+ (kids .get 0) 1)))
+    (when "RVar" (r_context_type context (kids .get 0)))
+    (when "RConst"
+      (let entry (r_env_lookup environment (kids .get 0)))
+      (if ($present? entry)
+        (then entry/type)
+        (else (reject ($to_str "reference checker: unknown constant "
+                               (kids .get 0))))))
+    (when "RPi"
+      (let domain_level
+        (r_sort_level environment (r_infer environment context (kids .get 0))))
+      (let codomain_level
+        (r_sort_level environment
+                      (r_infer environment
+                               [[(r_binder term) (kids .get 0)] context...]
+                               (kids .get 1))))
+      (r_sort (if (== codomain_level 0) 0
+                 ($math/max domain_level codomain_level))))
+    (when "RLam"
+      (r_sort_level environment (r_infer environment context (kids .get 0)))
+      (let extended [[(r_binder term) (kids .get 0)] context...])
+      (r_pi (r_binder term)
+            (kids .get 0)
+            (r_infer environment extended (kids .get 1))))
+    (when "RApp"
+      (let pi_info (r_pi_parts environment
+                               (r_infer environment context (kids .get 0))))
+      (let binder (pi_info .get 0))
+      (let parts (pi_info .get 1))
+      (r_check environment context (kids .get 1) (parts .get 0))
+      (r_subst binder (kids .get 1) (parts .get 1)))
+    (when "RLet"
+      (r_sort_level environment (r_infer environment context (kids .get 0)))
+      (r_check environment context (kids .get 1) (kids .get 0))
+      (let contractum (r_subst (r_binder term) (kids .get 1) (kids .get 2)))
+      (r_infer environment context contractum))
+    (else (reject ($to_str "reference checker: infer on " tag)))))
+
+(fn r_check [environment : (List Any), context : (List Any), term, expected] : Nil
+  (if (== (r_tag term) "RLam")
+    (then
+      (let kids ($body term))
+      (r_sort_level environment (r_infer environment context (kids .get 0)))
+      (let expected_info (r_pi_parts environment expected))
+      (let expected_domain ((expected_info .get 1) .get 0))
+      (let expected_codomain ((expected_info .get 1) .get 1))
+      (if (! (r_def_eq environment (kids .get 0) expected_domain))
+        (then (reject "reference checker: annotation mismatch"))
+        (else nil))
+      (let extended [[(r_binder term) expected_domain] context...])
+      (r_check environment extended (kids .get 1) expected_codomain))
+    (else
+      (let actual (r_infer environment context term))
+      (if (! (r_def_eq environment actual expected))
+        (then (reject "reference checker: type mismatch"))
+        (else nil)))))
+
+# ---------------------------------------------------------------------------
+# Library replay
+# ---------------------------------------------------------------------------
+
+(fn admission_entry [kind : Str, name : Str, named_type, named_value,
+                     reducible] : Map
+  {^name name
+   ^kind kind
+   ^type named_type
+   ^value named_value
+   ^reducible (&& (== kind "definition") (== reducible true))})
+
+# Admit declarations in order, returning the reference environment.
+(fn reference_environment [declarations] : (List Any)
+  (r_reset)
+  (var environment [])
+  (for declaration in declarations
+    (let props ($props declaration))
+    (let kind (?? props/kind ""))
+    (let name (?? props/name ""))
+    (if (! (|| (== kind "definition") (== kind "theorem")))
+      (then (reject ($to_str "reference checker: bad kind " kind))))
+    (if ($present? (r_env_lookup environment name))
+      (then (reject ($to_str "reference checker: duplicate " name))))
+    (let named_type (from_raw (?? props/type nil)))
+    (let named_value (from_raw (?? props/value nil)))
+    (let level (r_sort_level environment (r_infer environment [] named_type)))
+    (if (&& (== kind "theorem") (!= level 0))
+      (then (reject ($to_str "reference checker: theorem " name " is not a proposition"))))
+    (r_check environment [] named_value named_type)
+    (set environment
+         [(admission_entry kind name named_type named_value
+                           (?? props/reducible false))
+          environment...]))
+  environment)
+
+# `(RChecked ^names [...])` or `(RRejected ^message "...")`.
+(fn reference_check_library [declarations] : Node
+  (try
+    (let environment (reference_environment declarations))
+    (var index (- ($size environment) 1))
+    (var ordered [])
+    (while (>= index 0)
+      (let entry (environment .get index))
+      (set ordered [entry/name ordered...])
+      (set index (- index 1)))
+    `(RChecked ^names %ordered)
+    catch RReject
+      (let text ($err .message))
+      `(RRejected ^message %text)
+    catch RInconclusive
+      (let used $err/used)
+      `(RInconclusive ^used %used)))
+
+# Infer the type of a closed named term under a reference environment.
+(fn reference_infer [declarations, named_term] : Node
+  (r_infer (reference_environment declarations) [] named_term))
+
+# Convert a named term back to canonical IR, for comparison with kernel output.
+(fn to_core [term] : Node
+  (to_core_named term []))
+
+(fn to_core_named [term, names : (List Str)] : Node
+  (let tag (r_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "RSort" `(Sort %(kids .get 0)))
+    (when "RVar" `(Var %(name_index (kids .get 0) names 0)))
+    (when "RConst" `(Const %(kids .get 0)))
+    (when "RApp" `(App %(to_core_named (kids .get 0) names)
+                        %(to_core_named (kids .get 1) names)))
+    (when "RLam" `(Lam %(to_core_named (kids .get 0) names)
+                        %(to_core_named (kids .get 1) [(r_binder term) names...])))
+    (when "RPi" `(Pi %(to_core_named (kids .get 0) names)
+                      %(to_core_named (kids .get 1) [(r_binder term) names...])))
+    (when "RLet" `(Let %(to_core_named (kids .get 0) names)
+                        %(to_core_named (kids .get 1) names)
+                        %(to_core_named (kids .get 2) [(r_binder term) names...])))
+    (else (reject ($to_str "reference checker: to_core on " tag)))))
+
+(fn name_index [name : Str, names : (List Str), index : Int] : Int
+  (if (== index ($size names))
+    (then (reject ($to_str "reference checker: unbound name " name)))
+    (elif (== (names .get index) name)
+      index)
+    (else (name_index name names (+ index 1)))))

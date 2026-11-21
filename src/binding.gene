@@ -1,0 +1,200 @@
+# Capture-avoiding shifting, substitution, and scope checking.
+#
+# This is the highest-risk part of the trusted core (§5.4), so the rules are
+# implemented literally as the design states them, with no cleverness:
+#
+#   shift(delta, cutoff, t) increases or decreases every *free* de Bruijn index
+#   k >= cutoff by delta. Under Pi, Lam, and Let only the body raises the cut.
+#
+#   subst(j, s, Var k) = s when k == j, and Var k otherwise. It deliberately
+#   does NOT decrement indices greater than j. Crossing a binder increments j
+#   and shifts the replacement by 1; `subst_top` removes the binder and shifts
+#   the whole result down by 1.
+#
+# Every walk charges the shared deterministic budget, so substitution work is
+# observable and bounded exactly like reduction (§5.1). Nothing here looks at
+# properties or metadata: these functions take validated core trees.
+
+(mod math_binding
+  @doc "Capture-avoiding shifting, substitution, and scope checking")
+
+(import [head_tag] ^from "./data")
+(import [KernelRejection Budget charge] ^from "./errors")
+(import [app_term lam_term pi_term let_term var_term] ^from "./term")
+(import [env_has] ^from "./environment")
+
+# ---------------------------------------------------------------------------
+# Shifting
+# ---------------------------------------------------------------------------
+
+# Shift the free indices of `term` by `delta` at `cutoff`, returning a frozen
+# term. `delta` may be negative; a result below zero is a definitive error.
+(fn shift [delta : Int, cutoff : Int, term, budget : Budget] : Node
+  ($freeze (shift_walk delta cutoff term budget)))
+
+(fn shift_walk [delta : Int, cutoff : Int, term, budget : Budget] : Node
+  (charge budget 1)
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" term)
+    (when "Const" term)
+    (when "Var"
+      (shift_var delta cutoff (kids .get 0)))
+    (when "App"
+      (app_term (shift_walk delta cutoff (kids .get 0) budget)
+                (shift_walk delta cutoff (kids .get 1) budget)))
+    (when "Lam"
+      (lam_term (shift_walk delta cutoff (kids .get 0) budget)
+                (shift_walk delta (+ cutoff 1) (kids .get 1) budget)))
+    (when "Pi"
+      (pi_term (shift_walk delta cutoff (kids .get 0) budget)
+               (shift_walk delta (+ cutoff 1) (kids .get 1) budget)))
+    (when "Let"
+      (let_term (shift_walk delta cutoff (kids .get 0) budget)
+                (shift_walk delta cutoff (kids .get 1) budget)
+                (shift_walk delta (+ cutoff 1) (kids .get 2) budget)))
+    (else
+      (fail (KernelRejection
+              ^_msg ($to_str "shift received a non-core term tag: " tag)
+              ^code "E_BINDING"
+              ^stage "binding"
+              ^path []
+              ^detail tag
+              ^expected "a validated core term"
+              ^actual tag)))))
+
+(fn shift_var [delta : Int, cutoff : Int, index : Int] : Node
+  (if (< index cutoff)
+    (then (var_term index))
+    (else
+      (let shifted (+ index delta))
+      (if (< shifted 0)
+        (then
+          (fail (KernelRejection
+                  ^_msg ($to_str "shift would make index " index " negative with delta " delta)
+                  ^code "E_BINDING"
+                  ^stage "binding"
+                  ^path []
+                  ^detail "shift"
+                  ^expected "a nonnegative index"
+                  ^actual ($to_str shifted))))
+        (else (var_term shifted))))))
+
+# ---------------------------------------------------------------------------
+# Substitution
+# ---------------------------------------------------------------------------
+
+# Substitute `replacement` for index `offset` in `term`.
+#
+# Indices greater than `offset` are left alone; only `subst_top` removes a
+# binder and shifts the result down.
+(fn subst [offset : Int, replacement, term, budget : Budget] : Node
+  ($freeze (subst_walk offset replacement term budget)))
+
+(fn subst_walk [offset : Int, replacement, term, budget : Budget] : Node
+  (charge budget 1)
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" term)
+    (when "Const" term)
+    (when "Var"
+      (if (== (kids .get 0) offset)
+        replacement
+        term))
+    (when "App"
+      (app_term (subst_walk offset replacement (kids .get 0) budget)
+                (subst_walk offset replacement (kids .get 1) budget)))
+    (when "Lam"
+      (lam_term (subst_walk offset replacement (kids .get 0) budget)
+                (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
+                            (kids .get 1) budget)))
+    (when "Pi"
+      (pi_term (subst_walk offset replacement (kids .get 0) budget)
+               (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
+                           (kids .get 1) budget)))
+    (when "Let"
+      (let_term (subst_walk offset replacement (kids .get 0) budget)
+                (subst_walk offset replacement (kids .get 1) budget)
+                (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
+                            (kids .get 2) budget)))
+    (else
+      (fail (KernelRejection
+              ^_msg ($to_str "subst received a non-core term tag: " tag)
+              ^code "E_BINDING"
+              ^stage "binding"
+              ^path []
+              ^detail tag
+              ^expected "a validated core term"
+              ^actual tag)))))
+
+# Remove one binder: substitute `replacement` for index 0 and shift the result
+# down by one. This is the only operation that decrements indices.
+(fn subst_top [replacement, body, budget : Budget] : Node
+  (let lifted (shift_walk 1 0 replacement budget))
+  (let replaced (subst_walk 0 lifted body budget))
+  ($freeze (shift_walk -1 0 replaced budget)))
+
+# ---------------------------------------------------------------------------
+# Scope checking
+# ---------------------------------------------------------------------------
+
+# Walk the whole core tree, including subterms that reduction could later erase,
+# and verify that every local index is bound and every constant exists in the
+# current environment (§5.1, §7.2.10).
+(fn scope_check [environment : (List Any), depth : Int, term,
+                 budget : Budget] : Nil
+  (charge budget 1)
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" nil)
+    (when "Var"
+      (scope_check_var depth (kids .get 0)))
+    (when "Const"
+      (scope_check_const environment (kids .get 0)))
+    (when "App"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment depth (kids .get 1) budget))
+    (when "Lam"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment (+ depth 1) (kids .get 1) budget))
+    (when "Pi"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment (+ depth 1) (kids .get 1) budget))
+    (when "Let"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment depth (kids .get 1) budget)
+      (scope_check environment (+ depth 1) (kids .get 2) budget))
+    (else
+      (fail (KernelRejection
+              ^_msg ($to_str "scope check received a non-core term tag: " tag)
+              ^code "E_BINDING"
+              ^stage "binding"
+              ^path []
+              ^detail tag
+              ^expected "a validated core term"
+              ^actual tag)))))
+
+(fn scope_check_var [depth : Int, index : Int] : Nil
+  (if (>= index depth)
+    (fail (KernelRejection
+            ^_msg ($to_str "unbound variable index " index " at binder depth " depth)
+            ^code "E_UNBOUND"
+            ^stage "scope"
+            ^path []
+            ^detail "Var"
+            ^expected ($to_str "an index below " depth)
+            ^actual ($to_str index)))))
+
+(fn scope_check_const [environment : (List Any), name : Str] : Nil
+  (if (! (env_has environment name))
+    (fail (KernelRejection
+            ^_msg $"unknown constant ${name}"
+            ^code "E_UNKNOWN_CONST"
+            ^stage "scope"
+            ^path []
+            ^detail name
+            ^expected "a declaration admitted earlier in the library"
+            ^actual name))))

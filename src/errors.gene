@@ -1,0 +1,114 @@
+# Deterministic limits, work budgets, and structured kernel diagnostics.
+#
+# Everything the trusted kernel can fail with is one of two Gene errors:
+#
+#   * `KernelRejection` means a definitive verdict: the input is not a
+#     well-formed term, refers to an unknown constant, is ill-typed, or is not
+#     admitted by the declaration rules. The properties name the stable error
+#     code, the failing stage, the path into the input form, and display
+#     strings for the expected/actual values.
+#   * `KernelInconclusive` means a deterministic limit stopped the judgment
+#     before it was established. It is never a verdict about the input.
+#
+# Both are raised internally and converted to ordinary data results by the
+# public API in `api.gene`. The design's normative rule (§5.1) is that a limit
+# reached before a required judgment is established propagates as
+# `Inconclusive`; a definitive failure returns `Rejected`.
+#
+# Limits are work units, never clocks. The same input, environment, and limits
+# always produce the same result. See `docs/implementation-notes.md`.
+
+(mod math_errors
+  @doc "Deterministic limits, work budgets, and structured kernel diagnostics")
+
+# ---------------------------------------------------------------------------
+# Limits
+# ---------------------------------------------------------------------------
+
+(type Limits
+  @doc "Deterministic per-declaration and per-query resource limits"
+  ^props {^fuel Int ^max_nodes Int ^max_depth Int})
+
+# The prototype defaults. Callers may lower any field to force `Inconclusive`.
+(fn default_limits [] : Limits
+  (Limits ^fuel 400000 ^max_nodes 20000 ^max_depth 200))
+
+# Build explicit limits; every field must be a positive integer.
+(fn make_limits [^fuel : Int = 400000, ^max_nodes : Int = 20000,
+                 ^max_depth : Int = 200] : Limits
+  (limit_field "fuel" fuel)
+  (limit_field "max_nodes" max_nodes)
+  (limit_field "max_depth" max_depth)
+  (Limits ^fuel fuel ^max_nodes max_nodes ^max_depth max_depth))
+
+(fn limit_field [name : Str, value : Int] : Nil
+  (if (<= value 0)
+    (fail (KernelRejection
+            ^_msg $"limit ${name} must be a positive integer, got ${value}"
+            ^code "E_LIMIT"
+            ^stage "input"
+            ^path []
+            ^detail name
+            ^actual ($to_str value)))))
+
+# ---------------------------------------------------------------------------
+# Budget
+# ---------------------------------------------------------------------------
+
+(type Budget
+  @doc "One mutable, deterministic work counter shared by a single judgment"
+  ^props {^remaining Int ^nodes Int ^max_nodes Int})
+
+# Create the single fuel counter that one declaration or query uses.
+(fn new_budget [limits : Limits] : Budget
+  (Budget ^remaining limits/fuel ^nodes 0 ^max_nodes limits/max_nodes))
+
+# Spend deterministic fuel. Exhaustion raises `KernelInconclusive`.
+(fn charge [budget : Budget, amount : Int] : Nil
+  (set budget/remaining (- budget/remaining amount))
+  (if (< budget/remaining 0)
+    (fail (KernelInconclusive
+            ^_msg "deterministic fuel exhausted"
+            ^limit "fuel"
+            ^used budget/remaining))))
+
+# Spend one fuel unit and one input-node slot for schema validation.
+(fn charge_node [budget : Budget] : Nil
+  (charge budget 1)
+  (set budget/nodes (+ budget/nodes 1))
+  (if (> budget/nodes budget/max_nodes)
+    (fail (KernelInconclusive
+            ^_msg $"input exceeds the node-count limit (${budget/max_nodes})"
+            ^limit "max_nodes"
+            ^used budget/nodes))))
+
+(fn remaining [budget : Budget] : Int
+  budget/remaining)
+
+# ---------------------------------------------------------------------------
+# Diagnostics
+# ---------------------------------------------------------------------------
+
+(type KernelRejection : Error
+  @doc "Definitive negative verdict raised inside the kernel"
+  ^props {^code Str ^stage Str ^path (List Int) ^part Str? ^expected Str?
+          ^actual Str? ^detail Str? ^term Str?})
+
+(type KernelInconclusive : Error
+  @doc "A deterministic limit stopped the judgment before it was established"
+  ^props {^limit Str ^used Int})
+
+(fn reject [code : Str, stage : Str, message : Str] : Nil
+  (fail (KernelRejection ^_msg message ^code code ^stage stage ^path [])))
+
+(fn reject_at [code : Str, stage : Str, path : (List Int), message : Str] : Nil
+  (fail (KernelRejection ^_msg message ^code code ^stage stage ^path path)))
+
+(fn reject_detail [code : Str, stage : Str, path : (List Int), message : Str,
+                   detail : Str, expected : Str, actual : Str] : Nil
+  (fail (KernelRejection
+          ^_msg message ^code code ^stage stage ^path path
+          ^detail detail ^expected expected ^actual actual)))
+
+(fn inconclusive [limit : Str, message : Str, used : Int] : Nil
+  (fail (KernelInconclusive ^_msg message ^limit limit ^used used)))

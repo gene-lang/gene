@@ -1,0 +1,226 @@
+# M3: declaration admission and ordered library replay.
+#
+# The library below is the §4 worked example plus the smallest reusable
+# dependency chain: a definition `Math.p`, and a theorem that cites the opaque
+# `Math.identity` as a constant.
+(import $test [describe it run assert_equal])
+(import [check_library parse_library infer check describe_result is_checked
+         is_rejected is_inconclusive is_inferred is_valid] ^from "../src/api")
+(import [make_limits] ^from "../src/errors")
+
+# §4.2
+(let identity_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.identity"
+     ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+     ^value (Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+
+# A proposition, admitted as a definition. `Math.p : Prop` and its body is the
+# impredicative quantification `Prop → Prop`.
+(let p_decl
+  `(Decl
+     ^kind "definition"
+     ^name "Math.p"
+     ^type (Sort 0)
+     ^value (Pi (Sort 0) (Var 0))))
+
+# §M3: one theorem reusing the previously checked Math.identity as a constant.
+(let id_p_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.id_p"
+     ^type (Pi (Const "Math.p") (Const "Math.p"))
+     ^value (App (Const "Math.identity") (Const "Math.p"))))
+
+# A transparent definition: `Math.prop : Sort 1 := Sort 0`.
+(fn transparent_prop_decl [reducible : Bool = true]
+  `(Decl ^kind "definition" ^name "Math.prop" ^type (Sort 1) ^value (Sort 0)
+         ^reducible %reducible))
+
+(fn outcome [declarations]
+  (let result (check_library declarations))
+  (if (is_checked result)
+    (then "CHECKED")
+    (elif (is_rejected result)
+      ($to_str "REJECTED/" result/code))
+    (else ($to_str "INCONCLUSIVE/" result/limit))))
+
+(fn names_of [declarations]
+  (let result (check_library declarations))
+  (if (is_checked result)
+    (then ($str/join result/names ","))
+    (else (describe_result result))))
+
+(describe "ordered replay"
+  (it "admits the identity theorem from the empty environment" []
+    (assert_equal (names_of [identity_decl]) "Math.identity"))
+
+  (it "admits a dependency chain in order" []
+    (assert_equal (names_of [identity_decl p_decl id_p_decl])
+                  "Math.identity,Math.p,Math.id_p"))
+
+  (it "is deterministic across replays" []
+    (assert_equal (names_of [identity_decl p_decl id_p_decl])
+                  (names_of [identity_decl p_decl id_p_decl])))
+
+  (it "uses the opaque identity theorem by reference" []
+    (let result (infer [identity_decl p_decl id_p_decl]
+                       `(Const "Math.id_p")))
+    ($assert (is_inferred result))
+    (assert_equal result/type_display "Math.p → Math.p")))
+
+(describe "input validation"
+  (it "rejects anything that is not a declaration list" []
+    (assert_equal (outcome nil) "REJECTED/E_LIBRARY")
+    (assert_equal (outcome {^kind "theorem"}) "REJECTED/E_LIBRARY")
+    (assert_equal (outcome `(Checked ^environment [])) "REJECTED/E_LIBRARY")
+    (assert_equal (outcome "declarations") "REJECTED/E_LIBRARY")
+    # A type object is not a list. `is_list List` used to be true, so replay
+    # took the declaration-list branch and a host `size` error escaped.
+    (assert_equal (outcome List) "REJECTED/E_LIBRARY")
+    (assert_equal (outcome Str) "REJECTED/E_LIBRARY")
+    (assert_equal (outcome Int) "REJECTED/E_LIBRARY"))
+
+  (it "rejects type objects before the serialized form path" []
+    (let as_list (parse_library List))
+    ($assert (is_rejected as_list))
+    (assert_equal as_list/code "E_LIBRARY")
+    (let as_text (parse_library Str))
+    ($assert (is_rejected as_text))
+    (assert_equal as_text/code "E_LIBRARY"))
+
+  (it "rejects a declaration wrapper that is not Decl" []
+    (assert_equal (outcome [`(Theorem ^name "Math.x")]) "REJECTED/E_DECLARATION")
+    (assert_equal (outcome [42]) "REJECTED/E_DECLARATION"))
+
+  (it "rejects children on Decl and unknown properties" []
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.x"
+                              ^type (Sort 1) ^value (Sort 0) (Sort 0))])
+                  "REJECTED/E_DECLARATION")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.x"
+                              ^type (Sort 1) ^value (Sort 0) ^trusted true)])
+                  "REJECTED/E_DECLARATION_PROPERTY"))
+
+  (it "rejects missing fields, bad kinds, and unqualified names" []
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.x" ^type (Sort 1))])
+                  "REJECTED/E_DECLARATION_FIELD")
+    (assert_equal (outcome [`(Decl ^kind "lemma" ^name "Math.x"
+                              ^type (Sort 1) ^value (Sort 0))])
+                  "REJECTED/E_DECLARATION_KIND")
+    # §4.4: no axioms in the MVP.
+    (assert_equal (outcome [`(Decl ^kind "axiom" ^name "Math.x"
+                              ^type (Sort 0) ^value (Pi (Sort 0) (Var 0)))])
+                  "REJECTED/E_DECLARATION_KIND")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "x"
+                              ^type (Sort 1) ^value (Sort 0))])
+                  "REJECTED/E_DECLARATION_NAME"))
+
+  (it "rejects ^reducible on a theorem" []
+    (assert_equal (outcome [`(Decl ^kind "theorem" ^name "Math.t"
+                              ^type (Sort 0) ^value (Pi (Sort 0) (Var 0))
+                              ^reducible true)])
+                  "REJECTED/E_DECLARATION_PROPERTY")))
+
+(describe "unknown references"
+  (it "rejects unknown, forward, self, and mutual references" []
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.a"
+                              ^type (Sort 1) ^value (Const "Math.missing"))])
+                  "REJECTED/E_UNKNOWN_CONST")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.a"
+                              ^type (Sort 1) ^value (Const "Math.b"))
+                            `(Decl ^kind "definition" ^name "Math.b"
+                              ^type (Sort 1) ^value (Sort 0))])
+                  "REJECTED/E_UNKNOWN_CONST")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.a"
+                              ^type (Sort 1) ^value (Const "Math.a"))])
+                  "REJECTED/E_UNKNOWN_CONST")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.a"
+                              ^type (Sort 1) ^value (Const "Math.b"))
+                            `(Decl ^kind "definition" ^name "Math.b"
+                              ^type (Sort 1) ^value (Const "Math.a"))])
+                  "REJECTED/E_UNKNOWN_CONST"))
+
+  (it "rejects references in a subterm that reduction would erase" []
+    (assert_equal (outcome [`(Decl ^kind "theorem" ^name "Math.erased"
+                              ^type (Pi (Sort 0) (Var 0))
+                              ^value (Lam (Const "Math.missing") (Var 0)))])
+                  "REJECTED/E_UNKNOWN_CONST")
+    (assert_equal (outcome [`(Decl ^kind "definition" ^name "Math.erased2"
+                              ^type (Sort 1)
+                              ^value (App (Lam (Const "Math.missing") (Sort 0))
+                                          (Sort 0)))])
+                  "REJECTED/E_UNKNOWN_CONST")))
+
+(describe "trust boundaries"
+  (it "ignores a checked claim in metadata" []
+    # The invalid theorem stays rejected even though the file says checked.
+    (assert_equal (outcome [`(Decl @checked "true"
+                              ^kind "theorem" ^name "Math.forged"
+                              ^type (Pi (Sort 0) (Var 0))
+                              ^value (Sort 0))])
+                  "REJECTED/E_TYPE_MISMATCH")
+    # A well-formed declaration with the same metadata is admitted, so the
+    # metadata itself is inert in both directions.
+    (assert_equal (outcome [`(Decl @checked "false"
+                              ^kind "theorem" ^name "Math.identity2"
+                              ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+                              ^value (Lam (Sort 0) (Lam (Var 0) (Var 0))))])
+                  "CHECKED"))
+
+  (it "rejects host values and callables embedded in proof terms" []
+    (let host_thunk (fn [] 1))
+    (let forged `(Decl ^kind "definition" ^name "Math.host"
+                       ^type (Sort 1) ^value (App (Sort 0) %host_thunk)))
+    (assert_equal (outcome [forged]) "REJECTED/E_NOT_TERM")
+    (let cell ($cell 1))
+    (let forged_cell `(Decl ^kind "definition" ^name "Math.host2"
+                             ^type (Sort 1) ^value (App (Sort 0) %cell)))
+    (assert_equal (outcome [forged_cell]) "REJECTED/E_NOT_TERM")))
+
+(describe "Let and transparency"
+  (it "admits a Let whose body uses the local definition" []
+    # §7.1.11: with an opaque x, the argument would not check. Through zeta the
+    # body's application checks the proposition against Sort 0 and the term has
+    # type Sort 0.
+    (let let_decl
+      `(Decl
+         ^kind "definition"
+         ^name "Math.local"
+         ^type (Sort 0)
+         ^value (Let (Sort 1) (Sort 0)
+                     (App (Lam (Var 0) (Var 0)) (Pi (Sort 0) (Var 0))))))
+    (assert_equal (outcome [let_decl]) "CHECKED")
+    (let result (infer [] let_decl/value))
+    ($assert (is_inferred result))
+    (assert_equal result/type_display "Prop"))
+
+  (it "uses a transparent definition in conversion and not an opaque one" []
+    (let lambda_over_prop `(Lam (Const "Math.prop") (Var 0)))
+    # The annotation is Math.prop, which unfolds to Sort 0. The codomain stays
+    # opaque so the body's inferred Sort 0 only matches it through delta.
+    (let expected `(Pi (Sort 0) (Const "Math.prop")))
+    (let transparent (check [(transparent_prop_decl)] lambda_over_prop expected))
+    ($assert (is_valid transparent))
+    (let opaque (check [(transparent_prop_decl false)] lambda_over_prop expected))
+    ($assert (is_rejected opaque))
+    (assert_equal opaque/code "E_ANNOTATION"))
+
+  (it "does not use an opaque definition in conversion" []
+    # A non-reducible definition is opaque, so it cannot satisfy a delta match.
+    (let defn `(Decl ^kind "definition" ^name "Math.prop"
+                  ^type (Sort 1) ^value (Sort 0) ^reducible false))
+    (let result (check [defn] `(Lam (Const "Math.prop") (Var 0))
+                       `(Pi (Sort 0) (Const "Math.prop"))))
+    ($assert (is_rejected result))))
+
+(describe "limits"
+  (it "propagates an inconclusive admission through replay" []
+    (let tight (make_limits ^fuel 3))
+    (let result (check_library [identity_decl p_decl id_p_decl] tight))
+    ($assert (is_inconclusive result))
+    (assert_equal result/limit "fuel")))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

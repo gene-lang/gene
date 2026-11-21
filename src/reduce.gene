@@ -1,0 +1,126 @@
+# Weak-head normalization, full normalization, and definitional equality.
+#
+# The only conversion rules in v0 are (§5.5):
+#
+#   β: App (Lam A body) arg --> subst_top(arg, body)
+#   δ: Const name           --> checked reducible definition body
+#   ζ: Let A value body     --> subst_top(value, body)
+#
+# There is no eta, no proof irrelevance, no iota reduction, and no recursion.
+# Delta unfolding follows declaration order, which is acyclic by construction,
+# so reduction terminates; the shared budget is still enforced so that *work* is
+# bounded and `Inconclusive` is deterministic.
+#
+# These functions are only called on terms the kernel already established to be
+# well typed. An unexpected constructor therefore indicates an internal bug, not
+# hostile input, and is reported as a definitive rejection.
+
+(mod math_reduce
+  @doc "Weak-head normalization, full normalization, and definitional equality")
+
+(import [head_tag] ^from "./data")
+(import [KernelRejection Budget charge] ^from "./errors")
+(import [app_term lam_term pi_term structural_equal] ^from "./term")
+(import [subst_top] ^from "./binding")
+(import [env_lookup] ^from "./environment")
+
+# ---------------------------------------------------------------------------
+# Weak-head normalization
+# ---------------------------------------------------------------------------
+
+# Expose the outer constructor of `term`, reducing beta, delta, and zeta at the
+# head only. `Sort`, `Var`, `Lam`, `Pi`, opaque `Const`, and an `App` whose
+# function is not a lambda are already weak-head normal.
+(fn whnf [environment : (List Any), term, budget : Budget] : Node
+  (charge budget 1)
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" term)
+    (when "Var" term)
+    (when "Lam" term)
+    (when "Pi" term)
+    (when "Const"
+      (whnf_const environment (kids .get 0) term budget))
+    (when "Let"
+      (whnf environment (subst_top (kids .get 1) (kids .get 2) budget) budget))
+    (when "App"
+      (let reduced_func (whnf environment (kids .get 0) budget))
+      (if (== (head_tag reduced_func) "Lam")
+        (then
+          (let func_kids ($body reduced_func))
+          (whnf environment (subst_top (kids .get 1) (func_kids .get 1) budget) budget))
+        (else (app_term reduced_func (kids .get 1)))))
+    (else
+      (reject_internal "whnf" tag))))
+
+(fn whnf_const [environment : (List Any), name : Str, term, budget : Budget] : Node
+  (let entry (env_lookup environment name))
+  (if ($absent? entry)
+    (then term)
+    (elif (! entry/reducible)
+      term)
+    (else (whnf environment entry/value budget))))
+
+# ---------------------------------------------------------------------------
+# Full normalization
+# ---------------------------------------------------------------------------
+
+# Beta/delta/zeta normal form. The result is closed under further reduction.
+(fn normalize [environment : (List Any), term, budget : Budget] : Node
+  (charge budget 1)
+  (let reduced (whnf environment term budget))
+  (normalize_children environment reduced budget))
+
+(fn normalize_children [environment : (List Any), term, budget : Budget] : Node
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    (when "Sort" term)
+    (when "Var" term)
+    # `whnf` already unfolded every reducible constant, so a `Const` here is
+    # opaque and is its own normal form.
+    (when "Const" term)
+    (when "Lam"
+      (lam_term (normalize environment (kids .get 0) budget)
+                (normalize environment (kids .get 1) budget)))
+    (when "Pi"
+      (pi_term (normalize environment (kids .get 0) budget)
+               (normalize environment (kids .get 1) budget)))
+    (when "App"
+      (app_term (normalize environment (kids .get 0) budget)
+                (normalize environment (kids .get 1) budget)))
+    (when "Let"
+      # `whnf` eliminated a head `Let`; one can only appear here through an
+      # internal mistake.
+      (normalize environment (subst_top (kids .get 1) (kids .get 2) budget) budget))
+    (else
+      (reject_internal "normalize" tag))))
+
+# ---------------------------------------------------------------------------
+# Definitional equality
+# ---------------------------------------------------------------------------
+
+# Are `left` and `right` definitionally equal?
+#
+# A (fuel-charged) structural comparison comes first; normalization is only the
+# fallback. That changes no result, only which proofs finish within a given
+# limit (§5.5, review addendum point 1). `NotEqual` is returned only after both
+# terms have normalized and the results have been compared within budget.
+(fn def_eq [environment : (List Any), left, right, budget : Budget] : Bool
+  (if (structural_equal left right budget)
+    (then true)
+    (else
+      (let left_normal (normalize environment left budget))
+      (let right_normal (normalize environment right budget))
+      (structural_equal left_normal right_normal budget))))
+
+(fn reject_internal [stage : Str, tag : Str] : Nil
+  (fail (KernelRejection
+          ^_msg ($to_str stage " received a non-core term tag: " tag)
+          ^code "E_TERM"
+          ^stage stage
+          ^path []
+          ^detail tag
+          ^expected "a validated core term"
+          ^actual tag)))

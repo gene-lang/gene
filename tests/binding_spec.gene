@@ -1,0 +1,194 @@
+# M1: shifting, substitution, and scope checking.
+#
+# These tests are the audit surface for the highest-risk code in the trusted
+# core. Each expectation is traced by hand from §5.3 and §5.4 rather than from
+# the implementation.
+(import $test [describe it run assert_equal])
+(import [KernelRejection KernelInconclusive Budget default_limits make_limits new_budget]
+        ^from "../src/errors")
+(import [sort_term var_term const_term app_term lam_term pi_term let_term
+         validate_term] ^from "../src/term")
+(import [shift subst subst_top scope_check] ^from "../src/binding")
+(import [empty_environment env_extend declaration_entry] ^from "../src/environment")
+(import [format_term] ^from "../src/format")
+
+(fn fresh [] : Budget
+  (new_budget (default_limits)))
+
+(fn outcome [thunk]
+  (try
+    (thunk)
+    "ACCEPTED"
+    catch KernelRejection $err/code
+    catch KernelInconclusive ($to_str "INCONCLUSIVE/" $err/limit)))
+
+(fn shifted [delta cutoff term]
+  (format_term (shift delta cutoff term (fresh))))
+
+(fn substituted [offset replacement term]
+  (format_term (subst offset replacement term (fresh))))
+
+(fn substituted_top [replacement body]
+  (format_term (subst_top replacement body (fresh))))
+
+(describe "shifting"
+  (it "moves free indices at or above the cutoff" []
+    (assert_equal (shifted 1 0 (var_term 0)) "(Var 1)")
+    (assert_equal (shifted 1 1 (var_term 0)) "(Var 0)")
+    (assert_equal (shifted 1 1 (var_term 1)) "(Var 2)")
+    (assert_equal (shifted 3 2 (var_term 5)) "(Var 8)"))
+
+  (it "lowers indices when delta is negative" []
+    (assert_equal (shifted -1 1 (var_term 1)) "(Var 0)")
+    (assert_equal (shifted -2 2 (var_term 4)) "(Var 2)")
+    (assert_equal (outcome (fn [] (shift -1 0 (var_term 0) (fresh)))) "E_BINDING"))
+
+  (it "leaves atoms untouched" []
+    (assert_equal (shifted 1 0 (sort_term 0)) "(Sort 0)")
+    (assert_equal (shifted 1 0 (const_term "Math.identity")) "(Const \"Math.identity\")"))
+
+  (it "raises the cutoff only for binder bodies" []
+    (assert_equal (shifted 1 0 (pi_term (var_term 0) (var_term 0)))
+                  "(Pi (Var 1) (Var 0))")
+    # The domain is at cutoff 0; the body is at cutoff 1, so Var 1 moves up.
+    (assert_equal (shifted 1 0 (lam_term (var_term 0) (var_term 1)))
+                  "(Lam (Var 1) (Var 2))")
+    # A Let shifts its domain and value at the cutoff and its body below it.
+    (assert_equal (shifted 1 0 (let_term (var_term 0) (var_term 0) (var_term 0)))
+                  "(Let (Var 1) (Var 1) (Var 0))"))
+
+  (it "is the identity on closed terms" []
+    (let closed (validate_term `(Pi (Sort 0) (Pi (Var 0) (Var 1)))))
+    (assert_equal (format_term (shift 5 0 closed (fresh))) (format_term closed))
+    (assert_equal (format_term (shift -5 0 closed (fresh))) (format_term closed)))
+
+  (it "charges the shared budget" []
+    (let budget (new_budget (make_limits ^fuel 1)))
+    (assert_equal (outcome (fn [] (shift 1 0 (app_term (var_term 0) (var_term 0)) budget)))
+                  "INCONCLUSIVE/fuel")))
+
+(describe "substitution"
+  (it "replaces exactly one index and leaves higher indices alone" []
+    (assert_equal (substituted 0 (sort_term 0) (var_term 0)) "(Sort 0)")
+    (assert_equal (substituted 0 (sort_term 0) (var_term 1)) "(Var 1)")
+    (assert_equal (substituted 1 (sort_term 0) (var_term 1)) "(Sort 0)")
+    (assert_equal (substituted 1 (sort_term 0) (var_term 0)) "(Var 0)")
+    (assert_equal (substituted 0 (sort_term 0) (var_term 2)) "(Var 2)"))
+
+  (it "shifts the replacement when crossing a binder" []
+    # j becomes 1 and the replacement Var 0 becomes Var 1.
+    (assert_equal (substituted 0 (var_term 0) (lam_term (sort_term 0) (var_term 1)))
+                  "(Lam (Sort 0) (Var 1))")
+    # The replacement's free index is lifted out of harm's way.
+    (assert_equal (substituted 0 (var_term 1) (lam_term (sort_term 0) (var_term 1)))
+                  "(Lam (Sort 0) (Var 2))"))
+
+  (it "does not descend into an unrelated binder body index" []
+    (assert_equal (substituted 0 (sort_term 1) (pi_term (sort_term 0) (var_term 0)))
+                  "(Pi (Sort 0) (Var 0))"))
+
+  (it "keeps outer references correct under repeated binders" []
+    # Two binders with the same domain: Var 1 is the outer one, Var 0 the inner.
+    (let shadowed (lam_term (sort_term 0) (lam_term (sort_term 0) (var_term 2))))
+    (assert_equal (shifted 1 0 shadowed) "(Lam (Sort 0) (Lam (Sort 0) (Var 3)))")
+    # Substituting Var 0 under both binders lifts the replacement twice.
+    (assert_equal (substituted 0 (var_term 0) shadowed)
+                  "(Lam (Sort 0) (Lam (Sort 0) (Var 2)))"))
+
+  (it "substitutes in application positions and annotations" []
+    (assert_equal (substituted 0 (sort_term 0) (app_term (var_term 0) (var_term 1)))
+                  "(App (Sort 0) (Var 1))")
+    (assert_equal (substituted 0 (sort_term 0) (lam_term (var_term 0) (var_term 2)))
+                  "(Lam (Sort 0) (Var 2))"))
+
+  (it "charges the shared budget" []
+    (let budget (new_budget (make_limits ^fuel 1)))
+    (assert_equal (outcome (fn [] (subst 0 (sort_term 0) (app_term (var_term 0) (var_term 0)) budget)))
+                  "INCONCLUSIVE/fuel")))
+
+(describe "subst_top"
+  (it "removes one binder and decrements the result" []
+    (assert_equal (substituted_top (sort_term 0) (var_term 0)) "(Sort 0)")
+    (assert_equal (substituted_top (sort_term 0) (var_term 1)) "(Var 0)")
+    (assert_equal (substituted_top (sort_term 0) (var_term 2)) "(Var 1)"))
+
+  (it "performs the beta contraction from §7.1.5" []
+    (assert_equal (substituted_top (sort_term 0) (var_term 0)) "(Sort 0)"))
+
+  (it "is capture-avoiding for a replacement with a free index" []
+    # Substituting the outer Var 0 under a binder must not capture it.
+    (assert_equal (substituted_top (var_term 0) (lam_term (sort_term 0) (var_term 1)))
+                  "(Lam (Sort 0) (Var 1))")
+    # The binder's own variable is left bound.
+    (assert_equal (substituted_top (var_term 0) (pi_term (sort_term 0) (var_term 0)))
+                  "(Pi (Sort 0) (Var 0))")
+    # The substituted variable sits at index 2 under two binders; the
+    # replacement moves there as Var 2, not captured as Var 0 or Var 1.
+    (assert_equal
+      (substituted_top (var_term 0)
+                       (lam_term (sort_term 0) (lam_term (var_term 0) (var_term 2))))
+      "(Lam (Sort 0) (Lam (Var 0) (Var 2)))"))
+
+  (it "composes with shift to preserve closedness" []
+    (let identity_proof (validate_term `(Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+    (let applied (app_term identity_proof (sort_term 0)))
+    # Beta contract the outer lambda: the body is Lam (Var 0) (Var 0).
+    (assert_equal (substituted_top (sort_term 0) (lam_term (var_term 0) (var_term 0)))
+                  "(Lam (Sort 0) (Var 0))")
+    (assert_equal (format_term applied) "(App (Lam (Sort 0) (Lam (Var 0) (Var 0))) (Sort 0))")))
+
+(describe "scope checking"
+  (it "rejects an unbound index in the empty context" []
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 0 (var_term 0) (fresh))))
+                  "E_UNBOUND")
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 1 (var_term 1) (fresh))))
+                  "E_UNBOUND"))
+
+  (it "accepts indices below the binder depth" []
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 1 (var_term 0) (fresh))))
+                  "ACCEPTED")
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 0
+                                              (pi_term (sort_term 0) (var_term 0))
+                                              (fresh))))
+                  "ACCEPTED"))
+
+  (it "rejects unknown constants" []
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 0
+                                              (const_term "Math.identity") (fresh))))
+                  "E_UNKNOWN_CONST"))
+
+  (it "keeps a closed term closed under substitution" []
+    # §7.3: substituting a closed term for the one free binder must leave the
+    # result closed.
+    (let open_body (pi_term (var_term 0) (var_term 1)))
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 0 open_body (fresh))))
+                  "E_UNBOUND")
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 1 open_body (fresh))))
+                  "ACCEPTED")
+    (let closed_replacement (validate_term `(Pi (Sort 0) (Var 0))))
+    (let result (subst_top closed_replacement open_body (fresh)))
+    (assert_equal (outcome (fn [] (scope_check (empty_environment) 0 result (fresh))))
+                  "ACCEPTED"))
+
+  (it "checks the environment in shadowed and erased positions" []
+    (let environment (env_extend (empty_environment)
+                                 (declaration_entry "definition" "Math.p"
+                                                    (sort_term 0) (sort_term 0) false)))
+    (assert_equal (outcome (fn [] (scope_check environment 0
+                                              (const_term "Math.p") (fresh))))
+                  "ACCEPTED")
+    # A constant inside a lambda annotation is still checked even though beta
+    # reduction would later erase the annotation.
+    (assert_equal (outcome (fn [] (scope_check environment 0
+                                              (lam_term (const_term "Math.other") (var_term 0))
+                                              (fresh))))
+                  "E_UNKNOWN_CONST")
+    (assert_equal (outcome (fn [] (scope_check environment 0
+                                              (app_term (sort_term 0) (const_term "Math.other"))
+                                              (fresh))))
+                  "E_UNKNOWN_CONST"))
+  )
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

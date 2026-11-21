@@ -1,0 +1,207 @@
+# M1: canonical term IR, bounded schema validation, and canonical encoding.
+(import $test [describe it run assert_equal])
+(import [validate_term parse_term is_core_term structural_equal sort_term var_term
+         const_term app_term lam_term pi_term let_term is_qualified_name]
+        ^from "../src/term")
+(import [KernelRejection KernelInconclusive default_limits make_limits new_budget]
+        ^from "../src/errors")
+(import [format_term pretty_term] ^from "../src/format")
+
+# The identity statement from §4.2, with binder hints.
+(var identity_type_raw
+  `(Pi ^hint "P" (Sort 0)
+     (Pi ^hint "h" (Var 0)
+       (Var 1))))
+
+# The identity proof from §4.2.
+(var identity_proof_raw
+  `(Lam ^hint "P" (Sort 0)
+     (Lam ^hint "h" (Var 0)
+       (Var 0))))
+
+# Run a thunk and report a stable outcome: the rejection code, the inconclusive
+# limit, or "ACCEPTED".
+(fn outcome [thunk]
+  (try
+    (thunk)
+    "ACCEPTED"
+    catch KernelRejection $err/code
+    catch KernelInconclusive ($to_str "INCONCLUSIVE/" $err/limit)))
+
+(describe "canonical term constructors"
+  (it "builds the documented core shapes" []
+    (assert_equal (format_term (sort_term 0)) "(Sort 0)")
+    (assert_equal (format_term (var_term 1)) "(Var 1)")
+    (assert_equal (format_term (const_term "Math.identity")) "(Const \"Math.identity\")")
+    (assert_equal (format_term (app_term (sort_term 0) (var_term 0)))
+                  "(App (Sort 0) (Var 0))")
+    (assert_equal (format_term (lam_term (sort_term 1) (var_term 0)))
+                  "(Lam (Sort 1) (Var 0))")
+    (assert_equal (format_term (pi_term (sort_term 0) (var_term 0)))
+                  "(Pi (Sort 0) (Var 0))")
+    (assert_equal (format_term (let_term (sort_term 1) (sort_term 0) (var_term 0)))
+                  "(Let (Sort 1) (Sort 0) (Var 0))"))
+
+  (it "allocates a fresh node on every call" []
+    (let first (sort_term 0))
+    (let second (sort_term 0))
+    (assert_equal first second)
+    (first .push (var_term 0))
+    ($assert (! (== first second)))))
+
+(describe "validated core trees"
+  (it "accepts the identity statement and strips binder hints" []
+    (let core (validate_term identity_type_raw))
+    (assert_equal (format_term core) "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")
+    (assert_equal ($props core) {})
+    ($assert (is_core_term core)))
+
+  (it "accepts the identity proof and strips every nested hint" []
+    (let core (validate_term identity_proof_raw))
+    (assert_equal (format_term core) "(Lam (Sort 0) (Lam (Var 0) (Var 0)))")
+    (let inner (($body core) .get 1))
+    (assert_equal ($props inner) {}))
+
+  (it "maps hint-only differences to the same core tree" []
+    (let hinted (validate_term identity_proof_raw))
+    (let plain (validate_term `(Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+    (assert_equal hinted plain)
+    (assert_equal (format_term hinted) (format_term plain)))
+
+  (it "returns an immutable value" []
+    (let core (validate_term identity_type_raw))
+    (let failure (try (core .push (var_term 0)) "mutated" catch Throwable ($err .message)))
+    ($assert ($str/contains? failure "immutable")))
+
+  (it "ignores reader metadata" []
+    (let forms ($parse/read_all "(Pi (Sort 0) (Var 0))" ^^locs))
+    (let form ((forms .into []) .get 0))
+    (let meta ($meta form))
+    ($assert ($present? meta/line))
+    (assert_equal (format_term (validate_term form)) "(Pi (Sort 0) (Var 0))")))
+
+(describe "schema rejection"
+  (it "rejects values that are not term nodes" []
+    (assert_equal (outcome (fn [] (validate_term 3))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term "Sort"))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term [1 2]))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term {^a 1}))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term true))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term nil))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term (fn [] 1)))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term ($cell 1)))) "E_NOT_TERM")
+    # A type object is not an instance of itself. `($head Int)` is `Int`, so a
+    # projection-based classifier used to accept it and later compare it with 0.
+    (assert_equal (outcome (fn [] (validate_term Int))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term List))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (validate_term Str))) "E_NOT_TERM"))
+
+  (it "rejects unknown tags, including Decl" []
+    (assert_equal (outcome (fn [] (validate_term `(Foo (Sort 0))))) "E_TAG")
+    (assert_equal (outcome (fn [] (validate_term `(Decl ^kind "theorem")))) "E_TAG")
+    (assert_equal (outcome (fn [] (validate_term `((Sort 0) (Var 0))))) "E_TAG"))
+
+  (it "rejects the wrong number of children" []
+    (assert_equal (outcome (fn [] (validate_term `(Sort)))) "E_ARITY")
+    (assert_equal (outcome (fn [] (validate_term `(Sort 0 1)))) "E_ARITY")
+    (assert_equal (outcome (fn [] (validate_term `(App (Sort 0))))) "E_ARITY")
+    (assert_equal (outcome (fn [] (validate_term `(Let (Sort 1) (Sort 0))))) "E_ARITY"))
+
+  (it "rejects negative, noninteger, and boolean universe levels" []
+    (assert_equal (outcome (fn [] (validate_term `(Sort -1)))) "E_SORT_LEVEL")
+    (assert_equal (outcome (fn [] (validate_term `(Sort 1.5)))) "E_SORT_LEVEL")
+    (assert_equal (outcome (fn [] (validate_term `(Sort "0")))) "E_SORT_LEVEL")
+    (assert_equal (outcome (fn [] (validate_term `(Sort true)))) "E_SORT_LEVEL"))
+
+  (it "rejects negative and noninteger variable indices" []
+    (assert_equal (outcome (fn [] (validate_term `(Var -1)))) "E_VAR_INDEX")
+    (assert_equal (outcome (fn [] (validate_term `(Var 2.0)))) "E_VAR_INDEX")
+    (assert_equal (outcome (fn [] (validate_term `(Var nil)))) "E_VAR_INDEX"))
+
+  (it "rejects malformed constant names" []
+    (assert_equal (outcome (fn [] (validate_term `(Const "identity")))) "E_CONST_NAME")
+    (assert_equal (outcome (fn [] (validate_term `(Const "Math..identity")))) "E_CONST_NAME")
+    (assert_equal (outcome (fn [] (validate_term `(Const ".Math")))) "E_CONST_NAME")
+    (assert_equal (outcome (fn [] (validate_term `(Const 7)))) "E_CONST_NAME")
+    (assert_equal (outcome (fn [] (validate_term `(Const "Math identity")))) "E_CONST_NAME")
+    ($assert (is_qualified_name "Math.identity"))
+    ($assert (is_qualified_name "Math.logic.identity"))
+    ($assert (! (is_qualified_name "identity"))))
+
+  (it "rejects ^hint on a non-binder and non-string hints" []
+    (assert_equal (outcome (fn [] (validate_term `(App ^hint "x" (Sort 0) (Sort 0)))))
+                  "E_PROPERTY")
+    (assert_equal (outcome (fn [] (validate_term `(Sort ^hint "u" 0)))) "E_PROPERTY")
+    (assert_equal (outcome (fn [] (validate_term `(Lam ^hint 3 (Sort 0) (Var 0)))))
+                  "E_PROPERTY")
+    (assert_equal (outcome (fn [] (validate_term `(Pi ^hint "P" (Sort 0) (Var 0)))))
+                  "ACCEPTED"))
+
+  (it "rejects unknown properties anywhere" []
+    (assert_equal (outcome (fn [] (validate_term `(Lam ^source "x" (Sort 0) (Var 0)))))
+                  "E_PROPERTY")
+    (assert_equal (outcome (fn [] (validate_term `(Const ^doc "n" "Math.id"))))
+                  "E_PROPERTY")))
+
+(describe "deterministic limits"
+  (it "stops validation with Inconclusive past the node limit" []
+    (let limits (make_limits ^max_nodes 3))
+    (assert_equal (outcome (fn [] (validate_term identity_type_raw limits)))
+                  "INCONCLUSIVE/max_nodes"))
+
+  (it "stops validation with Inconclusive past the depth limit" []
+    (let limits (make_limits ^max_depth 1))
+    (assert_equal (outcome (fn [] (validate_term identity_type_raw limits)))
+                  "INCONCLUSIVE/max_depth"))
+
+  (it "stops validation with Inconclusive when fuel runs out" []
+    (let limits (make_limits ^fuel 2))
+    (assert_equal (outcome (fn [] (validate_term identity_type_raw limits)))
+                  "INCONCLUSIVE/fuel")))
+
+(describe "structural comparison"
+  (it "compares validated core trees node by node" []
+    (let left (validate_term identity_proof_raw))
+    (let right (validate_term `(Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+    (let other (validate_term `(Lam (Sort 0) (Lam (Var 0) (Var 1)))))
+    ($assert (structural_equal left right (new_budget (default_limits))))
+    ($assert (! (structural_equal left other (new_budget (default_limits))))))
+
+  (it "charges fuel for the comparison" []
+    (let left (validate_term identity_proof_raw))
+    (let tiny (make_limits ^fuel 2))
+    (assert_equal (outcome (fn [] (structural_equal left left (new_budget tiny))))
+                  "INCONCLUSIVE/fuel")))
+
+(describe "parsing and display"
+  (it "accepts type objects as data, not as serialized text" []
+    # `is_str Str` used to be true, so `parse_term` passed a type object to the
+    # reader and a host argument error escaped the public entry point.
+    (assert_equal (outcome (fn [] (parse_term Str))) "E_NOT_TERM")
+    (assert_equal (outcome (fn [] (parse_term List))) "E_NOT_TERM"))
+
+  (it "parses one serialized term" []
+    (let core (parse_term "(Pi (Sort 0) (Pi (Var 0) (Var 1)))"))
+    (assert_equal (format_term core) "(Pi (Sort 0) (Pi (Var 0) (Var 1)))"))
+
+  (it "rejects a text with more than one form" []
+    (assert_equal (outcome (fn [] (parse_term "(Sort 0) (Sort 1)"))) "E_READ"))
+
+  (it "rejects malformed text via the inert reader" []
+    (assert_equal (outcome (fn [] (parse_term "(Sort 0"))) "E_READ")
+    (assert_equal (outcome (fn [] (parse_term "(Pi (Sort 0) (Var 0) ^a 1 ^a 2)")))
+                  "E_READ"))
+
+  (it "pretty-prints the identity statement and proof with hints" []
+    (assert_equal (pretty_term identity_type_raw) "∀ P : Prop, P → P")
+    (assert_equal (pretty_term identity_proof_raw) "λ P : Prop, λ h : P, h")
+    (assert_equal (pretty_term `(App (Const "Math.identity") (Const "Math.p")))
+                  "Math.identity Math.p"))
+
+  (it "generates binder names when no hint is present" []
+    (assert_equal (pretty_term (validate_term `(Pi (Sort 0) (Pi (Var 0) (Var 1)))))
+                  "∀ x0 : Prop, x0 → x0")))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

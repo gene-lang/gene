@@ -1,0 +1,59 @@
+# Gene Math example: persist a library and replay it in a fresh process.
+#
+#   gene run examples/persist_library.gene          # serialize the library
+#   gene run examples/persist_library.gene check    # fresh-process replay
+#
+# The file carries declarations only. A `@checked "true"` claim would have no
+# effect: the second process reads the declarations, starts from an empty
+# environment, and replays them in order.
+(import [check_library parse_library format_library describe_result is_checked
+         is_parsed]
+        ^from "../src/api")
+
+(let library_path "tmp/math-library.gene")
+
+(let declarations
+  [`(Decl
+      ^kind "theorem"
+      ^name "Math.identity"
+      ^type (Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1)))
+      ^value (Lam ^hint "P" (Sort 0) (Lam ^hint "h" (Var 0) (Var 0))))
+   `(Decl
+      ^kind "definition"
+      ^name "Math.p"
+      ^type (Sort 0)
+      ^value (Pi (Sort 0) (Var 0)))
+   `(Decl
+      ^kind "theorem"
+      ^name "Math.id_p"
+      ^type (Pi (Const "Math.p") (Const "Math.p"))
+      ^value (App (Const "Math.identity") (Const "Math.p")))])
+
+(fn write_library [] : Int
+  (let checked (check_library declarations))
+  (if_not (is_checked checked)
+    (then
+      ($println "refusing to write an unchecked library: "
+               (describe_result checked))
+      (return 1)))
+  ($fs/make_dir "tmp")
+  ($fs/write_text library_path (format_library declarations))
+  ($println "wrote " ($size declarations) " declaration(s) to " library_path)
+  0)
+
+(fn replay_library [] : Int
+  (let text ($fs/read_text library_path))
+  (let parsed (parse_library text))
+  (if_not (is_parsed parsed)
+    (then
+      ($println "parse failed: " (describe_result parsed))
+      (return 1)))
+  (let rechecked (check_library parsed/declarations))
+  ($println "replayed " (describe_result rechecked))
+  (if (is_checked rechecked) 0 1))
+
+(fn main [args] : Int
+  (let mode (?? args/0 "write"))
+  (if (== mode "check")
+    (then (replay_library))
+    (else (write_library))))

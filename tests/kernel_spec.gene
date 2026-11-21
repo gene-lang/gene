@@ -1,0 +1,266 @@
+# M2: the minimal trusted kernel through its public judgments.
+#
+# Every accepted statement here has a negative counterpart nearby (§7).
+(import $test [describe it run assert_equal])
+(import [infer check check_library parse_term format pretty is_checked is_rejected
+         is_inconclusive is_valid is_inferred describe_result]
+        ^from "../src/api")
+(import [make_limits default_limits new_budget] ^from "../src/errors")
+(import [scope_check] ^from "../src/binding")
+(import [def_eq] ^from "../src/reduce")
+(import [sort_term var_term const_term app_term lam_term pi_term]
+        ^from "../src/term")
+
+# No declarations: the dependency-free M2 fragment.
+(let empty_library [])
+
+# §4.2 identity.
+(let identity_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.identity"
+     ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+     ^value (Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+
+# §4.3 K combinator.
+(let k_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.k"
+     ^type (Pi (Sort 0) (Pi (Sort 0) (Pi (Var 1) (Pi (Var 1) (Var 3)))))
+     ^value (Lam (Sort 0) (Lam (Sort 0) (Lam (Var 1) (Lam (Var 1) (Var 1)))))))
+
+(fn inferred_text [declarations term]
+  (let result (infer declarations term))
+  (if (is_inferred result)
+    (then (format result/type))
+    (else (describe_result result))))
+
+(fn library_outcome [declarations]
+  (let result (check_library declarations))
+  (if (is_checked result)
+    (then "CHECKED")
+    (elif (is_rejected result)
+      ($to_str "REJECTED/" result/code))
+    (else ($to_str "INCONCLUSIVE/" result/limit))))
+
+(fn checked_names [declarations]
+  (let result (check_library declarations))
+  (if (is_checked result)
+    (then ($to_str result/count))
+    (else (describe_result result))))
+
+(fn check_outcome [declarations term expected]
+  (let result (check declarations term expected))
+  (if (is_valid result)
+    (then "VALID")
+    (elif (is_inconclusive result)
+      ($to_str "INCONCLUSIVE/" result/limit))
+    (else ($to_str "REJECTED/" result/code))))
+
+(describe "sort inference"
+  (it "never has a sort inhabit itself" []
+    (assert_equal (inferred_text empty_library (sort_term 0)) "(Sort 1)")
+    (assert_equal (inferred_text empty_library (sort_term 1)) "(Sort 2)")
+    (assert_equal (inferred_text empty_library (sort_term 5)) "(Sort 6)"))
+
+  (it "rejects Sort 0 against Sort 0" []
+    (assert_equal (check_outcome empty_library (sort_term 0) (sort_term 0))
+                  "REJECTED/E_TYPE_MISMATCH")))
+
+(describe "expected-type discipline"
+  (it "checks a chain of nested lambdas against one verified expected type" []
+    # §7.1.13: `check_closed` verifies the supplied expected type once; each
+    # recursive check reuses the codomain of an already-verified Pi.
+    (let count 6)
+    (var term (var_term 0))
+    (var expected (sort_term 0))
+    (repeat i in count
+      (set term `(Lam (Sort 0) %term))
+      (set expected `(Pi (Sort 0) %expected)))
+    (let result (check [] term expected (make_limits ^fuel 20000)))
+    ($assert (is_valid result))))
+
+(describe "dependent function formation"
+  (it "makes proposition quantification impredicative" []
+    # Under P : Prop, P : Prop, so Pi (Sort 0) (Var 0) is itself a Prop.
+    (assert_equal (inferred_text empty_library (pi_term (sort_term 0) (var_term 0)))
+                  "(Sort 0)")
+    (assert_equal (checked_names [`(Decl ^kind "definition" ^name "Math.p"
+                                     ^type (Sort 0)
+                                     ^value (Pi (Sort 0) (Var 0)))])
+                  "1"))
+
+  (it "stays above Prop when the codomain is not Prop" []
+    (assert_equal (inferred_text empty_library (pi_term (sort_term 0) (sort_term 1)))
+                  "(Sort 2)")
+    (assert_equal (inferred_text empty_library (pi_term (sort_term 1) (sort_term 1)))
+                  "(Sort 2)")
+    (assert_equal (inferred_text empty_library (pi_term (sort_term 1) (sort_term 2)))
+                  "(Sort 3)"))
+
+  (it "rejects a non-type in a function domain" []
+    (assert_equal (library_outcome [`(Decl ^kind "definition" ^name "Math.bad_domain"
+                                         ^type (Sort 1)
+                                         ^value (Pi (Lam (Sort 0) (Var 0)) (Sort 0)))])
+                  "REJECTED/E_NOT_SORT")))
+
+(describe "the identity theorem"
+  (it "is admitted by ordered replay" []
+    (assert_equal (checked_names [identity_decl]) "1"))
+
+  (it "proves P implies P with the right indices" []
+    # Instantiate P := (Pi (Sort 0) (Var 0)), a closed proposition.
+    (let proposition (pi_term (sort_term 0) (var_term 0)))
+    (assert_equal
+      (check_outcome [identity_decl]
+                     (app_term (const_term "Math.identity") proposition)
+                     (pi_term proposition proposition))
+      "VALID")
+    (assert_equal (inferred_text [identity_decl]
+                                 (app_term (const_term "Math.identity") proposition))
+                  (format (pi_term proposition proposition))))
+
+  (it "rejects a proof that returns the proposition instead of its inhabitant" []
+    (let bad `(Decl
+                ^kind "theorem"
+                ^name "Math.bad"
+                ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+                ^value (Lam (Sort 0) (Lam (Var 0) (Var 1)))))
+    (let result (check_library [bad]))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_TYPE_MISMATCH")))
+
+(describe "the K combinator"
+  (it "is admitted and exposes off-by-one errors" []
+    (assert_equal (checked_names [k_decl]) "1"))
+
+  (it "rejects returning the second proof instead of the first" []
+    # K must return p : P. Returning Var 0 at the deepest point selects q : Q,
+    # the classic probe for an inverted index under four binders.
+    (let wrong `(Decl
+                  ^kind "theorem"
+                  ^name "Math.k_wrong"
+                  ^type (Pi (Sort 0) (Pi (Sort 0) (Pi (Var 1) (Pi (Var 1) (Var 3)))))
+                  ^value (Lam (Sort 0) (Lam (Sort 0) (Lam (Var 1) (Lam (Var 1) (Var 0)))))))
+    (let result (check_library [wrong]))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_TYPE_MISMATCH")))
+
+(describe "application"
+  (it "rejects an application of a non-function" []
+    (assert_equal (library_outcome [`(Decl ^kind "definition" ^name "Math.bad_app"
+                                         ^type (Sort 0)
+                                         ^value (App (Sort 0) (Sort 0)))])
+                  "REJECTED/E_NOT_PI"))
+
+  (it "rejects an argument of the wrong type" []
+    # Sort 0 is a type (Sort 1), not an inhabitant of Prop, so it cannot fill
+    # the identity theorem's `P : Prop` binder.
+    (let result (check [identity_decl]
+                       (app_term (const_term "Math.identity") (sort_term 0))
+                       (sort_term 1)))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_TYPE_MISMATCH")))
+
+(describe "well-formedness regressions"
+  (it "rejects an unbound variable in the empty context" []
+    (let result (infer [] `(Var 0)))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_UNBOUND"))
+
+  (it "rejects an ill-formed expected type before the internal checker" []
+    # §7.2.15: the expected type is the ill-typed annotation from §7.2.12.
+    # Unchecked reduction would turn it into (Sort 0).
+    (let ill_formed `(App (Lam (Sort 1) (Sort 0)) (App (Sort 0) (Sort 0))))
+    (let result (check [] (sort_term 0) ill_formed))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_NOT_PI"))
+
+  (it "gives beta-equivalent terms definitionally equal inferred types" []
+    (let redex `(App (Lam (Sort 1) (Var 0)) (Sort 0)))
+    (let redex_type (infer [] redex))
+    (let contractum_type (infer [] (sort_term 0)))
+    ($assert (is_inferred redex_type))
+    ($assert (is_inferred contractum_type))
+    ($assert (def_eq [] redex_type/type contractum_type/type
+                     (new_budget (default_limits)))))
+
+  (it "rejects an ill-typed lambda annotation before conversion can erase it" []
+    # §7.2.12: the argument (App (Sort 0) (Sort 0)) is ill-typed, but beta
+    # reduction would erase the whole annotation. Checking must still fail.
+    (let ill_typed_annotation
+      `(App (Lam (Sort 1) (Sort 0)) (App (Sort 0) (Sort 0))))
+    (let term `(Lam (App (Lam (Sort 1) (Sort 0)) (App (Sort 0) (Sort 0))) (Sort 0)))
+    (let result (check empty_library term `(Pi (Sort 0) (Sort 1))))
+    ($assert (is_rejected result))
+    # Inference must reject the same annotation for the same reason.
+    (let inferred (infer empty_library term))
+    ($assert (is_rejected inferred)))
+  )
+
+(describe "declaration rules"
+  (it "accepts Sort 1 := Sort 0 as a definition and refuses it as a theorem" []
+    (assert_equal (checked_names [`(Decl ^kind "definition" ^name "Math.prop"
+                                      ^type (Sort 1) ^value (Sort 0) ^reducible true)])
+                  "1")
+    (let result (check_library [`(Decl ^kind "theorem" ^name "Math.prop"
+                                    ^type (Sort 1) ^value (Sort 0))]))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_THEOREM_SORT"))
+
+  (it "rejects a forged theorem whose body is arbitrary" []
+    (let result (check_library [`(Decl ^kind "theorem" ^name "Math.forged"
+                                    ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+                                    ^value (Sort 0))]))
+    ($assert (is_rejected result))
+    ($assert (!= result/code "E_NONE")))
+
+  (it "rejects unknown and duplicate names" []
+    (let unknown (check_library [`(Decl ^kind "definition" ^name "Math.a"
+                                    ^type (Sort 1) ^value (Const "Math.missing"))]))
+    ($assert (is_rejected unknown))
+    (assert_equal unknown/code "E_UNKNOWN_CONST")
+    (let duplicate (check_library [identity_decl identity_decl]))
+    ($assert (is_rejected duplicate))
+    (assert_equal duplicate/code "E_DUPLICATE_DECLARATION"))
+
+  (it "rejects forward, self, and mutual references" []
+    (let forward (check_library [`(Decl ^kind "definition" ^name "Math.a"
+                                    ^type (Sort 1) ^value (Const "Math.b"))
+                                 `(Decl ^kind "definition" ^name "Math.b"
+                                    ^type (Sort 1) ^value (Sort 0))]))
+    (assert_equal forward/code "E_UNKNOWN_CONST")
+    (let self_ref (check_library [`(Decl ^kind "definition" ^name "Math.a"
+                                     ^type (Sort 1) ^value (Const "Math.a"))]))
+    (assert_equal self_ref/code "E_UNKNOWN_CONST")
+    (let mutual (check_library [`(Decl ^kind "definition" ^name "Math.a"
+                                   ^type (Sort 1) ^value (Const "Math.b"))
+                                `(Decl ^kind "definition" ^name "Math.b"
+                                   ^type (Sort 1) ^value (Const "Math.a"))]))
+    (assert_equal mutual/code "E_UNKNOWN_CONST"))
+
+  (it "rejects a reference inside a subterm that reduction would erase" []
+    (let erased (check_library
+                  [`(Decl ^kind "theorem" ^name "Math.erased"
+                     ^type (Pi (Sort 0) (Var 0))
+                     ^value (Lam (Const "Math.missing") (Var 0)))]))
+    ($assert (is_rejected erased))
+    (assert_equal erased/code "E_UNKNOWN_CONST"))
+  )
+
+(describe "deterministic limits"
+  (it "reports Inconclusive instead of a verdict when fuel runs out" []
+    (let tiny (make_limits ^fuel 3))
+    (let result (check_library [identity_decl] tiny))
+    ($assert (is_inconclusive result))
+    (assert_equal result/limit "fuel"))
+
+  (it "reports Inconclusive on a query budget" []
+    (let tiny (make_limits ^fuel 4))
+    (let result (infer [] (pi_term (sort_term 0) (sort_term 1)) tiny))
+    ($assert (is_inconclusive result))))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

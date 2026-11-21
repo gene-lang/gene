@@ -1,0 +1,111 @@
+# Deterministic generators for differential and robustness testing.
+#
+# Both generators are reproducible from an integer seed: no clock, no ambient
+# randomness. The malformed generator emits hostile data shapes; validation must
+# reject or bound them rather than crash. The well-typed generator emits small
+# implication-chain proofs whose acceptance and inferred types can be compared
+# between the kernel and the named-variable reference checker.
+
+(mod generators
+  @doc "Deterministic malformed and type-directed term generators")
+
+(import [sort_term var_term app_term lam_term pi_term] ^from "../../src/term")
+
+# ---------------------------------------------------------------------------
+# Malformed data
+# ---------------------------------------------------------------------------
+
+(fn next_seed [seed : Int] : Int
+  (// (+ (* seed 1103515245) 12345) 2147483648))
+
+(fn draw [state] : Int
+  (let value (next_seed (state .get)))
+  (state .set value)
+  value)
+
+(fn pick [state, count : Int] : Int
+  (// (draw state) count))
+
+(let TAGS ["Sort" "Var" "Const" "App" "Lam" "Pi" "Let" "Bogus" "Decl"])
+
+# One random form. Leaves are ordinary Gene values; nodes use a term-shaped or
+# bogus tag with 0-3 children so arity checks are exercised too.
+(fn random_term [state, depth : Int] : Any
+  (let roll (pick state 10))
+  (if (|| (> depth 3) (< roll 2))
+    (then (random_leaf state))
+    (else
+      (let tag (TAGS .get (pick state ($size TAGS))))
+      (let arity (pick state 4))
+      (var children [])
+      (repeat i in arity
+        (children .push (random_term state (+ depth 1))))
+      (r_data tag children))))
+
+(fn random_leaf [state] : Any
+  (let roll (pick state 8))
+  (match roll
+    (when 0 0)
+    (when 1 1)
+    (when 2 -1)
+    (when 3 2.5)
+    (when 4 "Math.x")
+    (when 5 "x")
+    (when 6 true)
+    (else nil)))
+
+(fn r_data [tag : Str, children : (List Any)] : Any
+  (var node (r_new tag))
+  (for child in children
+    (node .push child))
+  node)
+
+# Build `(tag ...)` data without a call: quasiquote a computed head.
+(fn r_new [tag : Str] : Any
+  (let symbol ($to_sym tag))
+  `(%symbol))
+
+(fn random_forms [count : Int, ^seed : Int = 7] : (List Any)
+  (let state ($cell seed))
+  (var forms [])
+  (repeat i in count
+    (forms .push (random_term state 0)))
+  forms)
+
+# ---------------------------------------------------------------------------
+# Type-directed terms
+# ---------------------------------------------------------------------------
+
+# A closed proposition: ∀ P : Prop, P.
+(fn proposition [] : Node
+  (pi_term (sort_term 0) (var_term 0)))
+
+# `P -> P -> ... -> P`, `count` arrows, all domains the same closed proposition.
+(fn implication_type [count : Int] : Node
+  (var result (proposition))
+  (repeat i in count
+    (set result (pi_term (proposition) result)))
+  result)
+
+# A proof of `implication_type count`.
+#
+# `first` selects the outermost proof argument (de Bruijn index count - 1);
+# otherwise the innermost one is returned (index 0). Both are well typed.
+(fn implication_proof [count : Int, first : Bool] : Node
+  (var body (var_term (if first (- count 1) 0)))
+  (repeat i in count
+    (set body (lam_term (proposition) body)))
+  body)
+
+# A library of implication-chain theorems, one per count.
+(fn implication_library [max_count : Int, first : Bool] : (List Any)
+  (var declarations [])
+  (repeat count in (- max_count 0)
+    (let arrows (+ count 1))
+    (let name ($to_str "Math.chain" arrows (if first "_first" "_last")))
+    (declarations .push
+      `(Decl ^kind "theorem"
+             ^name %name
+             ^type %(implication_type arrows)
+             ^value %(implication_proof arrows first))))
+  declarations)

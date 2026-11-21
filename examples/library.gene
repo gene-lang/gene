@@ -1,0 +1,60 @@
+# Gene Math example: a small reusable library.
+#
+#   Math.identity : ∀ P : Prop, P → P        (opaque theorem)
+#   Math.p        : Prop := ∀ P : Prop, P    (definition)
+#   Math.id_p     : Math.p → Math.p          (opaque, cites Math.identity)
+#
+# The last theorem is proved by applying the *previously admitted* identity
+# theorem as a constant; nothing below reopens its proof. The run also serializes
+# the library, re-reads it, and replays it in a fresh environment.
+#
+#   gene run examples/library.gene
+(import [check_library parse_library format_library describe_result
+         pretty_declaration is_checked is_parsed] ^from "../src/api")
+
+(let identity_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.identity"
+     ^type (Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1)))
+     ^value (Lam ^hint "P" (Sort 0) (Lam ^hint "h" (Var 0) (Var 0)))))
+
+(let p_decl
+  `(Decl
+     ^kind "definition"
+     ^name "Math.p"
+     ^type (Sort 0)
+     ^value (Pi (Sort 0) (Var 0))))
+
+(let id_p_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.id_p"
+     ^type (Pi (Const "Math.p") (Const "Math.p"))
+     ^value (App (Const "Math.identity") (Const "Math.p"))))
+
+(fn main [args] : Int
+  (let declarations [identity_decl p_decl id_p_decl])
+  (for declaration in declarations
+    ($println "  " (pretty_declaration declaration)))
+  (let first (check_library declarations))
+  (if_not (is_checked first)
+    (then
+      ($println "verdict: " (describe_result first))
+      (return 1)))
+  ($println "verdict: " (describe_result first))
+
+  (let text (format_library declarations))
+  ($println "")
+  ($println "serialized library:")
+  ($println text)
+
+  (let parsed (parse_library text))
+  (if_not (is_parsed parsed)
+    (then
+      ($println "parse failed: " (describe_result parsed))
+      (return 1)))
+  (let rechecked (check_library parsed/declarations))
+  ($println "")
+  ($println "replayed: " (describe_result rechecked))
+  (if (is_checked rechecked) 0 1))
