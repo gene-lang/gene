@@ -37,50 +37,48 @@
 (fn is_session [value] : Bool
   (let tag (head_tag value))
   (if (!= tag "Session")
-    (then false)
-    (else
-      (let props ($props value))
-      (&& ($present? props/environment) ($present? props/limits)))))
+    false
+  else
+    (let props ($props value))
+    (&& ($present? props/environment) ($present? props/limits))))
 
 # The admitted names, oldest first.
 (fn session_names [session] : (List Str)
-  (if (is_session session)
-    (then (env_names session/environment))
-    (else [])))
+  (if (is_session session) (env_names session/environment) else []))
 
 # Infer the type of one closed term with fresh fuel.
 (fn session_infer [session, term] : Node
   (if (! (is_session session))
-    (then (session_error "expected a verifier session from open_session"))
-    (else
-      (capture (fn []
-                 (let limits session/limits)
-                 (let budget (new_budget limits))
-                 (let core (validate_term_in term limits budget))
-                 (scope_check session/environment 0 core budget)
-                 (let inferred (infer_type session/environment [] core budget))
-                 (let text (pretty_term inferred))
-                 `(Inferred ^type %inferred ^type_display %text))))))
+    (session_error "expected a verifier session from open_session")
+  else
+    (capture
+      (fn []
+        (let limits session/limits)
+        (let budget (new_budget limits))
+        (let core (validate_term_in term limits budget))
+        (scope_check session/environment 0 core budget)
+        (let inferred (infer_type session/environment [] core budget))
+        (let text (pretty_term inferred))
+        `(Inferred ^type %inferred ^type_display %text)))))
 
 # Check one closed term against a closed expected type with fresh fuel.
 (fn session_check [session, term, expected] : Node
   (if (! (is_session session))
-    (then (session_error "expected a verifier session from open_session"))
-    (else
-      (capture (fn []
-                 (let limits session/limits)
-                 (let budget (new_budget limits))
-                 (let core (validate_term_in term limits budget))
-                 (let expected_core (validate_term_in expected limits budget))
-                 (scope_check session/environment 0 core budget)
-                 (scope_check session/environment 0 expected_core budget)
-                 (check_closed session/environment core expected_core budget)
-                 `(Valid ^expected %expected_core))))))
+    (session_error "expected a verifier session from open_session")
+  else
+    (capture
+      (fn []
+        (let limits session/limits)
+        (let budget (new_budget limits))
+        (let core (validate_term_in term limits budget))
+        (let expected_core (validate_term_in expected limits budget))
+        (scope_check session/environment 0 core budget)
+        (scope_check session/environment 0 expected_core budget)
+        (check_closed session/environment core expected_core budget)
+        `(Valid ^expected %expected_core)))))
 
 (fn session_count [session] : Int
-  (if (is_session session)
-    (then (env_size session/environment))
-    (else 0)))
+  (if (is_session session) (env_size session/environment) else 0))
 
 (fn session_error [message : Str] : Node
   `(Rejected

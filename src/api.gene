@@ -54,17 +54,12 @@
 # validated again by `check_library`, so parse results are never trusted.
 (fn parse_library [data, limits : Limits = (default_limits)] : Node
   (capture (fn []
-             (let forms (if (is_str data) (read_forms data limits/max_depth) data))
+             (let forms (if (is_str data) (read_forms data limits/max_depth) else data))
              (if (! (is_list forms))
-               (then
-                 (fail (KernelRejection
-                         ^_msg "a serialized library must be a list of declaration forms"
-                         ^code "E_LIBRARY"
-                         ^stage "input"
-                         ^path []
-                         ^expected "a List of Decl forms"
-                         ^actual ($to_str ($head forms)))))
-               (else nil))
+               (fail
+                 (KernelRejection ^_msg "a serialized library must be a list of declaration forms" ^code "E_LIBRARY" ^stage "input" ^path [] ^expected "a List of Decl forms" ^actual ($to_str ($head forms))))
+             else
+               nil)
              (for form in forms
                (validate_declaration_form form))
              `(Parsed ^declarations %forms))))
@@ -162,13 +157,17 @@
 (fn describe_result [result] : Str
   (let tag (head_tag result))
   (match tag
-    (when "Rejected"
-      ($to_str "rejected [" result/code "] at " result/stage ": " result/message))
-    (when "Inconclusive"
-      ($to_str "inconclusive [" result/limit "]: " result/message))
-    (when "Parsed" "parsed")
-    (when "Inferred" ($to_str "inferred: " result/type_display))
-    (when "Valid" ($to_str "valid: " (display_term result/expected)))
-    (when "Checked"
-      ($to_str "checked " result/count " declaration(s)"))
-    (else "unknown result")))
+    when "Rejected"
+      $"rejected [${result/code}] at ${result/stage}: ${result/message}"
+    when "Inconclusive"
+      $"inconclusive [${result/limit}]: ${result/message}"
+    when "Parsed"
+      "parsed"
+    when "Inferred"
+      $"inferred: ${result/type_display}"
+    when "Valid"
+      $"valid: ${(display_term result/expected)}"
+    when "Checked"
+      $"checked ${result/count} declaration(s)"
+    else
+      "unknown result"))

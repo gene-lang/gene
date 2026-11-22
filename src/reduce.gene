@@ -36,31 +36,36 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" term)
-    (when "Var" term)
-    (when "Lam" term)
-    (when "Pi" term)
-    (when "Const"
-      (whnf_const environment (kids .get 0) term budget))
-    (when "Let"
-      (whnf environment (subst_top (kids .get 1) (kids .get 2) budget) budget))
-    (when "App"
+    when "Sort"
+      term
+    when "Var"
+      term
+    when "Lam"
+      term
+    when "Pi"
+      term
+    when "Const"
+      (whnf_const environment (kids .get 0) term budget)
+    when "Let"
+      (whnf environment (subst_top (kids .get 1) (kids .get 2) budget) budget)
+    when "App"
       (let reduced_func (whnf environment (kids .get 0) budget))
       (if (== (head_tag reduced_func) "Lam")
-        (then
-          (let func_kids ($body reduced_func))
-          (whnf environment (subst_top (kids .get 1) (func_kids .get 1) budget) budget))
-        (else (app_term reduced_func (kids .get 1)))))
-    (else
-      (reject_internal "whnf" tag))))
+        (let func_kids ($body reduced_func))
+        (whnf environment (subst_top (kids .get 1) (func_kids .get 1) budget) budget)
+      else
+        (app_term reduced_func (kids .get 1)))
+    else
+      (reject_internal "whnf" tag)))
 
 (fn whnf_const [environment : (List Any), name : Str, term, budget : Budget] : Node
   (let entry (env_lookup environment name))
   (if ($absent? entry)
-    (then term)
-    (elif (! entry/reducible)
-      term)
-    (else (whnf environment entry/value budget))))
+    term
+  elif (! entry/reducible)
+    term
+  else
+    (whnf environment entry/value budget)))
 
 # ---------------------------------------------------------------------------
 # Full normalization
@@ -76,26 +81,32 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" term)
-    (when "Var" term)
-    # `whnf` already unfolded every reducible constant, so a `Const` here is
-    # opaque and is its own normal form.
-    (when "Const" term)
-    (when "Lam"
-      (lam_term (normalize environment (kids .get 0) budget)
-                (normalize environment (kids .get 1) budget)))
-    (when "Pi"
-      (pi_term (normalize environment (kids .get 0) budget)
-               (normalize environment (kids .get 1) budget)))
-    (when "App"
-      (app_term (normalize environment (kids .get 0) budget)
-                (normalize environment (kids .get 1) budget)))
-    (when "Let"
+    when "Sort"
+      term
+    when "Var"
+      term
+      # `whnf` already unfolded every reducible constant, so a `Const` here is
+      # opaque and is its own normal form.
+    when "Const"
+      term
+    when "Lam"
+      (lam_term
+        (normalize environment (kids .get 0) budget)
+        (normalize environment (kids .get 1) budget))
+    when "Pi"
+      (pi_term
+        (normalize environment (kids .get 0) budget)
+        (normalize environment (kids .get 1) budget))
+    when "App"
+      (app_term
+        (normalize environment (kids .get 0) budget)
+        (normalize environment (kids .get 1) budget))
+    when "Let"
       # `whnf` eliminated a head `Let`; one can only appear here through an
       # internal mistake.
-      (normalize environment (subst_top (kids .get 1) (kids .get 2) budget) budget))
-    (else
-      (reject_internal "normalize" tag))))
+      (normalize environment (subst_top (kids .get 1) (kids .get 2) budget) budget)
+    else
+      (reject_internal "normalize" tag)))
 
 # ---------------------------------------------------------------------------
 # Definitional equality
@@ -109,11 +120,11 @@
 # terms have normalized and the results have been compared within budget.
 (fn def_eq [environment : (List Any), left, right, budget : Budget] : Bool
   (if (structural_equal left right budget)
-    (then true)
-    (else
-      (let left_normal (normalize environment left budget))
-      (let right_normal (normalize environment right budget))
-      (structural_equal left_normal right_normal budget))))
+    true
+  else
+    (let left_normal (normalize environment left budget))
+    (let right_normal (normalize environment right budget))
+    (structural_equal left_normal right_normal budget)))
 
 (fn reject_internal [stage : Str, tag : Str] : Nil
   (fail (KernelRejection

@@ -50,8 +50,7 @@
   (var index (- ($size environment) 1))
   (while (>= index 0)
     (let entry (environment .get index))
-    (if (&& ($absent? result) (== entry/name name))
-      (set result entry))
+    (if (&& ($absent? result) (== entry/name name)) (set result entry))
     (set index (- index 1)))
   result)
 
@@ -69,13 +68,7 @@
 (fn env_entry [environment : (List Any), name : Str] : Map
   (let entry (env_lookup environment name))
   (if ($present? entry)
-    (then entry)
-    (else
-      (fail (KernelRejection
-            ^_msg $"unknown constant ${name}"
-            ^code "E_UNKNOWN_CONST"
-            ^stage "scope"
-            ^path []
-            ^detail name
-              ^expected "a declaration admitted earlier in the library"
-              ^actual name)))))
+    entry
+  else
+    (fail
+      (KernelRejection ^_msg $"unknown constant ${name}" ^code "E_UNKNOWN_CONST" ^stage "scope" ^path [] ^detail name ^expected "a declaration admitted earlier in the library" ^actual name))))

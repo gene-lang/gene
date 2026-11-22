@@ -39,9 +39,8 @@
     ($println "  " (pretty_declaration declaration)))
   (let first (check_library declarations))
   (if_not (is_checked first)
-    (then
-      ($println "verdict: " (describe_result first))
-      (return 1)))
+    ($println "verdict: " (describe_result first))
+    (return 1))
   ($println "verdict: " (describe_result first))
 
   (let text (format_library declarations))
@@ -51,10 +50,9 @@
 
   (let parsed (parse_library text))
   (if_not (is_parsed parsed)
-    (then
-      ($println "parse failed: " (describe_result parsed))
-      (return 1)))
+    ($println "parse failed: " (describe_result parsed))
+    (return 1))
   (let rechecked (check_library parsed/declarations))
   ($println "")
   ($println "replayed: " (describe_result rechecked))
-  (if (is_checked rechecked) 0 1))
+  (if (is_checked rechecked) 0 else 1))

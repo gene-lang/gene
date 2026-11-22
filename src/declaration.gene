@@ -42,60 +42,29 @@
 # validation, scope, and typing share the declaration's single budget.
 (fn validate_declaration_form [raw] : Map
   (if (! (is_node raw))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "expected a Decl node, got " (render_data raw))
-              ^code "E_DECLARATION"
-              ^stage "declaration"
-              ^path []
-              ^expected "a (Decl ^kind ... ^name ... ^type ... ^value ...) node"
-              ^actual (render_data raw)))))
+    (fail
+      (KernelRejection ^_msg $"expected a Decl node, got ${(render_data raw)}" ^code "E_DECLARATION" ^stage "declaration" ^path [] ^expected "a (Decl ^kind ... ^name ... ^type ... ^value ...) node" ^actual (render_data raw))))
   (let tag (head_tag raw))
   (if (!= tag "Decl")
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "expected a Decl node, got " tag)
-              ^code "E_DECLARATION"
-              ^stage "declaration"
-              ^path []
-              ^expected "Decl"
-              ^actual tag))))
+    (fail
+      (KernelRejection ^_msg $"expected a Decl node, got ${tag}" ^code "E_DECLARATION" ^stage "declaration" ^path [] ^expected "Decl" ^actual tag)))
   (if (!= ($size ($body raw)) 0)
-    (then
-      (fail (KernelRejection
-              ^_msg "Decl takes properties only; it has no positional children"
-              ^code "E_DECLARATION"
-              ^stage "declaration"
-              ^path []
-              ^expected "zero children"
-              ^actual ($to_str ($size ($body raw)) " children")))))
+    (fail
+      (KernelRejection ^_msg "Decl takes properties only; it has no positional children" ^code "E_DECLARATION" ^stage "declaration" ^path [] ^expected "zero children" ^actual $"${($size ($body raw))} children")))
   (let props ($props raw))
   (map_for [key value] in props
     (let name ($to_str key))
     (if (! (is_declaration_property name))
-      (fail (KernelRejection
-              ^_msg ($to_str "unknown declaration property ^" name)
-              ^code "E_DECLARATION_PROPERTY"
-              ^stage "declaration"
-              ^path []
-              ^detail name
-              ^expected "kind, name, type, value, or reducible"
-              ^actual name))))
+      (fail
+        (KernelRejection ^_msg $"unknown declaration property ^${name}" ^code "E_DECLARATION_PROPERTY" ^stage "declaration" ^path [] ^detail name ^expected "kind, name, type, value, or reducible" ^actual name))))
   (let kind (?? props/kind nil))
   (let name (?? props/name nil))
   (let term_type (?? props/type nil))
   (let term_value (?? props/value nil))
   (check_declaration_kind kind)
   (if (! (is_qualified_name name))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "declaration name must be a fully qualified string, got "
-                             (render_data name))
-              ^code "E_DECLARATION_NAME"
-              ^stage "declaration"
-              ^path []
-              ^expected "a qualified name like \"Math.identity\""
-              ^actual (render_data name)))))
+    (fail
+      (KernelRejection ^_msg $"declaration name must be a fully qualified string, got ${(render_data name)}" ^code "E_DECLARATION_NAME" ^stage "declaration" ^path [] ^expected "a qualified name like \"Math.identity\"" ^actual (render_data name))))
   (check_required_term "type" props term_type)
   (check_required_term "value" props term_value)
   {^kind kind
@@ -106,76 +75,43 @@
 
 (fn check_declaration_kind [kind] : Nil
   (if (|| (== kind "definition") (== kind "theorem"))
-    (then nil)
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "declaration kind must be \"definition\" or \"theorem\", got "
-                             (render_data kind))
-              ^code "E_DECLARATION_KIND"
-              ^stage "declaration"
-              ^path []
-              ^expected "\"definition\" or \"theorem\""
-              ^actual (render_data kind))))))
+    nil
+  else
+    (fail
+      (KernelRejection ^_msg $"declaration kind must be \"definition\" or \"theorem\", got ${(render_data kind)}" ^code "E_DECLARATION_KIND" ^stage "declaration" ^path [] ^expected "\"definition\" or \"theorem\"" ^actual (render_data kind)))))
 
 (fn check_required_term [field : Str, props, term] : Nil
   (if ($present? term)
-    (then nil)
-    (elif ($has_key? props ($to_sym field))
-      (fail (KernelRejection
-              ^_msg ($to_str "declaration property ^" field " is nil")
-              ^code "E_DECLARATION_FIELD"
-              ^stage "declaration"
-              ^path []
-              ^detail field
-              ^expected "a term"
-              ^actual "nil")))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "declaration is missing property ^" field)
-              ^code "E_DECLARATION_FIELD"
-              ^stage "declaration"
-              ^path []
-              ^detail field
-              ^expected ($to_str "a ^" field " property")
-              ^actual "missing")))))
+    nil
+  elif ($has_key? props ($to_sym field))
+    (fail
+      (KernelRejection ^_msg $"declaration property ^${field} is nil" ^code "E_DECLARATION_FIELD" ^stage "declaration" ^path [] ^detail field ^expected "a term" ^actual "nil"))
+  else
+    (fail
+      (KernelRejection ^_msg $"declaration is missing property ^${field}" ^code "E_DECLARATION_FIELD" ^stage "declaration" ^path [] ^detail field ^expected $"a ^${field} property" ^actual "missing"))))
 
 # Only definitions may be transparent. A theorem is opaque by definition (§4.4),
 # so spelling `^reducible` on one is refused instead of silently ignored.
 (fn declaration_reducible [kind : Str, props] : Bool
   (let value (?? props/reducible nil))
-  (if (== kind "theorem")
-    (then (theorem_reducible value))
-    (else (definition_reducible value))))
+  (if (== kind "theorem") (theorem_reducible value) else (definition_reducible value)))
 
 (fn theorem_reducible [value] : Bool
   (if ($present? value)
-    (fail (KernelRejection
-            ^_msg "a theorem is opaque; ^reducible is only allowed on definitions"
-            ^code "E_DECLARATION_PROPERTY"
-            ^stage "declaration"
-            ^path []
-            ^detail "reducible"
-            ^expected "no ^reducible on a theorem"
-            ^actual (render_data value)))
+    (fail
+      (KernelRejection ^_msg "a theorem is opaque; ^reducible is only allowed on definitions" ^code "E_DECLARATION_PROPERTY" ^stage "declaration" ^path [] ^detail "reducible" ^expected "no ^reducible on a theorem" ^actual (render_data value)))
+  else
     false))
 
 (fn definition_reducible [value] : Bool
-  (if ($present? value)
-    (then (require_bool value))
-    (else false)))
+  (if ($present? value) (require_bool value) else false))
 
 (fn require_bool [value] : Bool
   (if (is_bool value)
-    (then value)
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "^reducible must be a boolean, got " (render_data value))
-              ^code "E_DECLARATION_FIELD"
-              ^stage "declaration"
-              ^path []
-              ^detail "reducible"
-              ^expected "true or false"
-              ^actual (render_data value))))))
+    value
+  else
+    (fail
+      (KernelRejection ^_msg $"^reducible must be a boolean, got ${(render_data value)}" ^code "E_DECLARATION_FIELD" ^stage "declaration" ^path [] ^detail "reducible" ^expected "true or false" ^actual (render_data value)))))
 
 # ---------------------------------------------------------------------------
 # Admission
@@ -190,15 +126,8 @@
   (let form (validate_declaration_form raw))
   (let name form/name)
   (if (env_has environment name)
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "duplicate declaration name " name)
-              ^code "E_DUPLICATE_DECLARATION"
-              ^stage "declaration"
-              ^path []
-              ^detail name
-              ^expected "a name not used earlier in the library"
-              ^actual name))))
+    (fail
+      (KernelRejection ^_msg $"duplicate declaration name ${name}" ^code "E_DUPLICATE_DECLARATION" ^stage "declaration" ^path [] ^detail name ^expected "a name not used earlier in the library" ^actual name)))
   (let budget (new_budget limits))
   (let core_type (validate_term_in form/type limits budget))
   (let core_value (validate_term_in form/value limits budget))
@@ -206,17 +135,8 @@
   (scope_check environment 0 core_value budget)
   (let level (infer_sort environment core_type budget))
   (if (&& (== form/kind "theorem") (!= level 0))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "a theorem must be a proposition (Sort 0), but "
-                             name " : " (pretty_term core_type)
-                             " has sort level " level)
-              ^code "E_THEOREM_SORT"
-              ^stage "declaration"
-              ^path []
-              ^detail name
-              ^expected "a type of sort Prop (level 0)"
-              ^actual ($to_str "level " level)))))
+    (fail
+      (KernelRejection ^_msg $"a theorem must be a proposition (Sort 0), but ${name} : ${(pretty_term core_type)} has sort level ${level}" ^code "E_THEOREM_SORT" ^stage "declaration" ^path [] ^detail name ^expected "a type of sort Prop (level 0)" ^actual $"level ${level}")))
   (check_type environment [] core_value core_type budget)
   (env_extend environment
               (declaration_entry form/kind name core_type core_value form/reducible)))
@@ -227,15 +147,8 @@
 # kept it internal; the public API never accepts one back as input (§5.7).
 (fn replay_library [declarations, limits : Limits = (default_limits)] : (List Any)
   (if (! (is_list declarations))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "a library must be an ordered list of declarations, got "
-                             (render_data declarations))
-              ^code "E_LIBRARY"
-              ^stage "input"
-              ^path []
-              ^expected "a List of Decl nodes"
-              ^actual (render_data ($head declarations))))))
+    (fail
+      (KernelRejection ^_msg $"a library must be an ordered list of declarations, got ${(render_data declarations)}" ^code "E_LIBRARY" ^stage "input" ^path [] ^expected "a List of Decl nodes" ^actual (render_data ($head declarations)))))
   (var environment (empty_environment))
   (repeat index in ($size declarations)
     (set environment (check_declaration environment (declarations .get index) limits)))

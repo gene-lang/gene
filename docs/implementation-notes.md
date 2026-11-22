@@ -59,14 +59,15 @@ Notable host facts recorded because they shaped the code:
 - A `let` binds exactly one value; multiple names need separate `let`s.
 - `(a .get 0)` reads a list index; `a/0` also works for a bound receiver.
 - Path access after a call needs a binding first: `((g) .x)` or `(let v (g)) v/x`.
-- Typed patterns classify host values: `(match v (when (_ : Int) true) (else
-  false))` matches instances only, so a type object is not an `Int`, `List`, or
-  `Str`. `src/data.gene` uses them for its total predicates. Comparing
+- Typed patterns classify host values:
+  `(match v when (_ : Int) true else false)` matches instances only, so a type
+  object is not an `Int`, `List`, or `Str`. `src/data.gene` uses them for its
+  total predicates. Comparing
   `($head v)` with a type name also matched the type object itself, which
   admitted `List` as a declaration list and let host `size`/argument errors
   escape `check_library` and `parse_term`; that is fixed (decision 15). A bare
-  type name in a `match` arm, `(when Int ...)`, is a *binding* (catch-all); the
-  type test is `(when (_ : Int) ...)`.
+  type name in a `match` arm, `when Int ...`, is a *binding* (catch-all); the
+  type test is `when (_ : Int) ...`.
 - Error values read undeclared properties as `nil`; typed errors expose declared
   props directly, which is why diagnostics are typed (`KernelRejection`).
 
@@ -173,7 +174,7 @@ changes the calculus.
     predicates. A type object submitted as a library reached `$size` and a host
     error escaped `check_library`; `Str` as serialized text escaped `parse_term`
     the same way; `Int` as a builder level ordered a type against `0`.
-    `src/data.gene` now uses `(match v (when (_ : T) true) (else false))`, which
+    `src/data.gene` now uses `(match v when (_ : T) true else false)`, which
     matches instances only. Regression tests: `term_spec` "accepts type objects
     as data, not as serialized text", `declaration_spec` "rejects type objects
     before the serialized form path", and `build_spec` "rejects type objects

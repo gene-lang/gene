@@ -47,4 +47,4 @@
   (show k_decl)
   (let result (check_library [identity_decl k_decl]))
   ($println "verdict: " (describe_result result))
-  (if (is_checked result) 0 1))
+  (if (is_checked result) 0 else 1))

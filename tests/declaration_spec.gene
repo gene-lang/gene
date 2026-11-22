@@ -41,16 +41,15 @@
 (fn outcome [declarations]
   (let result (check_library declarations))
   (if (is_checked result)
-    (then "CHECKED")
-    (elif (is_rejected result)
-      ($to_str "REJECTED/" result/code))
-    (else ($to_str "INCONCLUSIVE/" result/limit))))
+    "CHECKED"
+  elif (is_rejected result)
+    $"REJECTED/${result/code}"
+  else
+    $"INCONCLUSIVE/${result/limit}"))
 
 (fn names_of [declarations]
   (let result (check_library declarations))
-  (if (is_checked result)
-    (then ($str/join result/names ","))
-    (else (describe_result result))))
+  (if (is_checked result) ($str/join result/names ",") else (describe_result result)))
 
 (describe "ordered replay"
   (it "admits the identity theorem from the empty environment" []

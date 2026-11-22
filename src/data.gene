@@ -20,48 +20,32 @@
   @doc "Total, non-throwing predicates for host Gene values")
 
 (fn is_node [value] : Bool
-  (match value
-    (when (_ : Node) true)
-    (else false)))
+  (match value when (_ : Node) true else false))
 
 (fn is_int [value] : Bool
-  (match value
-    (when (_ : Int) true)
-    (else false)))
+  (match value when (_ : Int) true else false))
 
 (fn is_float [value] : Bool
-  (match value
-    (when (_ : Float) true)
-    (else false)))
+  (match value when (_ : Float) true else false))
 
 (fn is_str [value] : Bool
-  (match value
-    (when (_ : Str) true)
-    (else false)))
+  (match value when (_ : Str) true else false))
 
 (fn is_sym [value] : Bool
-  (match value
-    (when (_ : Sym) true)
-    (else false)))
+  (match value when (_ : Sym) true else false))
 
 (fn is_bool [value] : Bool
-  (match value
-    (when (_ : Bool) true)
-    (else false)))
+  (match value when (_ : Bool) true else false))
 
 (fn is_list [value] : Bool
-  (match value
-    (when (_ : List) true)
-    (else false)))
+  (match value when (_ : List) true else false))
 
 (fn is_map [value] : Bool
-  (match value
-    (when (_ : Map) true)
-    (else false)))
+  (match value when (_ : Map) true else false))
 
 # The head tag of a node as a string; the empty string for a non-node.
 (fn head_tag [value] : Str
-  (if (is_node value) ($to_str ($head value)) ""))
+  (if (is_node value) ($to_str ($head value)) else ""))
 
 # A nonnegative integer, rejecting floats, booleans, strings, and type objects.
 (fn is_natural [value] : Bool

@@ -61,7 +61,7 @@
 (fn binder_name [builder] : Str
   (let props ($props builder))
   (let name (?? props/b ""))
-  (if ($present? name) name ""))
+  (if ($present? name) name else ""))
 
 # ---------------------------------------------------------------------------
 # User-facing constructors
@@ -122,18 +122,17 @@
                   steps] : Node
   (steps .set (+ (steps .get) 1))
   (if (> (steps .get) limits/max_nodes)
-    (then (build_error "builder data exceeds the node limit" "max_nodes")))
-  (if (> depth limits/max_depth)
-    (then (build_error "builder data exceeds the nesting limit" "max_depth")))
+    (build_error "builder data exceeds the node limit" "max_nodes"))
+  (if (> depth limits/max_depth) (build_error "builder data exceeds the nesting limit" "max_depth"))
   (if (! (is_node builder))
-    (then (build_error ($to_str "expected a builder node, got " ($to_str builder))
-                       "builder")))
+    (build_error $"expected a builder node, got ${($to_str builder)}" "builder"))
   (let tag (head_tag builder))
   # An already-canonical term is a candidate from another tool; the kernel's own
   # schema validation decides whether it is acceptable.
   (if (is_core_tag tag)
-    (then (elaborate_core builder limits))
-    (else (elaborate_builder builder tag names depth limits steps))))
+    (elaborate_core builder limits)
+  else
+    (elaborate_builder builder tag names depth limits steps)))
 
 # A candidate that is already canonical IR goes straight to the kernel's schema
 # validation, so its rejection carries the kernel's code, path, and message.
@@ -144,57 +143,60 @@
                        limits : Limits, steps] : Node
   (let kids ($body builder))
   (match tag
-    (when "BSort"
+    when "BSort"
       (let level (kids .get 0))
       # `is_natural` rejects the `Int` type object as well as 1.5 and
       # booleans; `($head level) == Int` used to accept the type and then
       # compare it with 0, which raised a host ordering fault.
       (if (is_natural level)
-        (then (sort_term level))
-        (else (build_error "BSort expects a nonnegative integer level"
-                           ($to_str level)))))
-    (when "BConst"
+        (sort_term level)
+      else
+        (build_error "BSort expects a nonnegative integer level" ($to_str level)))
+    when "BConst"
       (let name (kids .get 0))
       (if (is_str name)
-        (then (const_term name))
-        (else (build_error "BConst expects a string name" ($to_str name)))))
-    (when "BRef"
+        (const_term name)
+      else
+        (build_error "BConst expects a string name" ($to_str name)))
+    when "BRef"
       (let name (kids .get 0))
-      (if (! (is_str name))
-        (then (build_error "BRef expects a string name" ($to_str name))))
-      (var_term (name_index name names 0)))
-    (when "BApp"
+      (if (! (is_str name)) (build_error "BRef expects a string name" ($to_str name)))
+      (var_term (name_index name names 0))
+    when "BApp"
       (let func (elaborate_in (kids .get 0) names depth limits steps))
       (let arg (elaborate_in (kids .get 1) names depth limits steps))
-      (app_term func arg))
-    (when "BLam"
+      (app_term func arg)
+    when "BLam"
       (let binder (binder_name builder))
       (let domain (elaborate_in (kids .get 0) names depth limits steps))
       (let body (elaborate_in (kids .get 1) [binder names...] (+ depth 1) limits steps))
-      (lam_term domain body))
-    (when "BPi"
+      (lam_term domain body)
+    when "BPi"
       (let binder (binder_name builder))
       (let domain (elaborate_in (kids .get 0) names depth limits steps))
       (let body (elaborate_in (kids .get 1) [binder names...] (+ depth 1) limits steps))
-      (pi_term domain body))
-    (when "BLet"
+      (pi_term domain body)
+    when "BLet"
       (let binder (binder_name builder))
       (let domain (elaborate_in (kids .get 0) names depth limits steps))
       (let value (elaborate_in (kids .get 1) names depth limits steps))
       (let body (elaborate_in (kids .get 2) [binder names...] (+ depth 1) limits steps))
-      (let_term domain value body))
-    (else
-      (build_error ($to_str "unknown builder tag " tag)
-                   "expected BSort, BConst, BRef, BApp, BLam, BPi, BLet, or canonical IR"))))
+      (let_term domain value body)
+    else
+      (build_error
+        $"unknown builder tag ${tag}"
+        "expected BSort, BConst, BRef, BApp, BLam, BPi, BLet, or canonical IR")))
 
 (fn name_index [name : Str, names : (List Str), index : Int] : Int
   (if (== index ($size names))
-    (then
-      (build_error ($to_str "unknown binder name \"" name "\"; in scope: "
-                            (if (== ($size names) 0)
-                              "(nothing)"
-                              ($str/join names ", ")))
-                   name))
-    (elif (== (names .get index) name)
-      index)
-    (else (name_index name names (+ index 1)))))
+    (build_error
+      ($to_str
+        "unknown binder name \""
+        name
+        "\"; in scope: "
+        (if (== ($size names) 0) "(nothing)" else ($str/join names ", ")))
+      name)
+  elif (== (names .get index) name)
+    index
+  else
+    (name_index name names (+ index 1))))

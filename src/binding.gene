@@ -37,49 +37,43 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" term)
-    (when "Const" term)
-    (when "Var"
-      (shift_var delta cutoff (kids .get 0)))
-    (when "App"
-      (app_term (shift_walk delta cutoff (kids .get 0) budget)
-                (shift_walk delta cutoff (kids .get 1) budget)))
-    (when "Lam"
-      (lam_term (shift_walk delta cutoff (kids .get 0) budget)
-                (shift_walk delta (+ cutoff 1) (kids .get 1) budget)))
-    (when "Pi"
-      (pi_term (shift_walk delta cutoff (kids .get 0) budget)
-               (shift_walk delta (+ cutoff 1) (kids .get 1) budget)))
-    (when "Let"
-      (let_term (shift_walk delta cutoff (kids .get 0) budget)
-                (shift_walk delta cutoff (kids .get 1) budget)
-                (shift_walk delta (+ cutoff 1) (kids .get 2) budget)))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "shift received a non-core term tag: " tag)
-              ^code "E_BINDING"
-              ^stage "binding"
-              ^path []
-              ^detail tag
-              ^expected "a validated core term"
-              ^actual tag)))))
+    when "Sort"
+      term
+    when "Const"
+      term
+    when "Var"
+      (shift_var delta cutoff (kids .get 0))
+    when "App"
+      (app_term
+        (shift_walk delta cutoff (kids .get 0) budget)
+        (shift_walk delta cutoff (kids .get 1) budget))
+    when "Lam"
+      (lam_term
+        (shift_walk delta cutoff (kids .get 0) budget)
+        (shift_walk delta (+ cutoff 1) (kids .get 1) budget))
+    when "Pi"
+      (pi_term
+        (shift_walk delta cutoff (kids .get 0) budget)
+        (shift_walk delta (+ cutoff 1) (kids .get 1) budget))
+    when "Let"
+      (let_term
+        (shift_walk delta cutoff (kids .get 0) budget)
+        (shift_walk delta cutoff (kids .get 1) budget)
+        (shift_walk delta (+ cutoff 1) (kids .get 2) budget))
+    else
+      (fail
+        (KernelRejection ^_msg $"shift received a non-core term tag: ${tag}" ^code "E_BINDING" ^stage "binding" ^path [] ^detail tag ^expected "a validated core term" ^actual tag))))
 
 (fn shift_var [delta : Int, cutoff : Int, index : Int] : Node
   (if (< index cutoff)
-    (then (var_term index))
-    (else
-      (let shifted (+ index delta))
-      (if (< shifted 0)
-        (then
-          (fail (KernelRejection
-                  ^_msg ($to_str "shift would make index " index " negative with delta " delta)
-                  ^code "E_BINDING"
-                  ^stage "binding"
-                  ^path []
-                  ^detail "shift"
-                  ^expected "a nonnegative index"
-                  ^actual ($to_str shifted))))
-        (else (var_term shifted))))))
+    (var_term index)
+  else
+    (let shifted (+ index delta))
+    (if (< shifted 0)
+      (fail
+        (KernelRejection ^_msg $"shift would make index ${index} negative with delta ${delta}" ^code "E_BINDING" ^stage "binding" ^path [] ^detail "shift" ^expected "a nonnegative index" ^actual ($to_str shifted)))
+    else
+      (var_term shifted))))
 
 # ---------------------------------------------------------------------------
 # Substitution
@@ -97,37 +91,32 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" term)
-    (when "Const" term)
-    (when "Var"
-      (if (== (kids .get 0) offset)
-        replacement
-        term))
-    (when "App"
-      (app_term (subst_walk offset replacement (kids .get 0) budget)
-                (subst_walk offset replacement (kids .get 1) budget)))
-    (when "Lam"
-      (lam_term (subst_walk offset replacement (kids .get 0) budget)
-                (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
-                            (kids .get 1) budget)))
-    (when "Pi"
-      (pi_term (subst_walk offset replacement (kids .get 0) budget)
-               (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
-                           (kids .get 1) budget)))
-    (when "Let"
-      (let_term (subst_walk offset replacement (kids .get 0) budget)
-                (subst_walk offset replacement (kids .get 1) budget)
-                (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget)
-                            (kids .get 2) budget)))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "subst received a non-core term tag: " tag)
-              ^code "E_BINDING"
-              ^stage "binding"
-              ^path []
-              ^detail tag
-              ^expected "a validated core term"
-              ^actual tag)))))
+    when "Sort"
+      term
+    when "Const"
+      term
+    when "Var"
+      (if (== (kids .get 0) offset) replacement else term)
+    when "App"
+      (app_term
+        (subst_walk offset replacement (kids .get 0) budget)
+        (subst_walk offset replacement (kids .get 1) budget))
+    when "Lam"
+      (lam_term
+        (subst_walk offset replacement (kids .get 0) budget)
+        (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget) (kids .get 1) budget))
+    when "Pi"
+      (pi_term
+        (subst_walk offset replacement (kids .get 0) budget)
+        (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget) (kids .get 1) budget))
+    when "Let"
+      (let_term
+        (subst_walk offset replacement (kids .get 0) budget)
+        (subst_walk offset replacement (kids .get 1) budget)
+        (subst_walk (+ offset 1) (shift_walk 1 0 replacement budget) (kids .get 2) budget))
+    else
+      (fail
+        (KernelRejection ^_msg $"subst received a non-core term tag: ${tag}" ^code "E_BINDING" ^stage "binding" ^path [] ^detail tag ^expected "a validated core term" ^actual tag))))
 
 # Remove one binder: substitute `replacement` for index 0 and shift the result
 # down by one. This is the only operation that decrements indices.
@@ -149,52 +138,35 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" nil)
-    (when "Var"
-      (scope_check_var depth (kids .get 0)))
-    (when "Const"
-      (scope_check_const environment (kids .get 0)))
-    (when "App"
-      (scope_check environment depth (kids .get 0) budget)
-      (scope_check environment depth (kids .get 1) budget))
-    (when "Lam"
-      (scope_check environment depth (kids .get 0) budget)
-      (scope_check environment (+ depth 1) (kids .get 1) budget))
-    (when "Pi"
-      (scope_check environment depth (kids .get 0) budget)
-      (scope_check environment (+ depth 1) (kids .get 1) budget))
-    (when "Let"
+    when "Sort"
+      nil
+    when "Var"
+      (scope_check_var depth (kids .get 0))
+    when "Const"
+      (scope_check_const environment (kids .get 0))
+    when "App"
       (scope_check environment depth (kids .get 0) budget)
       (scope_check environment depth (kids .get 1) budget)
-      (scope_check environment (+ depth 1) (kids .get 2) budget))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "scope check received a non-core term tag: " tag)
-              ^code "E_BINDING"
-              ^stage "binding"
-              ^path []
-              ^detail tag
-              ^expected "a validated core term"
-              ^actual tag)))))
+    when "Lam"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment (+ depth 1) (kids .get 1) budget)
+    when "Pi"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment (+ depth 1) (kids .get 1) budget)
+    when "Let"
+      (scope_check environment depth (kids .get 0) budget)
+      (scope_check environment depth (kids .get 1) budget)
+      (scope_check environment (+ depth 1) (kids .get 2) budget)
+    else
+      (fail
+        (KernelRejection ^_msg $"scope check received a non-core term tag: ${tag}" ^code "E_BINDING" ^stage "binding" ^path [] ^detail tag ^expected "a validated core term" ^actual tag))))
 
 (fn scope_check_var [depth : Int, index : Int] : Nil
   (if (>= index depth)
-    (fail (KernelRejection
-            ^_msg ($to_str "unbound variable index " index " at binder depth " depth)
-            ^code "E_UNBOUND"
-            ^stage "scope"
-            ^path []
-            ^detail "Var"
-            ^expected ($to_str "an index below " depth)
-            ^actual ($to_str index)))))
+    (fail
+      (KernelRejection ^_msg $"unbound variable index ${index} at binder depth ${depth}" ^code "E_UNBOUND" ^stage "scope" ^path [] ^detail "Var" ^expected $"an index below ${depth}" ^actual ($to_str index)))))
 
 (fn scope_check_const [environment : (List Any), name : Str] : Nil
   (if (! (env_has environment name))
-    (fail (KernelRejection
-            ^_msg $"unknown constant ${name}"
-            ^code "E_UNKNOWN_CONST"
-            ^stage "scope"
-            ^path []
-            ^detail name
-            ^expected "a declaration admitted earlier in the library"
-            ^actual name))))
+    (fail
+      (KernelRejection ^_msg $"unknown constant ${name}" ^code "E_UNKNOWN_CONST" ^stage "scope" ^path [] ^detail name ^expected "a declaration admitted earlier in the library" ^actual name))))

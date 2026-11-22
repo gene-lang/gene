@@ -43,13 +43,8 @@
 
 (fn limit_field [name : Str, value : Int] : Nil
   (if (<= value 0)
-    (fail (KernelRejection
-            ^_msg $"limit ${name} must be a positive integer, got ${value}"
-            ^code "E_LIMIT"
-            ^stage "input"
-            ^path []
-            ^detail name
-            ^actual ($to_str value)))))
+    (fail
+      (KernelRejection ^_msg $"limit ${name} must be a positive integer, got ${value}" ^code "E_LIMIT" ^stage "input" ^path [] ^detail name ^actual ($to_str value)))))
 
 # ---------------------------------------------------------------------------
 # Budget
@@ -67,20 +62,16 @@
 (fn charge [budget : Budget, amount : Int] : Nil
   (set budget/remaining (- budget/remaining amount))
   (if (< budget/remaining 0)
-    (fail (KernelInconclusive
-            ^_msg "deterministic fuel exhausted"
-            ^limit "fuel"
-            ^used budget/remaining))))
+    (fail
+      (KernelInconclusive ^_msg "deterministic fuel exhausted" ^limit "fuel" ^used budget/remaining))))
 
 # Spend one fuel unit and one input-node slot for schema validation.
 (fn charge_node [budget : Budget] : Nil
   (charge budget 1)
   (set budget/nodes (+ budget/nodes 1))
   (if (> budget/nodes budget/max_nodes)
-    (fail (KernelInconclusive
-            ^_msg $"input exceeds the node-count limit (${budget/max_nodes})"
-            ^limit "max_nodes"
-            ^used budget/nodes))))
+    (fail
+      (KernelInconclusive ^_msg $"input exceeds the node-count limit (${budget/max_nodes})" ^limit "max_nodes" ^used budget/nodes))))
 
 (fn remaining [budget : Budget] : Int
   budget/remaining)

@@ -59,24 +59,29 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" (tagged "Sort" [($to_str (kids .get 0))]))
-    (when "Var" (tagged "Var" [($to_str (kids .get 0))]))
-    (when "Const" (tagged "Const" [(quote_string (kids .get 0))]))
-    (when "App" (tagged "App" [(format_term (kids .get 0)) (format_term (kids .get 1))]))
-    (when "Lam" (tagged "Lam" [(format_term (kids .get 0)) (format_term (kids .get 1))]))
-    (when "Pi" (tagged "Pi" [(format_term (kids .get 0)) (format_term (kids .get 1))]))
-    (when "Let"
-      (tagged "Let" [(format_term (kids .get 0)) (format_term (kids .get 1))
-                     (format_term (kids .get 2))]))
-    (else
+    when "Sort"
+      (tagged "Sort" [($to_str (kids .get 0))])
+    when "Var"
+      (tagged "Var" [($to_str (kids .get 0))])
+    when "Const"
+      (tagged "Const" [(quote_string (kids .get 0))])
+    when "App"
+      (tagged "App" [(format_term (kids .get 0)) (format_term (kids .get 1))])
+    when "Lam"
+      (tagged "Lam" [(format_term (kids .get 0)) (format_term (kids .get 1))])
+    when "Pi"
+      (tagged "Pi" [(format_term (kids .get 0)) (format_term (kids .get 1))])
+    when "Let"
+      (tagged
+        "Let"
+        [(format_term (kids .get 0)) (format_term (kids .get 1)) (format_term (kids .get 2))])
+    else
       # Canonical output is promised for validated core terms. Reaching here
       # means the caller skipped validation; report that instead of guessing.
-      $"<invalid-term:${tag}>")))
+      $"<invalid-term:${tag}>"))
 
 (fn tagged [tag : Str, parts : (List Str)] : Str
-  (if (== ($size parts) 0)
-    ($to_str "(" tag ")")
-    ($to_str "(" tag " " ($str/join parts " ") ")")))
+  (if (== ($size parts) 0) $"(${tag})" else ($to_str "(" tag " " ($str/join parts " ") ")")))
 
 # Canonical encoding of a declaration. The property order is fixed and
 # `^reducible` is emitted only when true, so two equal declarations always
@@ -92,7 +97,7 @@
            " ^name " (quote_string name)
            " ^type " (format_term type)
            " ^value " (format_term value)
-           (if reducible " ^reducible true" "")
+           (if reducible " ^reducible true" else "")
            ")"))
 
 # Serialize an ordered declaration list, one declaration per line.
@@ -115,46 +120,53 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort" (sort_name (kids .get 0)))
-    (when "Var" (var_name (kids .get 0) names))
-    (when "Const" ($to_str (kids .get 0)))
-    (when "App" (pretty_app term names))
-    (when "Lam"
+    when "Sort"
+      (sort_name (kids .get 0))
+    when "Var"
+      (var_name (kids .get 0) names)
+    when "Const"
+      ($to_str (kids .get 0))
+    when "App"
+      (pretty_app term names)
+    when "Lam"
       (let domain (pretty_named (kids .get 0) names))
       (let binder (binder_hint term ($size names)))
       (let body (pretty_named (kids .get 1) [binder names...]))
-      ($to_str "λ " binder " : " domain ", " body))
-    (when "Pi"
+      $"λ ${binder} : ${domain}, ${body}"
+    when "Pi"
       (let domain (pretty_named (kids .get 0) names))
       (let binder (binder_hint term ($size names)))
       (let body (pretty_named (kids .get 1) [binder names...]))
       (if (occurs_var 0 0 (kids .get 1))
-        ($to_str "∀ " binder " : " domain ", " body)
-        ($to_str domain " → " body)))
-    (when "Let"
+        $"∀ ${binder} : ${domain}, ${body}"
+      else
+        $"${domain} → ${body}")
+    when "Let"
       (let domain (pretty_named (kids .get 0) names))
       (let binder (binder_hint term ($size names)))
       (let value (pretty_named (kids .get 1) names))
       (let body (pretty_named (kids .get 2) [binder names...]))
-      ($to_str "let " binder " : " domain " := " value "; " body))
-    (else (render_data term))))
+      $"let ${binder} : ${domain} := ${value}; ${body}"
+    else
+      (render_data term)))
 
 (fn sort_name [level : Int] : Str
-  (if (== level 0) "Prop" ($to_str "Type " (- level 1))))
+  (if (== level 0) "Prop" else $"Type ${(- level 1)}"))
 
 # A binder hint if the raw node carries one; otherwise a stable generated name.
 # Generated names use the binder depth so a diagnostic stays readable.
 (fn binder_hint [term, depth : Int] : Str
   (let props ($props term))
   (let hint (?? props/hint nil))
-  (if ($present? hint) hint ($to_str "x" depth)))
+  (if ($present? hint) hint else $"x${depth}"))
 
 (fn var_name [index : Int, names : (List Str)] : Str
   (if (< index ($size names))
     (names .get index)
     # A standalone core subterm has no enclosing names, so print the raw index
     # rather than inventing one that looks like a binder name.
-    ($to_str "#" index)))
+  else
+    $"#${index}"))
 
 (fn pretty_app [term, names : (List Str)] : Str
   (let spine (app_spine term))
@@ -178,7 +190,8 @@
   (let tag (head_tag term))
   (if (|| (== tag "Sort") (|| (== tag "Var") (== tag "Const")))
     (pretty_named term names)
-    ($to_str "(" (pretty_named term names) ")")))
+  else
+    $"(${(pretty_named term names)})"))
 
 # Does `index` occur free in `term` at the current traversal depth? This is a
 # display-only dependency test for choosing `∀` versus `→`; the kernel's own
@@ -187,23 +200,24 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Var" (== (kids .get 0) (+ index depth)))
-    (when "Sort" false)
-    (when "Const" false)
-    (when "App"
-      (|| (occurs_var index depth (kids .get 0))
-          (occurs_var index depth (kids .get 1))))
-    (when "Lam"
-      (|| (occurs_var index depth (kids .get 0))
-          (occurs_var index (+ depth 1) (kids .get 1))))
-    (when "Pi"
-      (|| (occurs_var index depth (kids .get 0))
-          (occurs_var index (+ depth 1) (kids .get 1))))
-    (when "Let"
-      (|| (occurs_var index depth (kids .get 0))
-          (|| (occurs_var index depth (kids .get 1))
-              (occurs_var index (+ depth 1) (kids .get 2)))))
-    (else false)))
+    when "Var"
+      (== (kids .get 0) (+ index depth))
+    when "Sort"
+      false
+    when "Const"
+      false
+    when "App"
+      (|| (occurs_var index depth (kids .get 0)) (occurs_var index depth (kids .get 1)))
+    when "Lam"
+      (|| (occurs_var index depth (kids .get 0)) (occurs_var index (+ depth 1) (kids .get 1)))
+    when "Pi"
+      (|| (occurs_var index depth (kids .get 0)) (occurs_var index (+ depth 1) (kids .get 1)))
+    when "Let"
+      (||
+        (occurs_var index depth (kids .get 0))
+        (|| (occurs_var index depth (kids .get 1)) (occurs_var index (+ depth 1) (kids .get 2))))
+    else
+      false))
 
 # Display one declaration without its proof body: the statement is what a
 # reader needs in a diagnostic or an example transcript.
@@ -214,4 +228,4 @@
   (let type (?? props/type nil))
   (let reducible (?? props/reducible false))
   ($to_str kind " " name " : " (pretty_term type)
-           (if reducible " (reducible)" "")))
+           (if reducible " (reducible)" else "")))

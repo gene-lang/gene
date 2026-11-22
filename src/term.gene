@@ -100,81 +100,64 @@
                  budget : Budget] : Node
   (charge_node budget)
   (if (> depth limits/max_depth)
-    (fail (KernelInconclusive
-            ^_msg $"term nesting exceeds the depth limit (${limits/max_depth})"
-            ^limit "max_depth"
-            ^used depth)))
+    (fail
+      (KernelInconclusive ^_msg $"term nesting exceeds the depth limit (${limits/max_depth})" ^limit "max_depth" ^used depth)))
   (if_not (is_node raw)
-    (reject_at "E_NOT_TERM" "schema" path
-      ($to_str "expected a term node, got " (render_data raw))))
+    (reject_at "E_NOT_TERM" "schema" path $"expected a term node, got ${(render_data raw)}"))
   (let tag (head_tag raw))
   (if (! (is_core_tag tag))
-    (fail (KernelRejection
-            ^_msg ($to_str "unknown term tag " (render_data ($head raw))
-                           "; Decl is a declaration, not an expression")
-            ^code "E_TAG"
-            ^stage "schema"
-            ^path path
-            ^expected "Sort, Var, Const, App, Lam, Pi, or Let"
-            ^actual (render_data ($head raw)))))
+    (fail
+      (KernelRejection ^_msg $"unknown term tag ${(render_data ($head raw))}; Decl is a declaration, not an expression" ^code "E_TAG" ^stage "schema" ^path path ^expected "Sort, Var, Const, App, Lam, Pi, or Let" ^actual (render_data ($head raw)))))
   (let kids ($body raw))
   (check_properties tag ($props raw) path)
   (match tag
-    (when "Sort"
+    when "Sort"
       (expect_arity "Sort" 1 kids path)
       (let level (kids .get 0))
       (if (is_natural level)
         (sort_term level)
-        (fail (KernelRejection
-                ^_msg ($to_str "Sort expects a nonnegative integer level, got " (render_data level))
-                ^code "E_SORT_LEVEL"
-                ^stage "schema"
-                ^path (child_path path 0)
-                ^expected "nonnegative integer"
-                ^actual (render_data level)))))
-    (when "Var"
+      else
+        (fail
+          (KernelRejection ^_msg $"Sort expects a nonnegative integer level, got ${(render_data level)}" ^code "E_SORT_LEVEL" ^stage "schema" ^path (child_path path 0) ^expected "nonnegative integer" ^actual (render_data level))))
+    when "Var"
       (expect_arity "Var" 1 kids path)
       (let index (kids .get 0))
       (if (is_natural index)
         (var_term index)
-        (fail (KernelRejection
-                ^_msg ($to_str "Var expects a nonnegative integer index, got " (render_data index))
-                ^code "E_VAR_INDEX"
-                ^stage "schema"
-                ^path (child_path path 0)
-                ^expected "nonnegative integer"
-                ^actual (render_data index)))))
-    (when "Const"
+      else
+        (fail
+          (KernelRejection ^_msg $"Var expects a nonnegative integer index, got ${(render_data index)}" ^code "E_VAR_INDEX" ^stage "schema" ^path (child_path path 0) ^expected "nonnegative integer" ^actual (render_data index))))
+    when "Const"
       (expect_arity "Const" 1 kids path)
       (let name (kids .get 0))
       (if (is_qualified_name name)
         (const_term name)
-        (fail (KernelRejection
-                ^_msg ($to_str "Const expects a fully qualified string name, got " (render_data name))
-                ^code "E_CONST_NAME"
-                ^stage "schema"
-                ^path (child_path path 0)
-                ^expected "qualified name like \"Math.identity\""
-                ^actual (render_data name)))))
-    (when "App"
+      else
+        (fail
+          (KernelRejection ^_msg $"Const expects a fully qualified string name, got ${(render_data name)}" ^code "E_CONST_NAME" ^stage "schema" ^path (child_path path 0) ^expected "qualified name like \"Math.identity\"" ^actual (render_data name))))
+    when "App"
       (expect_arity "App" 2 kids path)
-      (app_term (schema_check (kids .get 0) (child_path path 0) depth limits budget)
-                (schema_check (kids .get 1) (child_path path 1) depth limits budget)))
-    (when "Lam"
+      (app_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) depth limits budget))
+    when "Lam"
       (expect_arity "Lam" 2 kids path)
-      (lam_term (schema_check (kids .get 0) (child_path path 0) depth limits budget)
-                (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget)))
-    (when "Pi"
+      (lam_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget))
+    when "Pi"
       (expect_arity "Pi" 2 kids path)
-      (pi_term (schema_check (kids .get 0) (child_path path 0) depth limits budget)
-               (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget)))
-    (when "Let"
+      (pi_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget))
+    when "Let"
       (expect_arity "Let" 3 kids path)
-      (let_term (schema_check (kids .get 0) (child_path path 0) depth limits budget)
-                (schema_check (kids .get 1) (child_path path 1) depth limits budget)
-                (schema_check (kids .get 2) (child_path path 2) (+ depth 1) limits budget)))
-    (else
-      (reject_at "E_TAG" "schema" path "unreachable: validated tag"))))
+      (let_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) depth limits budget)
+        (schema_check (kids .get 2) (child_path path 2) (+ depth 1) limits budget))
+    else
+      (reject_at "E_TAG" "schema" path "unreachable: validated tag")))
 
 # Only `^hint` is allowed, only on binders, and only as a string. Everything
 # else is a schema error: unknown properties must never reach the core.
@@ -183,45 +166,22 @@
   (map_for [key value] in props
     (let name ($to_str key))
     (if (!= name "hint")
-      (then
-        (fail (KernelRejection
-                ^_msg ($to_str "property ^" name " is not allowed on " tag)
-                ^code "E_PROPERTY"
-                ^stage "schema"
-                ^path path
-                ^detail name
-                ^expected "no properties on Sort, Var, Const, or App"
-                ^actual name)))
-      (elif (! allows_hint)
-        (fail (KernelRejection
-                ^_msg ($to_str "property ^hint is only allowed on Lam, Pi, or Let, not " tag)
-                ^code "E_PROPERTY"
-                ^stage "schema"
-                ^path path
-                ^detail "hint"
-                ^expected "Lam, Pi, or Let"
-                ^actual tag)))
-      (elif (! (is_str value))
-        (fail (KernelRejection
-                ^_msg "property ^hint must be a string"
-                ^code "E_PROPERTY"
-                ^stage "schema"
-                ^path path
-                ^detail "hint"
-                ^expected "string"
-                ^actual (render_data value))))
-      (else nil))))
+      (fail
+        (KernelRejection ^_msg $"property ^${name} is not allowed on ${tag}" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail name ^expected "no properties on Sort, Var, Const, or App" ^actual name))
+    elif (! allows_hint)
+      (fail
+        (KernelRejection ^_msg $"property ^hint is only allowed on Lam, Pi, or Let, not ${tag}" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail "hint" ^expected "Lam, Pi, or Let" ^actual tag))
+    elif (! (is_str value))
+      (fail
+        (KernelRejection ^_msg "property ^hint must be a string" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail "hint" ^expected "string" ^actual (render_data value)))
+    else
+      nil)))
 
 (fn expect_arity [tag : Str, expected : Int, kids, path : (List Int)] : Nil
   (let actual ($size kids))
   (if (!= actual expected)
-    (fail (KernelRejection
-            ^_msg ($to_str tag " expects " expected " children, got " actual)
-            ^code "E_ARITY"
-            ^stage "schema"
-            ^path path
-            ^expected ($to_str expected " children")
-            ^actual ($to_str actual " children")))))
+    (fail
+      (KernelRejection ^_msg $"${tag} expects ${expected} children, got ${actual}" ^code "E_ARITY" ^stage "schema" ^path path ^expected $"${expected} children" ^actual $"${actual} children"))))
 
 (fn child_path [path : (List Int), index : Int] : (List Int)
   [path... index])
@@ -236,19 +196,14 @@
 # nesting is bounded. Reading never evaluates the input.
 (fn parse_term [data, limits : Limits = (default_limits)] : Node
   (if (is_str data)
-    (then
-      (let forms (read_forms data limits/max_depth))
-      (if (!= ($size forms) 1)
-        (then
-          (fail (KernelRejection
-                  ^_msg ($to_str "expected exactly one term form, got " ($size forms))
-                  ^code "E_READ"
-                  ^stage "input"
-                  ^path []
-                  ^expected "one term form"
-                  ^actual ($to_str ($size forms) " forms"))))
-        (else (validate_term (forms .get 0) limits))))
-    (else (validate_term data limits))))
+    (let forms (read_forms data limits/max_depth))
+    (if (!= ($size forms) 1)
+      (fail
+        (KernelRejection ^_msg $"expected exactly one term form, got ${($size forms)}" ^code "E_READ" ^stage "input" ^path [] ^expected "one term form" ^actual $"${($size forms)} forms"))
+    else
+      (validate_term (forms .get 0) limits))
+  else
+    (validate_term data limits)))
 
 # ---------------------------------------------------------------------------
 # Structural comparison
@@ -262,22 +217,25 @@
 (fn structural_equal [left, right, budget : Budget] : Bool
   (charge budget 1)
   (if (is_node left)
-    (then (if (is_node right) (node_equal left right budget) false))
-    (else (== left right))))
+    (if (is_node right) (node_equal left right budget) else false)
+  else
+    (== left right)))
 
 (fn node_equal [left, right, budget : Budget] : Bool
   (if (!= ($head left) ($head right))
-    (then false)
-    (else
-      (let left_kids ($body left))
-      (let right_kids ($body right))
-      (if (!= ($size left_kids) ($size right_kids))
-        false
-        (children_equal left_kids right_kids 0 budget)))))
+    false
+  else
+    (let left_kids ($body left))
+    (let right_kids ($body right))
+    (if (!= ($size left_kids) ($size right_kids))
+      false
+    else
+      (children_equal left_kids right_kids 0 budget))))
 
 (fn children_equal [left, right, index : Int, budget : Budget] : Bool
   (if (== index ($size left))
-    (then true)
-    (elif (! (structural_equal (left .get index) (right .get index) budget))
-      false)
-    (else (children_equal left right (+ index 1) budget))))
+    true
+  elif (! (structural_equal (left .get index) (right .get index) budget))
+    false
+  else
+    (children_equal left right (+ index 1) budget)))

@@ -32,31 +32,29 @@
 
 (fn inferred_text [declarations term]
   (let result (infer declarations term))
-  (if (is_inferred result)
-    (then (format result/type))
-    (else (describe_result result))))
+  (if (is_inferred result) (format result/type) else (describe_result result)))
 
 (fn library_outcome [declarations]
   (let result (check_library declarations))
   (if (is_checked result)
-    (then "CHECKED")
-    (elif (is_rejected result)
-      ($to_str "REJECTED/" result/code))
-    (else ($to_str "INCONCLUSIVE/" result/limit))))
+    "CHECKED"
+  elif (is_rejected result)
+    $"REJECTED/${result/code}"
+  else
+    $"INCONCLUSIVE/${result/limit}"))
 
 (fn checked_names [declarations]
   (let result (check_library declarations))
-  (if (is_checked result)
-    (then ($to_str result/count))
-    (else (describe_result result))))
+  (if (is_checked result) ($to_str result/count) else (describe_result result)))
 
 (fn check_outcome [declarations term expected]
   (let result (check declarations term expected))
   (if (is_valid result)
-    (then "VALID")
-    (elif (is_inconclusive result)
-      ($to_str "INCONCLUSIVE/" result/limit))
-    (else ($to_str "REJECTED/" result/code))))
+    "VALID"
+  elif (is_inconclusive result)
+    $"INCONCLUSIVE/${result/limit}"
+  else
+    $"REJECTED/${result/code}"))
 
 (describe "sort inference"
   (it "never has a sort inhabit itself" []

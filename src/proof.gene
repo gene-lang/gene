@@ -51,28 +51,28 @@
 # already canonical IR keeps the kernel's own schema diagnostic.
 (fn prove [session, statement, proof] : Node
   (if (! (is_session session))
-    (then (session_error "expected a verifier session from open_session"))
-    (else
-      (capture (fn []
-                 (let limits session/limits)
-                 (let goal (elaborate statement limits))
-                 (let candidate (elaborate proof limits))
-                 (session_check session candidate goal))))))
+    (session_error "expected a verifier session from open_session")
+  else
+    (capture
+      (fn []
+        (let limits session/limits)
+        (let goal (elaborate statement limits))
+        (let candidate (elaborate proof limits))
+        (session_check session candidate goal)))))
 
 # One-shot form of `prove`: replay the declarations, then verify.
 (fn prove_in [declarations, statement, proof,
               limits : Limits = (default_limits)] : Node
   (let session (open_session declarations limits))
-  (if (is_session session)
-    (then (prove session statement proof))
-    (else session)))
+  (if (is_session session) (prove session statement proof) else session))
 
 # Infer the elaborated type of a builder term, for goal inspection.
 (fn type_of [session, statement] : Node
   (if (! (is_session session))
-    (then (session_error "expected a verifier session from open_session"))
-    (else
-      (capture (fn []
-                 (let limits session/limits)
-                 (let goal (elaborate statement limits))
-                 (session_infer session goal))))))
+    (session_error "expected a verifier session from open_session")
+  else
+    (capture
+      (fn []
+        (let limits session/limits)
+        (let goal (elaborate statement limits))
+        (session_infer session goal)))))

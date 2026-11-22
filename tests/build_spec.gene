@@ -39,10 +39,11 @@
 (fn session_outcome [session term expected]
   (let result (session_check session term expected))
   (if (is_valid result)
-    (then "VALID")
-    (elif (is_rejected result)
-      ($to_str "REJECTED/" result/code))
-    (else ($to_str "INCONCLUSIVE/" result/limit))))
+    "VALID"
+  elif (is_rejected result)
+    $"REJECTED/${result/code}"
+  else
+    $"INCONCLUSIVE/${result/limit}"))
 
 (describe "constructor elaboration"
   (it "elaborates the basic constructors" []

@@ -46,30 +46,19 @@
 (fn ensure_sort [environment : (List Any), term, budget : Budget] : Int
   (let reduced (whnf environment term budget))
   (if (== (head_tag reduced) "Sort")
-    (then (($body reduced) .get 0))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "expected a sort, got " (format_term reduced))
-              ^code "E_NOT_SORT"
-              ^stage "typing"
-              ^path []
-              ^expected "(Sort u)"
-              ^actual (format_term reduced))))))
+    (($body reduced) .get 0)
+  else
+    (fail
+      (KernelRejection ^_msg $"expected a sort, got ${(format_term reduced)}" ^code "E_NOT_SORT" ^stage "typing" ^path [] ^expected "(Sort u)" ^actual (format_term reduced)))))
 
 # Weak-head normalize and return `[domain body]` of an exposed `Pi`.
 (fn ensure_pi [environment : (List Any), term, budget : Budget] : (List Any)
   (let reduced (whnf environment term budget))
   (if (== (head_tag reduced) "Pi")
-    (then ($body reduced))
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "expected a dependent function type, got "
-                             (format_term reduced))
-              ^code "E_NOT_PI"
-              ^stage "typing"
-              ^path []
-              ^expected "(Pi A B)"
-              ^actual (format_term reduced))))))
+    ($body reduced)
+  else
+    (fail
+      (KernelRejection ^_msg $"expected a dependent function type, got ${(format_term reduced)}" ^code "E_NOT_PI" ^stage "typing" ^path [] ^expected "(Pi A B)" ^actual (format_term reduced)))))
 
 # ---------------------------------------------------------------------------
 # Inference
@@ -81,61 +70,45 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort"
-      (sort_term (+ (kids .get 0) 1)))
-
-    (when "Var"
+    when "Sort"
+      (sort_term (+ (kids .get 0) 1))
+    when "Var"
       (let index (kids .get 0))
       (if (>= index ($size context))
-        (then
-          (fail (KernelRejection
-                  ^_msg ($to_str "unbound variable index " index)
-                  ^code "E_UNBOUND"
-                  ^stage "scope"
-                  ^path []
-                  ^expected ($to_str "an index below " ($size context))
-                  ^actual ($to_str index))))
-        (else
-          # Move the stored type from its declaration context into this one.
-          (shift (+ index 1) 0 (context .get index) budget))))
-
-    (when "Const"
+        (fail
+          (KernelRejection ^_msg $"unbound variable index ${index}" ^code "E_UNBOUND" ^stage "scope" ^path [] ^expected $"an index below ${($size context)}" ^actual ($to_str index)))
+      else
+        # Move the stored type from its declaration context into this one.
+        (shift (+ index 1) 0 (context .get index) budget))
+    when "Const"
       (let entry (env_entry environment (kids .get 0)))
-      entry/type)
-
-    (when "Pi"
+      entry/type
+    when "Pi"
       (let domain (kids .get 0))
       (let codomain (kids .get 1))
-      (let domain_level (ensure_sort environment
-                                     (infer_type environment context domain budget)
-                                     budget))
-      (let codomain_level (ensure_sort environment
-                                       (infer_type environment
-                                                  [domain context...] codomain budget)
-                                       budget))
+      (let domain_level
+        (ensure_sort environment (infer_type environment context domain budget) budget))
+      (let codomain_level
+        (ensure_sort
+          environment
+          (infer_type environment [domain context...] codomain budget)
+          budget))
       # The special `v == 0` case is what makes `Prop` impredicative.
-      (sort_term (if (== codomain_level 0)
-                    0
-                    ($math/max domain_level codomain_level))))
-
-    (when "Lam"
+      (sort_term (if (== codomain_level 0) 0 else ($math/max domain_level codomain_level)))
+    when "Lam"
       (let domain (kids .get 0))
       (ensure_sort environment (infer_type environment context domain budget) budget)
       (let body_type (infer_type environment [domain context...] (kids .get 1) budget))
-      (pi_term domain body_type))
-
-    (when "App"
+      (pi_term domain body_type)
+    when "App"
       (let func (kids .get 0))
       (let arg (kids .get 1))
-      (let pi_type (ensure_pi environment
-                              (infer_type environment context func budget)
-                              budget))
+      (let pi_type (ensure_pi environment (infer_type environment context func budget) budget))
       (let domain (pi_type .get 0))
       (let codomain (pi_type .get 1))
       (check_type environment context arg domain budget)
-      (subst_top arg codomain budget))
-
-    (when "Let"
+      (subst_top arg codomain budget)
+    when "Let"
       (let domain (kids .get 0))
       (let value (kids .get 1))
       (let body (kids .get 2))
@@ -143,16 +116,10 @@
       (check_type environment context value domain budget)
       # Typing goes through the zeta contractum, so a later application can use
       # the local definition in its conversion check.
-      (infer_type environment context (subst_top value body budget) budget))
-
-    (else
-      (fail (KernelRejection
-              ^_msg ($to_str "infer received a non-core term tag: " tag)
-              ^code "E_TERM"
-              ^stage "typing"
-              ^path []
-              ^expected "a validated core term"
-              ^actual tag)))))
+      (infer_type environment context (subst_top value body budget) budget)
+    else
+      (fail
+        (KernelRejection ^_msg $"infer received a non-core term tag: ${tag}" ^code "E_TERM" ^stage "typing" ^path [] ^expected "a validated core term" ^actual tag))))
 
 # ---------------------------------------------------------------------------
 # Checking
@@ -164,8 +131,9 @@
                 budget : Budget] : Nil
   (charge budget 1)
   (if (== (head_tag term) "Lam")
-    (then (check_lambda environment context term expected budget))
-    (else (check_convertible environment context term expected budget))))
+    (check_lambda environment context term expected budget)
+  else
+    (check_convertible environment context term expected budget)))
 
 # The lambda rule. The annotation's own well-formedness is established first:
 # reduction can erase an ill-typed subterm, so conversion alone must never be
@@ -179,17 +147,10 @@
   (let expected_domain (expected_pi .get 0))
   (let expected_codomain (expected_pi .get 1))
   (if (! (def_eq environment annotation expected_domain budget))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "lambda annotation does not match the expected domain: "
-                             (format_term annotation) " versus "
-                             (format_term expected_domain))
-              ^code "E_ANNOTATION"
-              ^stage "typing"
-              ^path []
-              ^expected (format_term expected_domain)
-              ^actual (format_term annotation))))
-    (else nil))
+    (fail
+      (KernelRejection ^_msg $"lambda annotation does not match the expected domain: ${(format_term annotation)} versus ${(format_term expected_domain)}" ^code "E_ANNOTATION" ^stage "typing" ^path [] ^expected (format_term expected_domain) ^actual (format_term annotation)))
+  else
+    nil)
   # Reuse the verified codomain `R` instead of re-checking its formation.
   (check_type environment [expected_domain context...] (kids .get 1)
               expected_codomain budget))
@@ -199,17 +160,10 @@
                        expected, budget : Budget] : Nil
   (let actual (infer_type environment context term budget))
   (if (! (def_eq environment actual expected budget))
-    (then
-      (fail (KernelRejection
-              ^_msg ($to_str "type mismatch: expected " (format_term expected)
-                             ", got " (format_term actual)
-                             " for " (format_term term))
-              ^code "E_TYPE_MISMATCH"
-              ^stage "typing"
-              ^path []
-              ^expected (format_term expected)
-              ^actual (format_term actual))))
-    (else nil)))
+    (fail
+      (KernelRejection ^_msg $"type mismatch: expected ${(format_term expected)}, got ${(format_term actual)} for ${(format_term term)}" ^code "E_TYPE_MISMATCH" ^stage "typing" ^path [] ^expected (format_term expected) ^actual (format_term actual)))
+  else
+    nil))
 
 # ---------------------------------------------------------------------------
 # Public-entry helpers

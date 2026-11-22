@@ -71,10 +71,7 @@
 
 (fn reference_outcome [library] : Str
   (let tag (head_tag (reference_check_library library)))
-  (match tag
-    (when "RChecked" "checked")
-    (when "RRejected" "rejected")
-    (else "inconclusive")))
+  (match tag when "RChecked" "checked" when "RRejected" "rejected" else "inconclusive"))
 
 (fn reference_accepts [library] : Bool
   (== (reference_outcome library) "checked"))
@@ -83,9 +80,7 @@
 # generous work bound (§7.3).
 (fn agree [library] : Bool
   (let outcome (reference_outcome library))
-  (if (== outcome "inconclusive")
-    (then true)
-    (else (== (kernel_accepts library) (== outcome "checked")))))
+  (if (== outcome "inconclusive") true else (== (kernel_accepts library) (== outcome "checked"))))
 
 # Compare the kernel's admitted type for every name with the reference checker's
 # type, after converting the named type back to canonical IR.
@@ -96,12 +91,11 @@
   (for reference_entry in reference_env
     (let kernel_entry (env_lookup result/environment reference_entry/name))
     (if ($present? kernel_entry)
-      (then
-        (let reference_core (to_core reference_entry/type))
-        (if (! (def_eq result/environment kernel_entry/type reference_core
-                       (new_budget (default_limits))))
-          (set ok false)))
-      (else (set ok false))))
+      (let reference_core (to_core reference_entry/type))
+      (if (! (def_eq result/environment kernel_entry/type reference_core (new_budget (default_limits))))
+        (set ok false))
+    else
+      (set ok false)))
   ok)
 
 # ---------------------------------------------------------------------------
@@ -114,30 +108,29 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Sort"
+    when "Sort"
       (let level (+ (kids .get 0) delta))
-      (if (>= level 0)
-        (then (variants .push (sort_term level)))))
-    (when "Var"
+      (if (>= level 0) (variants .push (sort_term level)))
+    when "Var"
       (let index (+ (kids .get 0) delta))
-      (if (>= index 0)
-        (then (variants .push (var_term index)))))
-    (when "App"
+      (if (>= index 0) (variants .push (var_term index)))
+    when "App"
       (for edited in (bump_variants (kids .get 0) delta)
         (variants .push (app_term edited (kids .get 1))))
       (for edited in (bump_variants (kids .get 1) delta)
-        (variants .push (app_term (kids .get 0) edited))))
-    (when "Lam"
+        (variants .push (app_term (kids .get 0) edited)))
+    when "Lam"
       (for edited in (bump_variants (kids .get 0) delta)
         (variants .push (lam_term edited (kids .get 1))))
       (for edited in (bump_variants (kids .get 1) delta)
-        (variants .push (lam_term (kids .get 0) edited))))
-    (when "Pi"
+        (variants .push (lam_term (kids .get 0) edited)))
+    when "Pi"
       (for edited in (bump_variants (kids .get 0) delta)
         (variants .push (pi_term edited (kids .get 1))))
       (for edited in (bump_variants (kids .get 1) delta)
-        (variants .push (pi_term (kids .get 0) edited))))
-    (else nil))
+        (variants .push (pi_term (kids .get 0) edited)))
+    else
+      nil)
   variants)
 
 # Replace each binder domain in turn with Sort 1 and with Var 0.
@@ -146,17 +139,18 @@
   (let tag (head_tag term))
   (let kids ($body term))
   (match tag
-    (when "Lam"
+    when "Lam"
       (swaps .push (lam_term (sort_term 1) (kids .get 1)))
       (swaps .push (lam_term (var_term 0) (kids .get 1)))
       (for body in (domain_swaps (kids .get 1))
-        (swaps .push (lam_term (kids .get 0) body))))
-    (when "Pi"
+        (swaps .push (lam_term (kids .get 0) body)))
+    when "Pi"
       (swaps .push (pi_term (sort_term 1) (kids .get 1)))
       (swaps .push (pi_term (var_term 0) (kids .get 1)))
       (for body in (domain_swaps (kids .get 1))
-        (swaps .push (pi_term (kids .get 0) body))))
-    (else nil))
+        (swaps .push (pi_term (kids .get 0) body)))
+    else
+      nil)
   swaps)
 
 (fn decl_node [kind : Str, name : Str, term_type, term_value] : Any
@@ -211,8 +205,7 @@
     (var checked 0)
     (for library in (variants_of identity_decl)
       ($assert (agree library))
-      (if (kernel_accepts library)
-        (then ($assert (types_agree library))))
+      (if (kernel_accepts library) ($assert (types_agree library)))
       (set checked (+ checked 1)))
     ($assert (> checked 0)))
 
@@ -220,8 +213,7 @@
     (var checked 0)
     (for library in (variants_of k_decl)
       ($assert (agree library))
-      (if (kernel_accepts library)
-        (then ($assert (types_agree library))))
+      (if (kernel_accepts library) ($assert (types_agree library)))
       (set checked (+ checked 1)))
     ($assert (> checked 20)))
   )
@@ -238,8 +230,7 @@
     (for count in [1 2 3 4 5]
       (let library (implication_library count false))
       ($assert (agree library))
-      (if (kernel_accepts library)
-        (then ($assert (types_agree library)))))))
+      (if (kernel_accepts library) ($assert (types_agree library))))))
 
 (describe "malformed input robustness"
   (it "never crashes validation on random data" []

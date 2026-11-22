@@ -37,9 +37,8 @@
 
   (let session (open_session [identity_decl]))
   (if_not (is_session session)
-    (then
-      ($println "session failed: " (describe_result session))
-      (return 1)))
+    ($println "session failed: " (describe_result session))
+    (return 1))
   ($println "session names: " ($str/join (session_names session) ", "))
 
   (let verdict (prove session statement proof))
@@ -54,8 +53,8 @@
   ($println "")
   ($println "bad candidate verdict: " ($to_str rejected))
   (if_not (is_rejected rejected)
-    (then ($println "expected the kernel to reject the wrong candidate")
-          (return 1)))
+    ($println "expected the kernel to reject the wrong candidate")
+    (return 1))
 
   # The rejected query did not damage the session: a correct one still passes.
   # Math.identity instantiates at a proposition, so P := ∀ Q : Prop, Q.
@@ -64,4 +63,4 @@
     (prove_in [identity_decl] (implies proposition proposition)
               (apply_rule (const_ref "Math.identity") proposition)))
   ($println "second verdict: " (describe_result applied))
-  (if (is_valid verdict) 0 1))
+  (if (is_valid verdict) 0 else 1))

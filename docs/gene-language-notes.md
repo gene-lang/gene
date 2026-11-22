@@ -23,9 +23,9 @@ levels up from `examples/math`; the repository containing `src/gene`, `docs/`,
 and `tests/`). Start with these sources, in this order:
 
 - **`AGENTS.md`** — the Gene repository's style and design rules: `elif` before
-  nested `if`, `($present? x)` instead of `(! ($absent? x))`, parenthesized
-  `then`/`elif`/`else` arms, `a/.x` for a zero-argument send on a symbol or
-  path, `match` for one value against literals, and the rule that syntax and
+  nested `if`, `($present? x)` instead of `(! ($absent? x))`, flat
+  `elif`/`else` arms, `a/.x` for a zero-argument send on a symbol or path,
+  `match` for one value against literals, and the rule that syntax and
   semantics change only with the owner.
 - **`docs/language.md`** — the reference and tutorial: calls and paths,
   bindings and annotations, control flow, `match` patterns (including typed
@@ -66,7 +66,7 @@ of 3 and 8. Items 5, 6, 10, and 12 are real.
 | 5 | stdlib | medium | no readable printer for a top-level string |
 | 6 | runtime | medium | read-only store reported as `PACKAGE_STORE_BUSY`; ad-hoc scripts need the store |
 | 7 | consistency | low-medium | node properties: path and `.get` work, `.prop` does not |
-| 8 | diagnostics | low-medium | bare nested `if` after `then` needs `(else ...)`; message does not say so |
+| 8 | diagnostics | resolved | flat arms remove the bare nested-`if` ambiguity; kept for history |
 | 9 | docs/footgun | low | `match` symbol patterns are literals; `==` needs quoting |
 | 10 | language | low | `const` rejects literal regex values |
 | 11 | docs/footgun | low | Throwable messages are methods, not properties |
@@ -312,32 +312,29 @@ this is ergonomics rather than a blocker.
 Suggested fix: either answer `.prop` on nodes from the property table, or state
 in the reference that node properties are path/`$props` only.
 
-## 8. Bare nested `if` after `then` needs `(else ...)` (low-medium)
+## 8. Bare nested `if` after `then` needed `(else ...)` (resolved)
+
+Flat clause syntax removes this ambiguity. A truthy arm is a sequence, so a
+nested `if` can be its last expression without a preceding `else`:
 
 ```gene
 (fn f [x]
   (if (> x 0)
-    (then "positive")
+    "positive"
     (if (== x 0) "zero" "negative")))
-# Error: if requires elif/else clauses; macro calls are only expanded in expression positions
 ```
 
-`(else (if ...))` and `elif` both work, and the language reference recommends
-`elif`; the failure is only the message, which does not mention the missing
-`else` or the `elif` alternative. The same message appears for
-`(if c (then a) (fail ...))`.
-
-Suggested fix: "an `if` with `then` clauses must continue with `elif`/`else`;
-write `(else (if ...))` or use `elif`", and locate the error at the missing
-clause.
+The old grouped form needed `(else (if ...))` and produced a misleading
+diagnostic; both the form and the diagnostic are gone. Prefer `elif` over a
+nested `if` in the final arm when the conditions form a chain.
 
 ## 9. `match` symbol patterns are literals; `==` needs quoting (low)
 
 ```console
-$ gene eval '($println (match (quote Sort) (when Sort "yes") (else "no")))'
+$ gene eval '($println (match (quote Sort) when Sort "yes" else "no"))'
 yes
 
-$ gene eval '($println (match (quote Sort) (when (quote Sort) "yes") (else "no")))'
+$ gene eval '($println (match (quote Sort) when (quote Sort) "yes" else "no"))'
 no
 ```
 
@@ -461,8 +458,9 @@ nit. Do not re-report them as Gene bugs.
   the return-annotation spelling puts `?` in the body and fails at runtime
   (`undefined symbol: ?`). Write `(? (List Int))`; it works in `fn`,
   `var`/`let`, and prop maps. The real gap is the diagnostic for a stray `?`.
-- **4 (`node?`).** Values are classified with typed patterns: `(when (_ : Node)
-  ...)`, `(when (p : Audited) ...)`; see `docs/language.md` §Patterns. The
+- **4 (`node?`).** Values are classified with typed patterns: a `match` arm
+  `when (_ : Node) ...` or `when (p : Audited) ...`; see
+  `docs/language.md` §Patterns. The
   `$head`-based helper was unnecessary. `$head`/`$props`/`$body` on non-nodes
   is a documentation gap (a literal's head is its type), not a missing
   capability. This package now uses typed patterns in `src/data.gene`; the old
@@ -473,7 +471,7 @@ nit. Do not re-report them as Gene bugs.
   is the documented model (`docs/spec/calls.md`, `docs/spec/collections.md`),
   so there is no map/node inconsistency here.
 - **9 (`match` symbol patterns).** Backwards: a bare symbol pattern is a
-  binding, not a symbol literal. `(match 7 (when Sort "yes"))` also answers
+  binding, not a symbol literal. `(match 7 when Sort "yes")` also answers
   `"yes"`, and such an arm counts as a catch-all for exhaustiveness, so a
   typo'd arm silently swallows every value. Match a symbol value with `%name`
   after binding it, or compare with `==` and `quote`. The pattern rules should
@@ -488,9 +486,9 @@ nit. Do not re-report them as Gene bugs.
   interfaces publish explicit `^errors` rows, entrypoints choose a contract,
   and an omitted row is deliberately not `[]`. Not a defect; a module-level
   default row is a possible feature request.
-- **8 (`if`/`then`).** The code is invalid: clause arms continue with
-  `elif`/`else`, so the nested `if` needs `(else (if ...))`. Only the message
-  ("macro calls are only expanded in expression positions") is worth improving.
+- **8 (`if`/`then`).** Resolved by flat clause syntax: arms are sequences,
+  and a nested `if` is an ordinary expression in the truthy arm. The old
+  diagnostic no longer occurs.
 - **3 (`(path/.send)`).** A parenthesized path calls its result, which is the
   documented meaning of `(x)` and of paths as callables (`docs/spec/calls.md`).
   The real defect is the diagnostic, which prints the removed `~` spelling
