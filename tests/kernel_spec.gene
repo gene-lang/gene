@@ -1,15 +1,15 @@
 # M2: the minimal trusted kernel through its public judgments.
 #
 # Every accepted statement here has a negative counterpart nearby (§7).
-(import $test [describe it run assert_equal])
-(import [infer check check_library parse_term format pretty is_checked is_rejected
-         is_inconclusive is_valid is_inferred describe_result]
-        ^from "../src/api")
-(import [make_limits default_limits new_budget] ^from "../src/errors")
-(import [scope_check] ^from "../src/binding")
-(import [def_eq] ^from "../src/reduce")
-(import [sort_term var_term const_term app_term lam_term pi_term]
-        ^from "../src/term")
+(import $test/[describe it run assert_equal])
+(import infer check check_library parse_term format pretty is_checked is_rejected
+        is_inconclusive is_valid is_inferred describe_result
+  ^from "../src/api")
+(import make_limits default_limits new_budget ^from "../src/errors")
+(import scope_check ^from "../src/binding")
+(import def_eq ^from "../src/reduce")
+(import sort_term var_term const_term app_term lam_term pi_term
+  ^from "../src/term")
 
 # No declarations: the dependency-free M2 fragment.
 (let empty_library [])

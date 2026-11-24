@@ -9,7 +9,7 @@
 (mod generators
   @doc "Deterministic malformed and type-directed term generators")
 
-(import [sort_term var_term app_term lam_term pi_term] ^from "../../src/term")
+(import sort_term var_term app_term lam_term pi_term ^from "../../src/term")
 
 # ---------------------------------------------------------------------------
 # Malformed data
@@ -19,7 +19,7 @@
   (// (+ (* seed 1103515245) 12345) 2147483648))
 
 (fn draw [state] : Int
-  (let value (next_seed (state .get)))
+  (let value (next_seed state/.get))
   (state .set value)
   value)
 

@@ -6,9 +6,9 @@
 # The file carries declarations only. A `@checked "true"` claim would have no
 # effect: the second process reads the declarations, starts from an empty
 # environment, and replays them in order.
-(import [check_library parse_library format_library describe_result is_checked
-         is_parsed]
-        ^from "../src/api")
+(import check_library parse_library format_library describe_result is_checked
+        is_parsed
+  ^from "../src/api")
 
 (let library_path "tmp/math-library.gene")
 

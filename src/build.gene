@@ -26,10 +26,10 @@
 (mod math_build
   @doc "Untrusted name-based term builders that elaborate to canonical IR")
 
-(import [head_tag is_node is_natural is_str] ^from "./data")
-(import [Limits default_limits KernelRejection] ^from "./errors")
-(import [sort_term var_term const_term app_term lam_term pi_term let_term
-         validate_term is_core_tag] ^from "./term")
+(import head_tag is_node is_natural is_str ^from "./data")
+(import Limits default_limits KernelRejection ^from "./errors")
+(import sort_term var_term const_term app_term lam_term pi_term let_term
+        validate_term is_core_tag ^from "./term")
 
 # A builder failure is reported as an ordinary rejection whose stage is
 # "builder". It inherits `KernelRejection` so the same public `capture` path
@@ -120,8 +120,8 @@
 
 (fn elaborate_in [builder, names : (List Str), depth : Int, limits : Limits,
                   steps] : Node
-  (steps .set (+ (steps .get) 1))
-  (if (> (steps .get) limits/max_nodes)
+  (steps .set (+ steps/.get 1))
+  (if (> steps/.get limits/max_nodes)
     (build_error "builder data exceeds the node limit" "max_nodes"))
   (if (> depth limits/max_depth) (build_error "builder data exceeds the nesting limit" "max_depth"))
   (if (! (is_node builder))

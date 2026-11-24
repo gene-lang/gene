@@ -18,10 +18,10 @@
 (mod math_binding
   @doc "Capture-avoiding shifting, substitution, and scope checking")
 
-(import [head_tag] ^from "./data")
-(import [KernelRejection Budget charge] ^from "./errors")
-(import [app_term lam_term pi_term let_term var_term] ^from "./term")
-(import [env_has] ^from "./environment")
+(import head_tag ^from "./data")
+(import KernelRejection Budget charge ^from "./errors")
+(import app_term lam_term pi_term let_term var_term ^from "./term")
+(import env_has ^from "./environment")
 
 # ---------------------------------------------------------------------------
 # Shifting

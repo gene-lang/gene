@@ -18,11 +18,11 @@
 (mod math_reduce
   @doc "Weak-head normalization, full normalization, and definitional equality")
 
-(import [head_tag] ^from "./data")
-(import [KernelRejection Budget charge] ^from "./errors")
-(import [app_term lam_term pi_term structural_equal] ^from "./term")
-(import [subst_top] ^from "./binding")
-(import [env_lookup] ^from "./environment")
+(import head_tag ^from "./data")
+(import KernelRejection Budget charge ^from "./errors")
+(import app_term lam_term pi_term structural_equal ^from "./term")
+(import subst_top ^from "./binding")
+(import env_lookup ^from "./environment")
 
 # ---------------------------------------------------------------------------
 # Weak-head normalization

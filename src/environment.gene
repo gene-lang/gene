@@ -21,7 +21,7 @@
 (mod math_environment
   @doc "Ordered immutable declaration environments")
 
-(import [KernelRejection] ^from "./errors")
+(import KernelRejection ^from "./errors")
 
 # A fresh, empty environment.
 (fn empty_environment [] : (List Any)

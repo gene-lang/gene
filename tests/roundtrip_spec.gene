@@ -4,10 +4,10 @@
 # children, constant names, and integers; binder hints and metadata are display
 # data and must not survive. §7.1.9 requires serialize -> parse -> validate ->
 # recheck to accept the same declaration.
-(import $test [describe it run assert_equal])
-(import [check_library parse_term parse_library format format_declaration
-         format_library pretty is_checked is_rejected is_parsed describe_result]
-        ^from "../src/api")
+(import $test/[describe it run assert_equal])
+(import check_library parse_term parse_library format format_declaration
+        format_library pretty is_checked is_rejected is_parsed describe_result
+  ^from "../src/api")
 
 (let identity_decl
   `(Decl

@@ -9,8 +9,8 @@
 # the library, re-reads it, and replays it in a fresh environment.
 #
 #   gene run examples/library.gene
-(import [check_library parse_library format_library describe_result
-         pretty_declaration is_checked is_parsed] ^from "../src/api")
+(import check_library parse_library format_library describe_result
+        pretty_declaration is_checked is_parsed ^from "../src/api")
 
 (let identity_decl
   `(Decl

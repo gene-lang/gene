@@ -3,10 +3,10 @@
 # The library below is the §4 worked example plus the smallest reusable
 # dependency chain: a definition `Math.p`, and a theorem that cites the opaque
 # `Math.identity` as a constant.
-(import $test [describe it run assert_equal])
-(import [check_library parse_library infer check describe_result is_checked
-         is_rejected is_inconclusive is_inferred is_valid] ^from "../src/api")
-(import [make_limits] ^from "../src/errors")
+(import $test/[describe it run assert_equal])
+(import check_library parse_library infer check describe_result is_checked
+        is_rejected is_inconclusive is_inferred is_valid ^from "../src/api")
+(import make_limits ^from "../src/errors")
 
 # §4.2
 (let identity_decl

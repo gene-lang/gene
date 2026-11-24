@@ -17,15 +17,15 @@
 (mod math_session
   @doc "Verifier-owned session with a replayed environment")
 
-(import [head_tag] ^from "./data")
-(import [Limits default_limits new_budget] ^from "./errors")
-(import [validate_term_in] ^from "./term")
-(import [scope_check] ^from "./binding")
-(import [replay_library] ^from "./declaration")
-(import [infer_type check_closed] ^from "./kernel")
-(import [env_size env_names] ^from "./environment")
-(import [pretty_term] ^from "./format")
-(import [capture] ^from "./results")
+(import head_tag ^from "./data")
+(import Limits default_limits new_budget ^from "./errors")
+(import validate_term_in ^from "./term")
+(import scope_check ^from "./binding")
+(import replay_library ^from "./declaration")
+(import infer_type check_closed ^from "./kernel")
+(import env_size env_names ^from "./environment")
+(import pretty_term ^from "./format")
+(import capture ^from "./results")
 
 # Replay the declarations once and return `(Session ^environment ... ^limits ...)`
 # or a `Rejected`/`Inconclusive` result.

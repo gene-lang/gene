@@ -8,7 +8,7 @@
 #
 # The theorem and its proof are ordinary Gene data. `check_library` replays the
 # declaration list from an empty environment and the trusted kernel decides.
-(import [check_library describe_result pretty is_checked] ^from "../src/api")
+(import check_library describe_result pretty is_checked ^from "../src/api")
 
 (let identity_decl
   `(Decl

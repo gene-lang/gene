@@ -5,19 +5,19 @@
 # variants, and a small type-directed generator. Agreement is required on
 # acceptance/rejection; accepted cases must also agree on the inferred type up
 # to definitional equality.
-(import $test [describe it run assert_equal])
-(import [check_library is_checked is_rejected format describe_result]
-        ^from "../src/api")
-(import [head_tag] ^from "../src/data")
-(import [sort_term var_term app_term lam_term pi_term validate_term]
-        ^from "../src/term")
-(import [KernelRejection KernelInconclusive default_limits new_budget]
-        ^from "../src/errors")
-(import [def_eq] ^from "../src/reduce")
-(import [env_lookup] ^from "../src/environment")
-(import [reference_check_library reference_environment to_core from_raw]
-        ^from "./support/reference_checker")
-(import [random_forms implication_library] ^from "./support/generators")
+(import $test/[describe it run assert_equal])
+(import check_library is_checked is_rejected format describe_result
+  ^from "../src/api")
+(import head_tag ^from "../src/data")
+(import sort_term var_term app_term lam_term pi_term validate_term
+  ^from "../src/term")
+(import KernelRejection KernelInconclusive default_limits new_budget
+  ^from "../src/errors")
+(import def_eq ^from "../src/reduce")
+(import env_lookup ^from "../src/environment")
+(import reference_check_library reference_environment to_core from_raw
+  ^from "./support/reference_checker")
+(import random_forms implication_library ^from "./support/generators")
 
 # ---------------------------------------------------------------------------
 # Fixtures

@@ -7,7 +7,7 @@
 # proof argument through four binders, so an off-by-one bug rejects it (§4.3).
 #
 #   gene run examples/combinators.gene
-(import [check_library describe_result pretty is_checked] ^from "../src/api")
+(import check_library describe_result pretty is_checked ^from "../src/api")
 
 (let identity_decl
   `(Decl

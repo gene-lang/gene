@@ -96,8 +96,8 @@ A `theorem` must have a type of sort `Prop` and is opaque to conversion. A
 ## Public API
 
 ```gene
-(import [check_library infer check parse_term parse_library format
-         pretty make_limits default_limits] ^from "./src/api")
+(import check_library infer check parse_term parse_library format
+        pretty make_limits default_limits ^from "./src/api")
 ```
 
 | Entry point | Result |
@@ -149,9 +149,9 @@ produce the same result.
 names; `elaborate` resolves them to the canonical IR:
 
 ```gene
-(import [prop implies forall lambda apply named const_ref elaborate]
-        ^from "./src/build")
-(import [prove_in intro exact hypothesis apply_rule] ^from "./src/proof")
+(import prop implies forall lambda apply named const_ref elaborate
+  ^from "./src/build")
+(import prove_in intro exact hypothesis apply_rule ^from "./src/proof")
 
 (let statement
   (forall "P" (prop) (implies (named "P") (named "P"))))

@@ -4,8 +4,8 @@
 # are inert data, that `$freeze` produces immutable values, that the reader and
 # printer round-trip without evaluating anything, and that quasiquote allocates
 # fresh nodes for computed term construction.
-(import $test [describe it run])
-(import $serde [write_data read_data])
+(import $test/[describe it run])
+(import $serde/[write_data read_data])
 
 (describe "host runtime foundations"
   (it "inspects quoted nodes without evaluating them" []
@@ -18,7 +18,7 @@
   (it "freezes a validated tree into an immutable value" []
     (let form ($freeze `(App (Sort 0) (Var 0))))
     ($assert (== ($head form) (quote App)))
-    (let failure (try (form .push `(Sort 0)) "mutated" catch Throwable ($err .message)))
+    (let failure (try (form .push `(Sort 0)) "mutated" catch Throwable $err/.message))
     ($assert ($str/contains? failure "immutable")))
 
   (it "round-trips node data through the inert reader" []

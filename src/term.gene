@@ -21,10 +21,10 @@
 (mod math_term
   @doc "Canonical Gene Math term constructors and bounded schema validation")
 
-(import [is_node is_natural is_str is_bool is_list head_tag] ^from "./data")
-(import [KernelRejection KernelInconclusive Limits Budget default_limits new_budget
-         charge charge_node reject_at] ^from "./errors")
-(import [format_term pretty_term render_data read_forms] ^from "./format")
+(import is_node is_natural is_str is_bool is_list head_tag ^from "./data")
+(import KernelRejection KernelInconclusive Limits Budget default_limits new_budget
+        charge charge_node reject_at ^from "./errors")
+(import format_term pretty_term render_data read_forms ^from "./format")
 
 # ---------------------------------------------------------------------------
 # Constructors

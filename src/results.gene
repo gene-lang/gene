@@ -9,8 +9,8 @@
 (mod math_results
   @doc "Kernel error to public result conversion")
 
-(import [head_tag] ^from "./data")
-(import [KernelRejection KernelInconclusive] ^from "./errors")
+(import head_tag ^from "./data")
+(import KernelRejection KernelInconclusive ^from "./errors")
 
 (fn capture [thunk] : Node
   (try
@@ -26,7 +26,7 @@
   (let expected (?? error_value/expected nil))
   (let actual (?? error_value/actual nil))
   (let detail (?? error_value/detail nil))
-  (let text (error_value .message))
+  (let text error_value/.message)
   `(Rejected
      ^stage %stage
      ^code %code
@@ -40,7 +40,7 @@
 (fn inconclusive_result [error_value] : Node
   (let limit (?? error_value/limit "fuel"))
   (let used (?? error_value/used 0))
-  (let text (error_value .message))
+  (let text error_value/.message)
   `(Inconclusive ^limit %limit ^used %used ^message %text))
 
 (fn is_result [value] : Bool

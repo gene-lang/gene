@@ -23,21 +23,21 @@
 (mod math_api
   @doc "Public parse, infer, check, and library-replay surface for Gene Math")
 
-(import [is_str is_list head_tag] ^from "./data")
-(import [Limits default_limits make_limits KernelRejection KernelInconclusive
-         new_budget] ^from "./errors")
-(import [validate_term_in parse_term : read_term] ^from "./term")
-(import [format_term : encode_term
-         format_declaration : encode_declaration
-         format_library : encode_library
-         pretty_term : display_term
-         pretty_declaration : display_declaration
-         read_forms] ^from "./format")
-(import [scope_check] ^from "./binding")
-(import [replay_library validate_declaration_form] ^from "./declaration")
-(import [infer_type check_closed] ^from "./kernel")
-(import [env_size env_names] ^from "./environment")
-(import [capture] ^from "./results")
+(import is_str is_list head_tag ^from "./data")
+(import Limits default_limits make_limits KernelRejection KernelInconclusive
+        new_budget ^from "./errors")
+(import validate_term_in parse_term:read_term ^from "./term")
+(import format_term:encode_term
+        format_declaration:encode_declaration
+        format_library:encode_library
+        pretty_term:display_term
+        pretty_declaration:display_declaration
+        read_forms ^from "./format")
+(import scope_check ^from "./binding")
+(import replay_library validate_declaration_form ^from "./declaration")
+(import infer_type check_closed ^from "./kernel")
+(import env_size env_names ^from "./environment")
+(import capture ^from "./results")
 
 # ---------------------------------------------------------------------------
 # Parsing

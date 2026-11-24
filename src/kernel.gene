@@ -30,13 +30,13 @@
 (mod math_kernel
   @doc "Type inference and checking for the Gene Math core calculus")
 
-(import [head_tag] ^from "./data")
-(import [KernelRejection Budget charge] ^from "./errors")
-(import [sort_term pi_term] ^from "./term")
-(import [format_term] ^from "./format")
-(import [shift subst_top] ^from "./binding")
-(import [env_entry] ^from "./environment")
-(import [whnf def_eq] ^from "./reduce")
+(import head_tag ^from "./data")
+(import KernelRejection Budget charge ^from "./errors")
+(import sort_term pi_term ^from "./term")
+(import format_term ^from "./format")
+(import shift subst_top ^from "./binding")
+(import env_entry ^from "./environment")
+(import whnf def_eq ^from "./reduce")
 
 # ---------------------------------------------------------------------------
 # Sort and Pi exposure

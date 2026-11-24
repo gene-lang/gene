@@ -44,7 +44,7 @@ Read the indices from the inside out: at the second arrow,
 Check it with the public API:
 
 ```gene
-(import [check_library describe_result] ^from "./src/api")
+(import check_library describe_result ^from "./src/api")
 
 (let identity
   `(Decl ^kind "theorem" ^name "Math.identity"
@@ -95,8 +95,8 @@ The builders in `src/build.gene` elaborate names to indices. An `implies` is a
 refers to it by name.
 
 ```gene
-(import [prop implies forall lambda apply named const_ref elaborate]
-        ^from "./src/build")
+(import prop implies forall lambda apply named const_ref elaborate
+  ^from "./src/build")
 
 (let statement (forall "P" (prop) (implies (named "P") (named "P"))))
 (let proof (lambda "P" (prop)
@@ -126,7 +126,7 @@ unknown binder name "Q"; in scope: P
 Elaboration output is still only a candidate. `prove_in` asks the kernel:
 
 ```gene
-(import [prove_in exact hypothesis intro] ^from "./src/proof")
+(import prove_in exact hypothesis intro ^from "./src/proof")
 
 (prove_in [] statement proof)   # (Valid ^expected ...)
 ```
@@ -138,7 +138,7 @@ earlier, so order is the acyclicity proof. The canonical text is stable and
 re-reads as the same data:
 
 ```gene
-(import [check_library parse_library format_library is_checked] ^from "./src/api")
+(import check_library parse_library format_library is_checked ^from "./src/api")
 
 (let library [identity p_decl id_p_decl])
 (let text (format_library library))
@@ -161,8 +161,8 @@ editing:
 `open_session` replays once and gives every query fresh fuel:
 
 ```gene
-(import [prove] ^from "./src/proof")
-(import [open_session session_names] ^from "./src/session")
+(import prove ^from "./src/proof")
+(import open_session session_names ^from "./src/session")
 
 (let session (open_session [identity_decl p_decl id_p_decl]))
 (session_names session)   # ["Math.identity" "Math.p" "Math.id_p"]

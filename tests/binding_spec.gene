@@ -3,14 +3,14 @@
 # These tests are the audit surface for the highest-risk code in the trusted
 # core. Each expectation is traced by hand from §5.3 and §5.4 rather than from
 # the implementation.
-(import $test [describe it run assert_equal])
-(import [KernelRejection KernelInconclusive Budget default_limits make_limits new_budget]
-        ^from "../src/errors")
-(import [sort_term var_term const_term app_term lam_term pi_term let_term
-         validate_term] ^from "../src/term")
-(import [shift subst subst_top scope_check] ^from "../src/binding")
-(import [empty_environment env_extend declaration_entry] ^from "../src/environment")
-(import [format_term] ^from "../src/format")
+(import $test/[describe it run assert_equal])
+(import KernelRejection KernelInconclusive Budget default_limits make_limits new_budget
+  ^from "../src/errors")
+(import sort_term var_term const_term app_term lam_term pi_term let_term
+        validate_term ^from "../src/term")
+(import shift subst subst_top scope_check ^from "../src/binding")
+(import empty_environment env_extend declaration_entry ^from "../src/environment")
+(import format_term ^from "../src/format")
 
 (fn fresh [] : Budget
   (new_budget (default_limits)))

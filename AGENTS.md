@@ -95,9 +95,9 @@ Untrusted convenience (must never decide a judgment):
 
 ## Style
 
-- Gene style: `($present? x)`, parenthesized `if`/`then`/`elif`/`else` clauses,
-  `match` for literal dispatch, `$to_str` for string composition (`+` is
-  numeric), and path spelling only for zero-argument sends.
+- Use `($present? x)`, flat `if`/`elif`/`else` clauses, and `match` for
+  literal dispatch. Use `$to_str` for string composition (`+` is numeric)
+  and path spelling for zero-argument sends on symbols and paths.
 - Build every node with quasiquote, never with a quoted literal that could be
   shared and frozen in place.
 - Comments explain the rule being implemented and cite the design section.

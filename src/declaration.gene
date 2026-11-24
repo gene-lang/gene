@@ -17,13 +17,13 @@
 (mod math_declaration
   @doc "Declaration admission and ordered library replay")
 
-(import [is_node is_list is_bool head_tag] ^from "./data")
-(import [KernelRejection Limits default_limits new_budget] ^from "./errors")
-(import [validate_term_in is_qualified_name] ^from "./term")
-(import [scope_check] ^from "./binding")
-(import [empty_environment env_extend env_has declaration_entry] ^from "./environment")
-(import [infer_sort check_type] ^from "./kernel")
-(import [render_data pretty_term] ^from "./format")
+(import is_node is_list is_bool head_tag ^from "./data")
+(import KernelRejection Limits default_limits new_budget ^from "./errors")
+(import validate_term_in is_qualified_name ^from "./term")
+(import scope_check ^from "./binding")
+(import empty_environment env_extend env_has declaration_entry ^from "./environment")
+(import infer_sort check_type ^from "./kernel")
+(import render_data pretty_term ^from "./format")
 
 # ---------------------------------------------------------------------------
 # Declaration shape

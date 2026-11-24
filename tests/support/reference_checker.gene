@@ -553,7 +553,7 @@
       (set index (- index 1)))
     `(RChecked ^names %ordered)
     catch RReject
-      (let text ($err .message))
+      (let text $err/.message)
       `(RRejected ^message %text)
     catch RInconclusive
       (let used $err/used)

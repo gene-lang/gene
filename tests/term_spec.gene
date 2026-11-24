@@ -1,11 +1,11 @@
 # M1: canonical term IR, bounded schema validation, and canonical encoding.
-(import $test [describe it run assert_equal])
-(import [validate_term parse_term is_core_term structural_equal sort_term var_term
-         const_term app_term lam_term pi_term let_term is_qualified_name]
-        ^from "../src/term")
-(import [KernelRejection KernelInconclusive default_limits make_limits new_budget]
-        ^from "../src/errors")
-(import [format_term pretty_term] ^from "../src/format")
+(import $test/[describe it run assert_equal])
+(import validate_term parse_term is_core_term structural_equal sort_term var_term
+        const_term app_term lam_term pi_term let_term is_qualified_name
+  ^from "../src/term")
+(import KernelRejection KernelInconclusive default_limits make_limits new_budget
+  ^from "../src/errors")
+(import format_term pretty_term ^from "../src/format")
 
 # The identity statement from §4.2, with binder hints.
 (var identity_type_raw
@@ -70,7 +70,7 @@
 
   (it "returns an immutable value" []
     (let core (validate_term identity_type_raw))
-    (let failure (try (core .push (var_term 0)) "mutated" catch Throwable ($err .message)))
+    (let failure (try (core .push (var_term 0)) "mutated" catch Throwable $err/.message))
     ($assert ($str/contains? failure "immutable")))
 
   (it "ignores reader metadata" []

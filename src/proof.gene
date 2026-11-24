@@ -14,11 +14,11 @@
 (mod math_proof
   @doc "Untrusted proof-building helpers over the name-based builders")
 
-(import [Limits default_limits] ^from "./errors")
-(import [elaborate lambda named apply : build_apply] ^from "./build")
-(import [open_session session_check session_infer is_session session_error]
-        ^from "./session")
-(import [capture] ^from "./results")
+(import Limits default_limits ^from "./errors")
+(import elaborate lambda named apply:build_apply ^from "./build")
+(import open_session session_check session_infer is_session session_error
+  ^from "./session")
+(import capture ^from "./results")
 
 # ---------------------------------------------------------------------------
 # Term-building helpers

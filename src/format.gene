@@ -16,8 +16,8 @@
 (mod math_format
   @doc "Canonical serialization and display rendering for Gene Math data")
 
-(import [is_node head_tag] ^from "./data")
-(import [KernelRejection] ^from "./errors")
+(import is_node head_tag ^from "./data")
+(import KernelRejection ^from "./errors")
 
 # ---------------------------------------------------------------------------
 # Reading
@@ -31,11 +31,11 @@
     (stream .into [])
     catch Error
       (fail (KernelRejection
-              ^_msg $"read error: ${($err .message)}"
+              ^_msg $"read error: ${$err/.message}"
               ^code "E_READ"
               ^stage "input"
               ^path []
-              ^detail ($err .message)))))
+              ^detail $err/.message))))
 
 # ---------------------------------------------------------------------------
 # Canonical encoding

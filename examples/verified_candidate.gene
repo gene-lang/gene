@@ -7,11 +7,11 @@
 # and an incorrect candidate through a verifier session.
 #
 #   gene run examples/verified_candidate.gene
-(import [elaborate prop implies forall lambda apply named const_ref]
-        ^from "../src/build")
-(import [prove prove_in exact intro hypothesis apply_rule] ^from "../src/proof")
-(import [format describe_result is_valid is_rejected] ^from "../src/api")
-(import [open_session is_session session_names] ^from "../src/session")
+(import elaborate prop implies forall lambda apply named const_ref
+  ^from "../src/build")
+(import prove prove_in exact intro hypothesis apply_rule ^from "../src/proof")
+(import format describe_result is_valid is_rejected ^from "../src/api")
+(import open_session is_session session_names ^from "../src/session")
 
 (let identity_decl
   `(Decl

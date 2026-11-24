@@ -2,18 +2,18 @@
 #
 # The kernel must receive only canonical IR; these tests assert both the
 # elaboration output and that every verdict still comes from the kernel.
-(import $test [describe it run assert_equal])
-(import [elaborate prop universe implies forall lambda apply named const_ref
-         let_def BuildError]
-        ^from "../src/build")
-(import [open_session session_check session_infer session_names is_session]
-        ^from "../src/session")
-(import [prove prove_in exact intro hypothesis apply_rule]
-        ^from "../src/proof")
-(import [check_library is_valid is_rejected is_inferred is_checked is_inconclusive
-         format describe_result]
-        ^from "../src/api")
-(import [KernelRejection KernelInconclusive make_limits] ^from "../src/errors")
+(import $test/[describe it run assert_equal])
+(import elaborate prop universe implies forall lambda apply named const_ref
+        let_def BuildError
+  ^from "../src/build")
+(import open_session session_check session_infer session_names is_session
+  ^from "../src/session")
+(import prove prove_in exact intro hypothesis apply_rule
+  ^from "../src/proof")
+(import check_library is_valid is_rejected is_inferred is_checked is_inconclusive
+        format describe_result
+  ^from "../src/api")
+(import KernelRejection KernelInconclusive make_limits ^from "../src/errors")
 
 (let identity_decl
   `(Decl ^kind "theorem" ^name "Math.identity"
@@ -113,7 +113,7 @@
         catch KernelRejection $err))
     ($assert (== error/code "E_BUILDER"))
     ($assert (== error/stage "builder"))
-    (let message (error .message))
+    (let message error/.message)
     ($assert ($str/contains? message "Q"))
     ($assert ($str/contains? message "P")))
 
