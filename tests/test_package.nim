@@ -47,6 +47,50 @@ suite "package manager — format 1 workspace graph":
     writePackageFile(root / "scratch/keep.gene", "(var retained 3)")
     check sourceTreeDigest(pkg) != before
 
+  test "file globs: segments, single stars, double stars and backslashes":
+    let cases = [
+      ("src/**", "src", true), ("src/**", "src/a/b.gene", true),
+      ("src/**", "other/a", false), ("**/tmp/**", "a/b/tmp/c", true),
+      ("**/tmp/**", "tmp", true), ("**/tmp/**", "a/tmpx/c", false),
+      ("*.gene", "a.gene", true), ("*.gene", "dir/a.gene", false),
+      ("src/*.gene", "src/a.gene", true), ("src/*.gene", "src/x/a.gene", false),
+      ("a*b", "ab", true), ("a*b", "axxb", true), ("a*b", "axxc", false),
+      ("src\\**", "src/a", true), ("**", "", true), ("src", "src/a", false)]
+    for (pattern, path, expected) in cases:
+      check workspaceMemberMatches(pattern, path) == expected
+    # More segments than the matcher's fixed capacity take the general path.
+    let deep = repeat("d/", 60) & "f"
+    check workspaceMemberMatches("**/f", deep)
+    check workspaceMemberMatches(repeat("*/", 60) & "f", deep)
+    check not workspaceMemberMatches(repeat("*/", 59) & "f", deep)
+
+  test "the source walk skips directories no include pattern can reach":
+    when defined(posix):
+      let root = packageTestRoot("include_pruning")
+      writePackageFile(root / "package.gene", """
+{^format 1 ^name "acme/app" ^version "1.0.0"
+ ^files {^include ["package.gene" "src/**" "docs/*.md" "assets/img/*.png"]}
+ ^library {^entry "src/main.gene"}}
+""")
+      writePackageFile(root / "src/main.gene", "(var one 1)")
+      writePackageFile(root / "docs/a.md", "a")
+      writePackageFile(root / "docs/deep/b.md", "not selected: too deep")
+      writePackageFile(root / "assets/img/x.png", "png")
+      writePackageFile(root / "assets/other/y.png", "not selected")
+      writePackageFile(root / "build/out/a.gene", "unrelated build output")
+      let pkg = loadPackageAt(root, poEntry)
+      let bytes = sourceTreeBytes(pkg)
+      for selected in ["src/main.gene", "docs/a.md", "assets/img/x.png"]:
+        check selected in bytes
+      for skipped in ["docs/deep/b.md", "assets/other/y.png", "build/out/a.gene"]:
+        check skipped notin bytes
+      let before = sourceTreeDigest(pkg)
+      # A subtree no pattern reaches is never opened, so it cannot break a scan.
+      setFilePermissions(root / "build/out", {})
+      defer: setFilePermissions(root / "build/out", {fpUserRead, fpUserWrite, fpUserExec})
+      check sourceTreeDigest(pkg) == before
+      check sourceTreeStamp(pkg).len > 0
+
   test "package paths use pinned Unicode 15.1 NFC and full case folding":
     check unicodeNfc151("e\u0301") == "\u00E9"
     check unicodeNfc151("\u1100\u1161") == "\uAC00"

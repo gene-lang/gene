@@ -1634,7 +1634,7 @@ proc segmentMatches(pattern, value: string): bool =
     inc p
   p == pattern.len
 
-proc globMatches(pattern, path: string): bool =
+proc globMatchesSlow(pattern, path: string): bool =
   let patternParts = splitPattern(pattern)
   let pathParts = splitPattern(path)
   var memo = initTable[tuple[p, s: int], bool]()
@@ -1658,6 +1658,73 @@ proc globMatches(pattern, path: string): bool =
 
   matches(0, 0)
 
+const maxGlobSegments = 40
+
+type SegmentRange = tuple[a, b: int] ## half-open byte range of one segment
+
+proc segmentRanges(text: string,
+                   ranges: var array[maxGlobSegments, SegmentRange]): int =
+  ## The segments `splitPattern` would produce, as ranges into `text`, without
+  ## allocating. Returns -1 when there are more than the fixed capacity.
+  var start = 0
+  for index in 0 .. text.len:
+    if index == text.len or text[index] == '/' or text[index] == '\\':
+      if index > start:
+        if result == maxGlobSegments:
+          return -1
+        ranges[result] = (start, index)
+        inc result
+      start = index + 1
+
+proc rangeMatches(pattern: string, pr: SegmentRange,
+                  value: string, vr: SegmentRange): bool =
+  ## `segmentMatches` over two ranges: `*` matches any run of bytes.
+  var p = pr.a
+  var v = vr.a
+  var star = -1
+  var retry = 0
+  while v < vr.b:
+    if p < pr.b and pattern[p] == value[v]:
+      inc p
+      inc v
+    elif p < pr.b and pattern[p] == '*':
+      star = p
+      inc p
+      retry = v
+    elif star >= 0:
+      p = star + 1
+      inc retry
+      v = retry
+    else:
+      return false
+  while p < pr.b and pattern[p] == '*':
+    inc p
+  p == pr.b
+
+proc globMatches(pattern, path: string): bool =
+  var patternRanges, pathRanges: array[maxGlobSegments, SegmentRange]
+  let n = segmentRanges(pattern, patternRanges)
+  let m = segmentRanges(path, pathRanges)
+  if n < 0 or m < 0:
+    return globMatchesSlow(pattern, path)
+  # `next[s]` answers "do the remaining pattern segments match path[s..]".
+  var next, current: array[maxGlobSegments + 1, bool]
+  for s in 0 .. m:
+    next[s] = s == m
+  for p in countdown(n - 1, 0):
+    let pr = patternRanges[p]
+    if pr.b - pr.a == 2 and pattern[pr.a] == '*' and pattern[pr.a + 1] == '*':
+      current[m] = next[m]
+      for s in countdown(m - 1, 0):
+        current[s] = next[s] or current[s + 1]
+    else:
+      current[m] = false
+      for s in countdown(m - 1, 0):
+        current[s] = next[s + 1] and
+          rangeMatches(pattern, pr, path, pathRanges[s])
+    next = current
+  next[0]
+
 proc workspaceMemberMatches*(pattern, path: string): bool =
   globMatches(pattern, path)
 
@@ -1680,6 +1747,37 @@ proc selectedByFiles*(pkg: Package, relPath: string): bool =
     if globMatches(pattern, relPath):
       return false
   true
+
+proc couldMatchBelow(pattern, dir: string): bool =
+  ## Could `pattern` select some file below the directory `dir`? A pattern
+  ## selects a path with exactly its own segments (`**` aside), so a file below
+  ## `dir` needs the pattern to agree with `dir` segment by segment and to have
+  ## more segments left. Anything unclear answers yes.
+  var patternRanges, dirRanges: array[maxGlobSegments, SegmentRange]
+  let n = segmentRanges(pattern, patternRanges)
+  let m = segmentRanges(dir, dirRanges)
+  if n < 0 or m < 0:
+    return true
+  for index in 0 ..< m:
+    if index >= n:
+      return false
+    let part = patternRanges[index]
+    if part.b - part.a == 2 and pattern[part.a] == '*' and
+        pattern[part.a + 1] == '*':
+      return true
+    if not rangeMatches(pattern, part, dir, dirRanges[index]):
+      return false
+  n > m
+
+proc mayContainSelected(pkg: Package, relDir: string): bool =
+  ## A directory no include pattern reaches holds nothing the walk could
+  ## select, however large it is (build outputs, caches, other checkouts).
+  if pkg.files.includes.len == 0:
+    return true
+  for pattern in pkg.files.includes:
+    if couldMatchBelow(pattern, relDir):
+      return true
+  false
 
 proc excludedSubtree*(pkg: Package, relPath: string): bool =
   ## A matching exclusion ending in ** excludes every descendant as well.
@@ -2017,7 +2115,7 @@ proc sourceTreeEntries(pkg: Package): seq[SourceTreeEntry] =
       let rel = (if relativeDir.len > 0: relativeDir & "/" else: "") & name
       case child.kind
       of pcDir:
-        if not pkg.excludedSubtree(rel):
+        if not pkg.excludedSubtree(rel) and pkg.mayContainSelected(rel):
           walk(child.path, rel)
       of pcFile:
         if pkg.selectedByFiles(rel):
