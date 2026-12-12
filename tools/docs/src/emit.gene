@@ -583,16 +583,19 @@
     (db .Db:exec "create table pages (id text primary key, kind text, parent text, title text, summary text, size integer)")
     (db .Db:exec "create virtual table search using fts5(id, title, summary, body)")
     (db .Db:exec "create table names (spelling text primary key, id text, kind text, canonical integer, introduced_in text, used_in text)")
-    (for page in pages
-      (db .Db:execute "insert into pages values (?, ?, ?, ?, ?, ?)"
-        page/id page/kind page/parent page/title page/summary page/size)
-      (db .Db:execute "insert into search values (?, ?, ?, ?)"
-        page/id page/title page/summary page/content))
-    (for row in rows
-      (db .Db:execute "insert into names values (?, ?, ?, ?, ?, ?)"
-        row/spelling row/id ($to_str row/kind)
-        (if row/canonical 1 else 0) row/introduced_in
-        ($str/join row/used_in ",")))
+    # One transaction: `open` keeps an image of the database and rewrites the
+    # whole file on every commit, so a commit per row wrote it thousands of times.
+    (db .Db:transaction (fn [tx]
+      (for page in pages
+        (tx .Db:execute "insert into pages values (?, ?, ?, ?, ?, ?)"
+          page/id page/kind page/parent page/title page/summary page/size)
+        (tx .Db:execute "insert into search values (?, ?, ?, ?)"
+          page/id page/title page/summary page/content))
+      (for row in rows
+        (tx .Db:execute "insert into names values (?, ?, ?, ?, ?, ?)"
+          row/spelling row/id ($to_str row/kind)
+          (if row/canonical 1 else 0) row/introduced_in
+          ($str/join row/used_in ",")))))
     ensure (db .Db:close)))
 
 (fn entry_ids_of [module]
