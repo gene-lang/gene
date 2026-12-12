@@ -1,8 +1,56 @@
 import std/[os, strutils, tables, tempfiles, unittest]
 import gene/[compiler, gir, gir_codec, printer, types, vm]
+import gene/gir_binary
 
 template pipelineCheck(source, expected: string) =
   check run(compileSource(source), newGlobalScope()).print() == expected
+
+suite "pipeline functions":
+  test "leading arrows take one input and compose with ordinary calls":
+    pipelineCheck """
+      (let reverse_values (-> $reverse))
+      (let twice (=> * 2))
+      (let transform (-> reverse_values -> twice -> $into []))
+      [(transform [1 2 3]) (transform [4 5])
+       ((-> / 100 _) 10) ((-> $absent?) nil)]
+    """, "[[6 4 2] [10 8] 10 true]"
+    expect GeneError:
+      discard run(compileSource("(let f (-> + 1)) (f)"), newGlobalScope())
+    expect GeneError:
+      discard run(compileSource("(let f (-> + 1)) (f 1 2)"), newGlobalScope())
+
+  test "stages run on invocation and lazy callbacks run on demand":
+    pipelineCheck """
+      (var factor 2)
+      (let log [])
+      (fn prepare [n] (log .push n) n)
+      (fn visit [x n] (log .push x) (* x n))
+      (let f (-> $reverse => visit (prepare factor)))
+      (let before log/.size)
+      (set factor 3)
+      (let first (f [1 2]))
+      (let prepared log/.size)
+      (set factor 4)
+      (let second (f [5]))
+      [before prepared (first -> $into []) (second -> $into []) log]
+    """, "[0 1 [6 3] [20] [3 4 2 1 5]]"
+
+  test "quoted and macro-generated pipeline functions survive GIR round trips":
+    let chunk = compileSource("""
+      (macro offset [n] `(-> + %n))
+      (let add_two (offset 2))
+      (let quoted (quote (=> * 2)))
+      (let double_all (eval quoted ^in (env)))
+      [(add_two 10) ((double_all [1 2]) -> $into []) quoted]
+    """)
+    let artifact = ExecutableGir(entryIdentity: "test/pipeline-function",
+      modules: @[CompiledModule(identity: "test/pipeline-function", chunk: chunk,
+        compileInterface: CompileNamespaceInterface(
+          entries: initTable[string, CompileInterfaceEntry]()))])
+    for decoded in [decodeExecutableGir(encodeExecutableGir(artifact)),
+                    decodeExecutableGirBinary(encodeExecutableGirBinary(artifact))]:
+      check run(decoded.modules[0].chunk, newGlobalScope()).print() ==
+        "[12 [2 4] (=> * 2)]"
 
 suite "pipeline — prepared lazy invocation":
   test "every item stage is lazy, including the final stage":
@@ -402,6 +450,7 @@ suite "pipeline — prepared lazy invocation":
     let discarded = compileSource("([1 2] => + 1) nil")
     check discarded.diagnostics.len == 1
     check "unused lazy pipeline" in discarded.diagnostics[0].message
+    check compileSource("(=> + 1) nil").diagnostics.len == 0
     check compileSource("(let s ([1 2] => + 1)) (s .close)").diagnostics.len == 0
     check compileSource("(fn make [] ([1 2] => + 1))").functions[0].chunk.diagnostics.len == 0
     check compileSource("(fn main [] : Nil ([1 2] => + 1))").compilerDiagnostics.len == 1

@@ -386,9 +386,13 @@ proc valuePipelineStageLine(stage: PipelineStage): string =
 
 proc valuePipelineOneLine(value: Value): string =
   result = if value.pipelineImmutable: "#(" else: "("
-  result.add oneLine(value.pipelineInitial)
-  for stage in value.pipelineStages:
-    result.add " " & pipelineDelimiter(stage.kind) & " " &
+  let isFunction = value.pipelineIsFunction
+  if not isFunction:
+    result.add oneLine(value.pipelineInitial)
+  for i, stage in value.pipelineStages:
+    if not isFunction or i > 0:
+      result.add ' '
+    result.add pipelineDelimiter(stage.kind) & " " &
       valuePipelineStageLine(stage)
   result.add ')'
 
@@ -812,9 +816,13 @@ proc fmtValue(v: Value, indent: int): string =
   of vkPipeline:
     let pad = repeat(' ', indent + 2)
     var sb = if v.pipelineImmutable: "#(" else: "("
-    sb.add oneLine(v.pipelineInitial)
-    for stage in v.pipelineStages:
-      sb.add "\n" & pad & pipelineDelimiter(stage.kind) & " " &
+    let isFunction = v.pipelineIsFunction
+    if not isFunction:
+      sb.add oneLine(v.pipelineInitial)
+    for i, stage in v.pipelineStages:
+      if not isFunction or i > 0:
+        sb.add "\n" & pad
+      sb.add pipelineDelimiter(stage.kind) & " " &
         valuePipelineStageLine(stage)
     sb & ")"
   of vkList:

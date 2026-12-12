@@ -1697,6 +1697,12 @@ proc hoistIterateStage*(stage: PipelineStage, freshName: proc(): string,
     result.stage.props, result.stage.body).slot
   result.hoisted = lifted
 
+proc pipelineFunctionForm*(pipeline: Value, parameterName: string): Value =
+  let parameter = newSym(parameterName)
+  let body = newPipeline(parameter, pipeline.pipelineStages,
+                         pipeline.pipelineImmutable)
+  newNode(newSym("fn"), body = @[newList(@[parameter]), body])
+
 proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
   var head = NIL
   var props = initPropTable()
@@ -1706,6 +1712,7 @@ proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
   var first = true
   var inPipe = false
   var inPipeline = false
+  var pipelineFunction = false
   var pipelineInitial = NIL
   var pipelineStages: seq[PipelineStage]
   var pendingStageKind = pstCall
@@ -1792,16 +1799,18 @@ proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
           "cannot mix ';' head folding and '->'/'=>' value pipelines in one " &
           "form; nest one operation in its own parentheses")
       if first:
-        r.raiseReadErrorAt(tok,
-          "'" & tok.lexeme & "' requires a preceding pipeline segment")
-      discard r.next()
-      if not inPipeline:
+        if inPipeline or props.len > 0 or meta.len > 0:
+          r.raiseReadErrorAt(tok,
+            "'" & tok.lexeme & "' requires a preceding pipeline segment")
+        pipelineFunction = true
+      elif not inPipeline:
         pipelineInitial = r.finishPipelineInitial(
           head, props, body, meta, tok)
-        inPipeline = true
       else:
         pipelineStages.add r.finishPipelineStage(
           pendingStageKind, head, props, body, meta, segmentLoc)
+      discard r.next()
+      inPipeline = true
       pendingStageKind =
         if tok.kind == tkFatArrow: pstIterate else: pstCall
       head = NIL
@@ -1832,7 +1841,9 @@ proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
         "'->' or '=>'")
     pipelineStages.add r.finishPipelineStage(
       pendingStageKind, head, props, body, meta, segmentLoc)
-    result = newPipeline(pipelineInitial, pipelineStages, immutable)
+    result =
+      if pipelineFunction: newPipelineFunction(pipelineStages, immutable)
+      else: newPipeline(pipelineInitial, pipelineStages, immutable)
   elif inPipe:
     result = finishNodeSegment(head, props, body, meta, immutable)
   else:

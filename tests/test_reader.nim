@@ -280,6 +280,17 @@ suite "reader — dot message descriptors":
     check mixed.pipelineStages[0].kind == pstCall
     check mixed.pipelineStages[1].kind == pstIterate
     check read("(a => f)").pipelineStages[0].kind == pstIterate
+  test "leading arrows preserve pipeline function syntax":
+    for source in ["(-> f)", "(=> f)", "(-> f => g _ -> h)", "#(=> f @trace 1)"]:
+      let form = read(source)
+      check form.pipelineIsFunction
+      check form.print() == source
+      let formatted = formatSource(source)
+      check read(formatted).print() == source
+      check formatSource(formatted) == formatted
+    check not read("(nil -> f)").pipelineIsFunction
+    check formatSource("(-> parse options => validate schema -> save db _)") ==
+      "(-> parse options\n  => validate schema\n  -> save db _)\n"
   test "only a whole arrow atom delimits":
     check_read("(a ->b)", "(a ->b)")
     check_read("(a b->c)", "(a b->c)")
@@ -291,7 +302,8 @@ suite "reader — dot message descriptors":
         discard read(src)
     check_read("((a b) -> f c)", "((a b) -> f c)")
   test "pipeline syntax rejects malformed and mixed forms":
-    for src in ["(-> name)", "(a ->)", "[-> 1]", "(=> name)", "(a =>)",
+    for src in ["(->)", "(=>)", "(-> => f)", "(-> f =>)", "[-> 1]", "[=> 1]",
+                "(^k 1 -> f)", "(a ->)", "(a =>)",
                 "(a -> f _ _)", "(a ; b -> c)", "(a -> b ; c)",
                 "(a ; b => c)", "(a => b ; c)", "(a ~ b)"]:
       expect ReadError:

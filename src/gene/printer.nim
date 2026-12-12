@@ -502,9 +502,12 @@ proc printBody(v: Value): string =
     sb
   of vkPipeline:
     var sb = if v.pipelineImmutable: "#(" else: "("
-    sb.add print(v.pipelineInitial)
-    for stage in v.pipelineStages:
-      sb.add ' '
+    let isFunction = v.pipelineIsFunction
+    if not isFunction:
+      sb.add print(v.pipelineInitial)
+    for i, stage in v.pipelineStages:
+      if not isFunction or i > 0:
+        sb.add ' '
       sb.add pipelineDelimiter(stage.kind)
       sb.add ' '
       sb.add printPipelineStage(stage)

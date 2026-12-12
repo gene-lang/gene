@@ -7527,7 +7527,7 @@ suite "spec — binding forms from design §12.1":
   test "arrow delimiters are pipeline syntax rather than bindable symbols":
     check_read("(quote (a -> b))", "(quote (a -> b))")
     check_read("(quote (a => b))", "(quote (a => b))")
-    for source in ["(-> 5)", "[-> 5]", "(=> 5)", "[=> 5]", "(a ~ b)"]:
+    for source in ["(->)", "[-> 5]", "(=>)", "[=> 5]", "(a ~ b)"]:
       expect ReadError:
         discard read(source)
 

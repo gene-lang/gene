@@ -5819,6 +5819,14 @@ proc pipelineData(v: Value): PipelineData =
 proc pipelineInitial*(v: Value): Value =
   v.pipelineData.initial
 
+const pipelineFunctionMarker = "\x00gene_pipeline_function"
+
+proc pipelineIsFunction*(v: Value): bool =
+  ## A private symbol marks an omitted input and survives syntax copies and
+  ## serialization. An explicit nil is still an ordinary pipeline input.
+  let initial = v.pipelineInitial
+  initial.kind == vkSymbol and initial.symVal == pipelineFunctionMarker
+
 proc pipelineStages*(v: Value): lent seq[PipelineStage] =
   v.pipelineData.stages
 
@@ -8893,6 +8901,10 @@ proc newPipeline*(initial: sink Value, stages: sink seq[PipelineStage],
                   immutable = false): Value =
   boxObject(PipelineData(objKind: okPipeline, initial: initial,
                           stages: stages, immutable: immutable))
+
+proc newPipelineFunction*(stages: sink seq[PipelineStage],
+                          immutable = false): Value =
+  newPipeline(newSym(pipelineFunctionMarker), stages, immutable)
 
 proc newRange*(start, stop: int64, step: int64 = 1,
                inclusive = false): Value =

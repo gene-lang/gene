@@ -4059,6 +4059,25 @@
       }
     },
     {
+      "id": "pipeline.functions",
+      "source": "(fn run [] : (List Int) (var factor 2) (let scale : (Callable [(List Int)] (List Int)) (=> * factor -> $into [])) (let pipeline : (Callable [(List Int)] (List Int)) (-> scale => + 1 -> $into [])) (set factor 3) (pipeline [1 2 3])) (run)",
+      "web_source": "(mod pipeline_functions ^profile web) (fn run [] : (List Int) (var factor 2) (let scale : (Callable [(List Int)] (List Int)) (=> * factor -> $into [])) (let pipeline : (Callable [(List Int)] (List Int)) (-> scale => + 1 -> $into [])) (set factor 3) (pipeline [1 2 3]))",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {"kind": "int", "value": "4"},
+          {"kind": "int", "value": "7"},
+          {"kind": "int", "value": "10"}
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
       "id": "pipeline.stored_final_is_lazy",
       "source": " (fn run [] (let seen : (List Int) []) (let pending ([1 2] => (fn [x] (seen .push x) x))) (let before ($size seen)) (pending .close) before) (run)",
       "web_source": "(mod pipeline_stored_final_is_lazy ^profile web)  (fn run [] : Int (let seen : (List Int) []) (let pending ([1 2] => (fn [x] (seen .push x) x))) (let before ($size seen)) (pending .close) before)",

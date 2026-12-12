@@ -1111,6 +1111,7 @@ proc nextTemp(c: var Compiler, prefix: string): string =
 proc containsYield(value: Value): bool =
   case value.kind
   of vkPipeline:
+    if value.pipelineIsFunction: return false
     if containsYield(value.pipelineInitial): return true
     for stage in value.pipelineStages:
       if containsYield(stage.head): return true
@@ -1160,6 +1161,7 @@ proc containsYield(value: Value): bool =
 proc containsAwait(value: Value): bool =
   case value.kind
   of vkPipeline:
+    if value.pipelineIsFunction: return false
     if containsAwait(value.pipelineInitial): return true
     for stage in value.pipelineStages:
       if containsAwait(stage.head): return true
@@ -1365,7 +1367,8 @@ proc knownGeneratorCall(c: Compiler, value: Value): bool =
     return flag.kind == vkBool and flag.boolVal
 
 proc warnDiscardedPipeline(c: var Compiler, value: Value) =
-  if value.kind == vkPipeline and value.pipelineStages.len > 0 and
+  if value.kind == vkPipeline and not value.pipelineIsFunction and
+      value.pipelineStages.len > 0 and
       value.pipelineStages[^1].kind == pstIterate:
     c.chunk.diagnostics.add CompileDiagnostic(
       message: "unused lazy pipeline: item callbacks run only when consumed; " &
@@ -10971,6 +10974,10 @@ proc compileRuntimePipelineStage(c: var Compiler, stage: PipelineStage,
   c.generatorFnNames.clear()
 
 proc compilePipeline(c: var Compiler, pipeline: Value, tail: bool) =
+  if pipeline.pipelineIsFunction:
+    let name = "\x00gene_pipeline_parameter_" & $c.nextGensym()
+    c.compileFn(pipelineFunctionForm(pipeline, name))
+    return
   if pipeline.pipelineStages.len == 0:
     compileExpr(c, pipeline.pipelineInitial, tail = tail)
     return
@@ -11151,15 +11158,16 @@ proc collectModuleRefNames(value: Value, names: var seq[string],
   ## is the structural forward-use form.
   case value.kind
   of vkPipeline:
-    collectModuleRefNames(value.pipelineInitial, names, seen, inFunction)
+    let insideFunction = inFunction or value.pipelineIsFunction
+    collectModuleRefNames(value.pipelineInitial, names, seen, insideFunction)
     for stage in value.pipelineStages:
-      collectModuleRefNames(stage.head, names, seen, inFunction)
+      collectModuleRefNames(stage.head, names, seen, insideFunction)
       for _, item in stage.props:
-        collectModuleRefNames(item, names, seen, inFunction)
+        collectModuleRefNames(item, names, seen, insideFunction)
       for item in stage.body:
-        collectModuleRefNames(item, names, seen, inFunction)
+        collectModuleRefNames(item, names, seen, insideFunction)
       for _, item in stage.meta:
-        collectModuleRefNames(item, names, seen, inFunction)
+        collectModuleRefNames(item, names, seen, insideFunction)
   of vkNode:
     if value.head.isSymbol("quote") or value.head.isSymbol("quasiquote"):
       return

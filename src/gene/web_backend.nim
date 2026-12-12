@@ -5265,7 +5265,13 @@ proc analyzeExpr(analysis: WebAnalysis, value: Value,
   of vkNode:
     result = analysis.analyzeCall(value, bindings, expected)
   of vkPipeline:
-    result = analysis.analyzePipeline(value, bindings, expected)
+    if value.pipelineIsFunction:
+      inc analysis.nextPipelineTemp
+      let name = "\x00gene_pipeline_parameter_" & $analysis.nextPipelineTemp
+      result = analysis.analyzeCall(pipelineFunctionForm(value, name),
+                                    bindings, expected)
+    else:
+      result = analysis.analyzePipeline(value, bindings, expected)
   else:
     raise webError(loc, $value.kind & " is outside the web profile")
   if expected != nil:
