@@ -46,6 +46,7 @@ A message that starts with `/` is a command: the first word names it and the res
 ```
 
 - The environment has `workspace`, `manager`, `session`, `discover`, `doc`, every active plugin function, `Outcome`, `append_prompt` and the standard library. Plugin changes made by the code are applied after the evaluation, as for a turn.
+- `(recall "id")` reads the session's history as a model turn does: `/run (recall "6.attachment.plugin_src")` returns an attachment from turn 6 of this session, and registered `recall_sources` prefixes work too. An id the session does not keep fails with `unknown or expired recall id <id>`. `/repl` recalls the same way. `attachment` has no blocks to read here; use `recall` for an earlier one.
 - Printed text streams into the receipt's `output` while the code runs. The `display` holds the value of the last form, preceded by any `append_prompt` items rendered with their labels; they do not start a model turn.
 - `/run` does not keep bindings: each invocation is separate. Use the REPL for state.
 - Delegation functions need a model turn and fail here with `round_required` ([Sub-agents](delegation.md)).

@@ -16,7 +16,7 @@
   history_state
   provider_context
   read_body
-  recall_body
+  recall_session
   ^from "./history")
 (import pending_request replace_pending_request ^from "./history")
 (import admit_next_request next_request ^from "./next_request")
@@ -72,17 +72,7 @@
   first)
 
 (fn recall_model_context [runtime, session : Str, id : Str]
-  (var source nil)
-  (let snapshot (current_snapshot runtime/h/snapshots))
-  (for record in (?? (snapshot/registries .get "recall_sources") [])
-    (let row record/payload)
-    (if (&& ($str/starts_with? id row/prefix)
-            (|| ($absent? source) (> ($str/byte_size row/prefix) ($str/byte_size source/prefix))))
-      (set source row)))
-  (if ($absent? source)
-    (recall_body runtime session id)
-    else (source/recall session ($str/slice_bytes id ($str/byte_size source/prefix)
-      (- ($str/byte_size id) ($str/byte_size source/prefix))))))
+  (recall_session runtime (current_snapshot runtime/h/snapshots) session id))
 
 (fn transcript [runtime, session : Str, payload]
   (let timed (copy_data payload))

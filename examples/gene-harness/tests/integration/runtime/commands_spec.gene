@@ -15,7 +15,7 @@
 (import close_round_controller round_receipt submit_round
   ^from "../../../src/runtime/round_controller")
 (import Plugin PluginHost contribute ^from "../../../src/kernel")
-(import recall_body ^from "../../../src/agents/history")
+(import recall_body store_body ^from "../../../src/agents/history")
 (import register_plugin ^from "../../../src/storage/workspace_activation")
 
 (fn wait_command [manager, id]
@@ -207,6 +207,28 @@ three""")
           ($assert (== lines ["out" "err"]) "merged stderr did not stream in order")
           ($assert (== result/stderr "") "merged stderr was duplicated")
           ($println "command I/O: empty stdin, shell-neutral execution, colon paths and merged stderr")
+        ensure (close_runtime runtime))))))
+
+(describe "Harness operator recall"
+  (it "recalls the session's kept bodies and registered sources from /run" []
+    (isolated this_mod/.path "recalls the session's kept bodies and registered sources from /run"
+      (fn [workspace]
+        (let runtime (open_runtime workspace "default" (baseline_profile)))
+        (try
+          (store_body runtime "default" "7.attachment.plugin_src" "kept attachment body\n")
+          (let kept (command runtime "/run (recall \"7.attachment.plugin_src\")"))
+          ($assert (== kept/status "done") $"recall of a kept body failed: ${kept}")
+          ($assert ($str/contains? kept/display "kept attachment body") kept/display)
+          (let embedded (command runtime "/run (($str/split (recall \"7.attachment.plugin_src\") \"\\n\") .get 0)"))
+          ($assert ($str/contains? embedded/display "kept attachment body") embedded/display)
+          (let unknown (command runtime "/run (recall \"7.attachment.missing\")"))
+          ($assert (== unknown/status "failed") $"an unknown id did not fail: ${unknown}")
+          ($assert ($str/contains? unknown/display "unknown or expired recall id 7.attachment.missing") unknown/display)
+          (contribute runtime/h "core" "recall_sources"
+            {^prefix "probe." ^recall (fn [session id] $"${session}:${id}")})
+          (let sourced (command runtime "/run (recall \"probe.abc\")"))
+          ($assert ($str/contains? sourced/display "default:abc") $"a registered source was not used: ${sourced}")
+          ($println "operator recall: kept bodies, unknown ids and registered sources through /run")
         ensure (close_runtime runtime))))))
 
 (describe "Harness plugin commands"

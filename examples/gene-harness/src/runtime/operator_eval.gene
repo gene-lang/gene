@@ -11,10 +11,15 @@
   ^from "../agents/outcome")
 (import outcome_constructor ^from "../agents/outcome_admission")
 (import close_execution_scope open_execution_scope ^from "./execution_budget")
+(import recall_session ^from "../agents/history")
 (import select_provider ^from "../agents/provider_selection")
 
+# Operator code runs inside its session, so it recalls what the session's history
+# kept, by the same ids and sources a model turn reads.
 (fn operator_turn [ctx]
-  (new_turn_items ($parse/parse_int ($str/slice_bytes ctx/id 1 (- ($str/byte_size ctx/id) 1)))))
+  (new_turn_items
+    ($parse/parse_int ($str/slice_bytes ctx/id 1 (- ($str/byte_size ctx/id) 1)))
+    ^recall (fn [id] (recall_session ctx/runtime ctx/snapshot ctx/session id))))
 
 (fn operator_bindings [bindings, turn, snapshot]
   (bindings .put "Outcome" (outcome_constructor snapshot))

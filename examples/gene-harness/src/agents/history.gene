@@ -154,6 +154,24 @@
   (if ($absent? digest) (fail (HistoryError ^_msg $"unknown or expired recall id ${id}")))
   (read_body runtime digest))
 
+# The recall every evaluation of a session shares: model turns, /run and the REPL.
+# The longest registered `recall_sources` prefix of `id` owns it; any other id is a
+# body kept in the session's history. `snapshot` is the composition whose registry
+# is consulted. The read holds a body lease, so collection cannot remove a blob
+# between finding its digest and reading it.
+(fn recall_session [runtime, snapshot, session : Str, id : Str]
+  (var source nil)
+  (for record in (?? (snapshot/registries .get "recall_sources") [])
+    (let row record/payload)
+    (if (&& ($str/starts_with? id row/prefix)
+            (|| ($absent? source) (> ($str/byte_size row/prefix) ($str/byte_size source/prefix))))
+      (set source row)))
+  (with_body_use runtime (fn []
+    (if ($absent? source)
+      (recall_body runtime session id)
+      else (source/recall session ($str/slice_bytes id ($str/byte_size source/prefix)
+        (- ($str/byte_size id) ($str/byte_size source/prefix))))))))
+
 # Byte bounds never split a UTF-8 sequence. The reader's characters retain
 # byte spelling here; grapheme boundaries are used separately for form headers.
 (fn output_stub [id : Str, size : Int] : Str
