@@ -15,6 +15,7 @@ type
     outputFormat: string
     expression: string
     hasExpression: bool
+    sourceFile: string
   PipeInput = ref object of RootObj
     geneInput, skipBlank: bool
     skip: int
@@ -23,7 +24,8 @@ type
     loc: SourceLoc
 
 const pipeUsage* = "gene pipe [--each | --stream] [--gene] [--out text|gene] " &
-  "[--skip-first | --skip N] [--skip-blank] [--skip-nil-out] [--no-emit] [--] [EXPR]"
+  "[--skip-first | --skip N] [--skip-blank] [--skip-nil-out] [--no-emit] " &
+  "[--file PATH | [--] EXPR]"
 
 proc parseSkipCount(value: string): int =
   const diagnostic = "--skip expects a non-negative integer"
@@ -55,6 +57,19 @@ proc parsePipeOptions(args: openArray[string]): PipeOptions =
       of "--skip-nil-out": result.skipNilOut = true; continue
       of "--no-emit": result.noEmit = true; continue
       else:
+        if arg == "--file" or arg.startsWith("--file="):
+          if result.sourceFile.len > 0:
+            raise newException(ValueError, "--file takes one path")
+          if arg == "--file":
+            if index >= args.len or args[index].startsWith("--"):
+              raise newException(ValueError, "--file expects a path")
+            result.sourceFile = args[index]
+            inc index
+          else:
+            result.sourceFile = arg[7 .. ^1]
+          if result.sourceFile.len == 0:
+            raise newException(ValueError, "--file expects a path")
+          continue
         if arg == "--skip":
           if index >= args.len:
             raise newException(ValueError, "--skip expects a non-negative integer")
@@ -79,6 +94,8 @@ proc parsePipeOptions(args: openArray[string]): PipeOptions =
           raise newException(ValueError, "unknown pipe option " & arg)
     if result.hasExpression:
       raise newException(ValueError, "pipe expects at most one expression")
+    if result.sourceFile.len > 0:
+      raise newException(ValueError, "--file and an inline expression are mutually exclusive")
     result.expression = arg
     result.hasExpression = true
   if result.outputFormat.len == 0:
@@ -202,21 +219,35 @@ proc runPipe*(args: openArray[string]): int =
   var scope: Scope
   var transform = NIL
   var wholeStream = false
+  var hasTransform = false
   try:
     options = parsePipeOptions(args)
     wholeStream = options.mode == pmStream
-    if options.hasExpression:
-      let forms = readAll(options.expression, "<pipe expression>")
-      if forms.len != 1:
-        raise newException(ValueError, "pipe expects exactly one expression")
+    hasTransform = options.hasExpression or options.sourceFile.len > 0
+    if hasTransform:
+      var finalForm: Value
+      var app: Application
+      var chunk: Chunk
+      if options.hasExpression:
+        let forms = readAll(options.expression, "<pipe expression>")
+        if forms.len != 1:
+          raise newException(ValueError, "pipe expects exactly one expression")
+        finalForm = forms[0]
+        app = newApplication(singlePackageGraph(newAdHocPackage(getCurrentDir())))
+        scope = newGlobalScope(app)
+        chunk = app.compileEvalModuleSource(options.expression, "<pipe expression>")
+      else:
+        app = newApplicationForEntryFile(options.sourceFile)
+        chunk = app.compileFileModule(options.sourceFile, addr finalForm)
       if options.mode == pmAuto:
-        wholeStream = forms[0].kind == vkPipeline and forms[0].pipelineIsFunction
-      let app = newApplication(singlePackageGraph(newAdHocPackage(getCurrentDir())))
-      scope = newGlobalScope(app)
-      let chunk = app.compileEvalModuleSource(options.expression, "<pipe expression>")
+        wholeStream = finalForm.kind == vkPipeline and finalForm.pipelineIsFunction
       for diagnostic in chunk.compilerDiagnostics:
         stderr.writeLine(formatDiagnostic("Warning", diagnostic.message, diagnostic.loc))
-      transform = run(chunk, scope)
+      if options.hasExpression:
+        transform = run(chunk, scope)
+      else:
+        let module = app.loadCompiledFileModule(options.sourceFile, chunk, addr transform)
+        scope = module.moduleRootNamespace.nsScope
       validateUnaryCall(transform, scope)
   except CatchableError as error:
     discard flushPipeOutput(stdout)
@@ -236,14 +267,14 @@ proc runPipe*(args: openArray[string]): int =
     defer: closePipeStream(rows)
     if wholeStream:
       let resultValue =
-        if options.hasExpression: call(transform, @[rows], @[], @[], scope)
+        if hasTransform: call(transform, @[rows], @[], @[], scope)
         else: rows
       emitPipeResult(resultValue, options, drain = true)
     else:
       while rows.streamHasNext():
         let item = rows.streamNext()
         let resultValue =
-          if options.hasExpression: call(transform, @[item], @[], @[], scope)
+          if hasTransform: call(transform, @[item], @[], @[], scope)
           else: item
         emitPipeResult(resultValue, options, drain = false)
   except CatchableError as error:

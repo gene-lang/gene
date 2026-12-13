@@ -3491,6 +3491,25 @@ suite "cli — gene pkg (archive/docs/workflows.md)":
     removeDir(pkg)
 
 suite "cli — gene pipe":
+  test "file transforms use the module's final callable and resolve sibling imports":
+    discard writeCliProgram("pipe_file_helper.gene", "(fn transform [s] ($str/upper s))")
+    let transform = writeCliProgram("pipe_file_transform.gene", """
+      (import transform ^from "./pipe_file_helper")
+      (fn main [] (fail "unexpected entry call"))
+      (var n 0)
+      (fn [s] (set n (+ n 1)) [n (transform s)])
+    """)
+    check runGeneInput(["pipe", "--file", transform], "Ada\nLin") ==
+      ("[1 \"ADA\"]\n[2 \"LIN\"]\n", 0)
+    let pipeline = writeCliProgram("pipe_file_pipeline.gene", """
+      (let limit 1)
+      (=> $str/upper -> $take limit -> $into [])
+    """)
+    check runGeneInput(["pipe", "--file=" & pipeline], "Ada\nLin") ==
+      ("[\"ADA\"]\n", 0)
+    check runGeneInput(["pipe", "--file", transform, "$str/trim"], "").exitCode == 2
+    check runGeneInput(["pipe", "--file"], "").exitCode == 2
+
   test "line records, per-record calls and once-only closure setup":
     check runGeneInput(["pipe"], "") == ("", 0)
     check runGeneInput(["pipe"], "\nAda\r\nLin") == ("\nAda\nLin\n", 0)

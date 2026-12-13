@@ -38296,16 +38296,17 @@ proc biSandboxGenerationRelease(args: openArray[Value],
   NIL
 
 proc loadCompiledFileModule*(app: Application, path: string,
-                             chunk: Chunk): Value =
-  ## Initialize an entry module from the exact chunk produced by BuildEngine.
-  ## Runtime imports still resolve through the snapshotted package graph. This
-  ## prevents `gene run` from rereading and recompiling a mutable live entry
-  ## after the build has authenticated a different source snapshot.
+                             chunk: Chunk, finalValue: ptr Value = nil): Value =
+  ## Initialize an entry module from the supplied chunk. For a built entry,
+  ## runtime imports still resolve through the snapshotted package graph.
+  ## finalValue captures the result of initialization when it runs.
   if chunk == nil:
     raise newException(GeneError, "compiled entry chunk is missing")
   let absPath = app.entryModulePath(path)
   app.adoptEntryModule(absPath)
   let identity = app.moduleIdentityFor(absPath)
+  if finalValue != nil:
+    finalValue[] = NIL
   if app.moduleCache.hasKey(identity):
     return app.moduleCache[identity]
   app.moduleLoading.incl identity
@@ -38318,8 +38319,10 @@ proc loadCompiledFileModule*(app: Application, path: string,
   result = bindThisModule(modScope, splitFile(absPath).name, absPath,
                           app.currentPackage)
   try:
-    discard run(chunk, modScope)
+    let value = run(chunk, modScope)
     activateStagedImpls(modScope)
+    if finalValue != nil:
+      finalValue[] = value
   finally:
     app.currentModuleDir = savedDir
     app.currentPackage = savedPkg
@@ -38327,12 +38330,16 @@ proc loadCompiledFileModule*(app: Application, path: string,
   app.moduleCache[identity] = result
   inc app.moduleEpoch
 
-proc compileFileModule*(app: Application, path: string): Chunk =
+proc compileFileModule*(app: Application, path: string,
+                        finalForm: ptr Value = nil): Chunk =
   ## Compile a file module and its macro dependencies without running any
-  ## module's runtime phase. Used by tooling/cross-compilation surfaces.
+  ## module's runtime phase. finalForm receives the last authored form.
   let absPath = app.entryModulePath(path)
   app.adoptEntryModule(absPath)
-  compileModuleArtifact(app, absPath).chunk
+  result = compileModuleArtifact(app, absPath).chunk
+  if finalForm != nil:
+    let forms = app.moduleCompileHeader(absPath).unit.forms
+    finalForm[] = if forms.len > 0: forms[^1] else: NIL
 
 proc compileEvalModuleSource*(app: Application, source: string,
                               sourceName = "<eval>"): Chunk =

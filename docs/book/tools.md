@@ -63,6 +63,15 @@ current value to a stage, and `=>` applies a stage to each item. In stream
 mode the command consumes a returned Stream. A List returned by `$into` is one result.
 Use `--each` or `--stream` to select how the callable receives input explicitly.
 
+Use `--file transform.gene` when the transform needs imports or setup code.
+Gene loads the file as a module and uses its final value as the callable.
+Relative imports resolve from the file's directory. End the file with a
+literal leading-arrow pipeline to select stream mode automatically.
+
+```sh
+gene pipe --file transform.gene < names.txt
+```
+
 ```sh
 printf '{^name "Ada"} {^name "Lin"}\n' | gene pipe --gene --out text '/name'
 printf 'nil false 0 [nil]\n' | gene pipe --gene --skip-nil-out
