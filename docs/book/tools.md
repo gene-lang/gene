@@ -9,6 +9,7 @@ support, and logging.
 | --- | --- |
 | `gene run file.gene [args…]` | runs a file, then its `main` ([Getting started](getting_started.md)) |
 | `gene eval [source]` | evaluates source and prints the last value |
+| `gene pipe [options] [expr]` | transforms records from standard input |
 | `gene repl` | evaluates input in a session that keeps its bindings |
 | `gene test [paths…] [--name text]` | runs `*_spec.gene` examples ([Testing](testing.md)) |
 | `gene pkg …` | manages dependencies and the lock ([Modules and packages](modules.md)) |
@@ -44,6 +45,43 @@ and Ctrl-R to search them. Ctrl-E opens the draft in `$VISUAL` or `$EDITOR`
 and returns it to the prompt for review. Enter evaluates a complete draft or
 opens a continuation line when the reader needs more input. History keeps
 each submission together, including multiline ones, for the current session.
+
+## Processing standard input
+
+`gene pipe` reads input one line at a time and writes each result to standard
+output. Without an expression it copies the records. A callable is evaluated
+once and applied to each input record in order.
+
+```sh
+gene pipe --skip-blank '$str/trim' < names.txt
+gene pipe '(=> $str/trim -> $take 2 -> $into [])' < names.txt
+```
+
+A leading-arrow pipeline receives the input Stream once. `->` passes the
+current value to a stage, and `=>` applies a stage to each item. In stream
+mode the command consumes a returned Stream. A List returned by `$into` is one result.
+Use `--each` or `--stream` to select how the callable receives input explicitly.
+
+```sh
+printf '{^name "Ada"} {^name "Lin"}\n' | gene pipe --gene --out text '/name'
+printf 'nil false 0 [nil]\n' | gene pipe --gene --skip-nil-out
+```
+
+With `--gene`, a record is one top-level Gene form. A form may span multiple
+lines, and several forms may appear on one line. Forms from stdin are parsed
+as data. Gene code can also read forms from a Stream of chunks with
+`$parse/read_stream`. Output in Gene format uses reader syntax, including
+quotes around strings. Use `--out text` for raw strings or `--out gene` to encode text-mode
+results as Gene forms.
+
+In line mode, `--skip-blank` skips whitespace-only input, including empty
+lines. `--skip-nil-out` suppresses top-level nil results. Use `--no-emit` to
+process input for effects and handle stdout yourself. Gene-form input allows
+up to 16 MiB per record and a nesting depth of 512.
+
+The command exits with status 2 for an invalid argument or transform and
+status 1 for an input, processing, or output error. Earlier records stay
+written when a later record fails. Diagnostics go to stderr.
 
 ## Inspecting code
 

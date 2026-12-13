@@ -1074,6 +1074,7 @@ type
     generatorStack: seq[Value]
     generatorIp: int
     generatorContinuation: RootRef
+    inputState: RootRef # Native parser/I/O state with no retained Gene Values.
 
   TaskState = ref object
     lock: Lock
@@ -2526,6 +2527,7 @@ proc clearObjectEdges(data: GeneObjectData) =
   of okStream:
     let d = StreamData(data)
     d.items.setLen(0)
+    d.inputState = nil
     clearValueSlot(d.source)
     clearValueSlot(d.callable)
     clearValueSlot(d.buffer)
@@ -7009,6 +7011,7 @@ proc closeStream*(v: Value) =
   data.generatorStack.setLen(0)
   data.generatorIp = 0
   data.generatorContinuation = nil
+  data.inputState = nil
   data.items.setLen(0)
   data.index = 0
   if firstError != nil:
@@ -7022,6 +7025,9 @@ proc detachStreamSource*(v: Value) =
 
 proc streamSource*(v: Value): Value =
   streamData(v).source
+
+proc streamInputState*(v: Value): RootRef =
+  streamData(v).inputState
 
 proc streamCallable*(v: Value): Value =
   streamData(v).callable
@@ -10167,7 +10173,8 @@ proc escapeKind(v: Value, guard: WeakScopeGuard, walk: var EscapeWalk): Value =
                          generatorScope: data.generatorScope,
                          generatorStack: data.generatorStack,
                          generatorIp: data.generatorIp,
-                         generatorContinuation: data.generatorContinuation))
+                         generatorContinuation: data.generatorContinuation,
+                         inputState: data.inputState))
   of vkTask:
     let data {.cursor.} = taskData(v)
     let state = data.state
@@ -11263,7 +11270,7 @@ proc newLazyStream*(source: Value, pull: StreamPullProc,
                     callable: Value = NIL, remaining: int64 = -1,
                     itemType: Value = NIL, errType: Value = NIL,
                     itemScope: Scope = nil,
-                    close: StreamCloseProc = nil): Value =
+                    close: StreamCloseProc = nil, inputState: RootRef = nil): Value =
   # The stream owns its callable strongly, like every other heap container
   # (channels, cells, actor state). Weakening the captured-scope edge here
   # dangles when the operand stack held the only strong reference to an
@@ -11272,7 +11279,8 @@ proc newLazyStream*(source: Value, pull: StreamPullProc,
   let storedCallable = escapeWeakFunctions(callable)
   boxObject(StreamData(objKind: okStream, source: source, callable: storedCallable,
                        remaining: remaining, pull: pull, close: close, itemType: itemType,
-                       errType: errType, itemScope: itemScope, closed: false))
+                       errType: errType, itemScope: itemScope, closed: false,
+                       inputState: inputState))
 
 proc newGeneratorStream*(code: FunctionCode, scope: Scope,
                          pull: StreamPullProc,

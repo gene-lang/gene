@@ -615,3 +615,78 @@ suite "reader — false flags and quoted property keys":
       discard read("[^!x]")
     expect ReadError:
       discard read("^!x")
+
+suite "reader — incremental forms":
+  test "every split sees the same forms and absolute locations":
+    let source = """# comment
+nil true 123 -4 2026-12-12T12:30Z
+#< outer #< nested ># >#
+#_ discarded {^name "é🙂" ^nested [1 false]}
+#@ f """ & "\n\"escaped \\\"text\\\"\"" & """
+#"regex"i  '🙂'  #B16#AB~
+CD
+{{"k" : #("head" @meta 1)}}
+(-> + 2)
+""" & "\"\"\"multi\n\nline\"\"\""
+    let expected = readAllWithLocs(source, "input.gene")
+    for boundary in 1 .. source.high:
+      var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 128), 65536)
+      var chunks = @[source[0 ..< boundary], source[boundary .. ^1]]
+      let readChunk = proc(): string =
+        if chunks.len > 0:
+          result = chunks[0]
+          chunks.delete(0)
+      for index, form in expected.forms:
+        let actual = scanner.readNextForm(readChunk)
+        check actual.has
+        check actual.value.print() == form.print()
+        check actual.loc.line == expected.formLocs[index].line
+        check actual.loc.col == expected.formLocs[index].col
+      check not scanner.readNextForm(readChunk).has
+
+  test "one-byte chunks preserve a long form across buffer compaction":
+    let source = "[" & "nil ".repeat(20000) & "]\n42"
+    var index = 0
+    let readChunk = proc(): string =
+      if index < source.len:
+        result = $source[index]
+        inc index
+    var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 32), 100000)
+    let form = scanner.readNextForm(readChunk)
+    check form.value.listItems.len == 20000
+    let next = scanner.readNextForm(readChunk)
+    check next.value.intVal == 42
+    check next.loc.line == 2
+    check not scanner.readNextForm(readChunk).has
+
+  test "later lexical errors wait for demand and preserve opening locations":
+    for suffix in ["[", "\"unfinished"]:
+      var pending = "nil " & suffix
+      var pulls = 0
+      let readChunk = proc(): string =
+        inc pulls
+        result = move pending
+      var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 32), 100)
+      let first = scanner.readNextForm(readChunk)
+      check first.has and first.value.kind == vkNil
+      check pulls == 1
+      expect ReadIncompleteError:
+        discard scanner.readNextForm(readChunk)
+    var pending = "1\n[x"
+    var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 32), 100)
+    let readChunk = proc(): string = result = move pending
+    discard scanner.readNextForm(readChunk)
+    try:
+      discard scanner.readNextForm(readChunk)
+      check false
+    except ReadIncompleteError as error:
+      check error.contextFrames[0].line == 2
+      check error.contextFrames[0].col == 1
+
+  test "byte and nesting budgets also cover quoted and discarded forms":
+    for (source, maxBytes) in [("\"abcd\"", 5), ("[[[[[0]]]]]", 100),
+                              ("#_ #_ #_ #_ #_ 0", 100)]:
+      var pending = source
+      var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 3), maxBytes)
+      expect ReadError:
+        discard scanner.readNextForm(proc(): string = result = move pending)

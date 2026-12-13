@@ -29,6 +29,7 @@ import gene/doc_compiler_data
 # {.exportc, dynlib.}, and importing the module is what puts them in this
 # executable's dynamic symbol table for a dlopened AOT library to resolve.
 import gene/aot_runtime
+import gene/pipe_cli
 
 when defined(posix) and not defined(emscripten) and not defined(geneWasm):
   import gene/process_launch
@@ -75,6 +76,7 @@ proc usage() =
   echo "  gene eval [--errors-mode dynamic|warn|strict] [<source>|-]"
   echo "                         evaluate source from an argument or stdin, with imports"
   echo "  gene repl              read/eval/print source lines from stdin"
+  echo "  " & pipeUsage
   echo "  gene run [--log-config path] [--package-root dir] [--debug]"
   echo "           [--report_tail_fallbacks]"
   echo "           [--errors-mode dynamic|warn|strict]"
@@ -1887,6 +1889,8 @@ proc main() =
     let options = parseInteractiveCli("eval", true)
     let source = if options.fromStdin: readSourceStdin() else: options.source
     cmdEval(source, options.errorsMode, options.fromStdin)
+  of "pipe":
+    quit(runPipe(commandArgs(2)))
   of "repl":
     let options = parseInteractiveCli("repl", false)
     cmdRepl(options.errorsMode)

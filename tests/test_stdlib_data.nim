@@ -14,6 +14,15 @@ proc dataError(source: string): string =
   except CatchableError as error:
     error.msg
 
+suite "incremental Gene input":
+  test "parse/read_stream yields each form without validating the suffix first":
+    check evalData("""
+      (let chunks ($to_stream ["nil [1" "" " 2] (" "f 1) ["]))
+      (let forms ($parse/read_stream chunks))
+      (let prefix [(forms .next) (forms .next) (forms .next)])
+      [prefix (try (forms .next) catch ParseError "incomplete") (chunks .has_next)]
+    """).print() == """[[nil [1 2] (f 1)] "incomplete" false]"""
+
 suite "string and list receiver methods":
   test "list fill allocates large mutable lists with default or explicit values":
     check evalData("""

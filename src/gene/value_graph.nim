@@ -30,6 +30,7 @@ proc graphChildren(v: Value): seq[Value] =
       result.add stage.head
       for item in stage.props.values: result.add item
       for item in stage.body: result.add item
+      for item in stage.meta.values: result.add item
   else:
     discard
 

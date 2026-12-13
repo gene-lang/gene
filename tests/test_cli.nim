@@ -3489,3 +3489,80 @@ suite "cli — gene pkg (archive/docs/workflows.md)":
     check rooted.exitCode != 0
     check "unknown option: --package-root" in rooted.output
     removeDir(pkg)
+
+suite "cli — gene pipe":
+  test "line records, per-record calls and once-only closure setup":
+    check runGeneInput(["pipe"], "") == ("", 0)
+    check runGeneInput(["pipe"], "\nAda\r\nLin") == ("\nAda\nLin\n", 0)
+    check runGeneInput(["pipe", "--skip-blank", "$str/trim"],
+      "\r\n   \n Ada \r\nLin") == ("Ada\nLin\n", 0)
+    let expression = "(do (var n 0) (fn [line] (set n (+ n 1)) [n line]))"
+    check runGeneInput(["pipe", expression], "a\nb\n") == ("[1 \"a\"]\n[2 \"b\"]\n", 0)
+
+  test "literal pipelines receive the stream and flags override the mode":
+    check runGeneInput(["pipe", "(=> $str/trim => $str/upper -> $take 2)"],
+      " ada \n lin \n sam ") == ("ADA\nLIN\n", 0)
+    check runGeneInput(["pipe", "(-> $into [])"], "") == ("[]\n", 0)
+    check runGeneInput(["pipe", "--each", "(-> $str/upper)"], "ada") == ("ADA\n", 0)
+    check runGeneInput(["pipe", "--stream", "(fn [rows] ($into rows []))"],
+      "a\nb\n") == ("[\"a\" \"b\"]\n", 0)
+
+  test "Gene records are inert and retain their boundaries":
+    let input = "{^name \"Ada\"\n ^score 4} {^name \"Lin\" ^score 7}\n(+ 1 2)"
+    check runGeneInput(["pipe", "--gene"], input) ==
+      ("{^name \"Ada\" ^score 4}\n{^name \"Lin\" ^score 7}\n(+ 1 2)\n", 0)
+    check runGeneInput(["pipe", "--gene", "--out", "text", "/name"],
+      "{^name \"Ada\"}\n{^name \"Lin\"}") == ("Ada\nLin\n", 0)
+    check runGeneInput(["pipe", "--out", "gene"], "42\n\n") == ("\"42\"\n\"\"\n", 0)
+    check runGeneInput(["pipe", "--gene", "--skip-blank"], "\"\"\"a\n\nb\"\"\"") ==
+      ("\"a\\n\\nb\"\n", 0)
+
+  test "nil suppression applies only to output records":
+    check runGeneInput(["pipe", "--gene", "--skip-nil-out"],
+      "nil false 0 \"\" [] [nil]") == ("false\n0\n\"\"\n[]\n[nil]\n", 0)
+    check runGeneInput(["pipe", "--gene", "--skip-nil-out", "(-> $take 1)"],
+      "nil 1") == ("", 0)
+    check runGeneInput(["pipe", "--gene", "--skip-nil-out", "(-> $into [])"],
+      "nil 1") == ("[nil 1]\n", 0)
+    check runGeneInput(["pipe", "--no-emit", "(=> $println)"], "x\ny") ==
+      ("x\ny\n", 0)
+    let nested = runGeneInput(["pipe", "--gene", "(fn [x] [($to_stream [x])])"], "1")
+    check nested.exitCode == 1
+    check "no readable Gene spelling" in nested.output
+    let metadata = runGeneInput(["pipe", "--gene",
+      "(fn [x] `(record @source %($to_stream [x]) %x))"], "1")
+    check metadata.exitCode == 1
+    check "no readable Gene spelling" in metadata.output
+
+  test "errors preserve prefix output and reject invalid transforms before input":
+    check runGeneInput(["pipe", "--each", "--stream"], "").exitCode == 2
+    check runGeneInput(["pipe", "(fn [a b] b)"], "").exitCode == 2
+    check runGeneInput(["pipe", "(fn [a ^required] a)"], "").exitCode == 2
+    check runGeneInput(["pipe", "4"], "").exitCode == 2
+    check runGeneInput(["pipe", "$str/trim $str/upper"], "").exitCode == 2
+    let incomplete = runGeneInput(["pipe", "--gene"], "1 [")
+    check incomplete.exitCode == 1
+    check incomplete.output.startsWith("1\n")
+    check "unclosed '['" in incomplete.output
+    check "input record 2" in incomplete.output
+    let callback = runGeneInput(["pipe", """(fn [x] (if (== x "stop")
+      (do ($println "called") (fail "failure")) else x))"""], "first\nstop\nafter\n")
+    check callback.exitCode == 1
+    check callback.output.count("called\n") == 1
+    check callback.output.startsWith("first\ncalled\n")
+    check "input record 2" in callback.output
+
+  when defined(posix):
+    test "take exits with stdin still open and an incomplete suffix":
+      buildGeneCli()
+      let child = startProcess(geneExe,
+        args = ["pipe", "--gene", "(-> $take 1)"],
+        options = {poStdErrToStdOut})
+      defer:
+        if child.running(): child.terminate()
+        child.close()
+      child.inputStream.write("1 [")
+      child.inputStream.flush()
+      check child.waitForExit(2000) == 0
+      if not child.running():
+        check child.outputStream.readAll() == "1\n"

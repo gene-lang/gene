@@ -3,6 +3,27 @@ import std/[algorithm, monotimes, os, strutils, times, unittest]
 
 when compileOption("threads") and defined(posix):
   suite "I/O file reader — worker-backed POSIX adapter":
+    test "a chunk generator feeds the incremental Gene reader":
+      let path = getTempDir() / "gene-io-file-reader-forms.gene"
+      writeFile(path, "nil {^name \"é🙂\"\n ^score 7}")
+      defer: removeFile(path)
+      let scope = newGlobalScope(newApplication(getTempDir()))
+      scope.define("path", newStr(path))
+      let value = run(compileSource("""
+        (import $io/[AsyncReader IoResource])
+        (fn ^^generator chunks [reader]
+          (loop
+            (let data (await (reader .AsyncReader:read 3)))
+            (if ($absent? data) (break))
+            (yield data)))
+        (let reader (await ($io/open_read path)))
+        (try (($parse/read_stream (chunks reader)) -> $into [])
+          ensure
+            (reader .IoResource:close)
+            (await (reader .IoResource:wait_closed)))
+      """), scope)
+      check value.print() == """[nil {^name "é🙂" ^score 7}]"""
+
     test "open, partial reads, EOF, close, and repeatable wait_closed":
       let path = getTempDir() / "gene-io-file-reader-basic.bin"
       writeFile(path, "abcdef")

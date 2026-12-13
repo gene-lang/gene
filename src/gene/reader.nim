@@ -83,6 +83,9 @@ type
     captureTrivia: bool
     spannedTokens: seq[SpannedToken]
     spanStart: int               # start of the token being scanned by tooling
+    readChunk: proc(): string {.closure.} # empty string signals EOF
+    inputEnded: bool
+    discardedBytes, recordStart, maxRecordBytes: int
 
   ReadError* = object of CatchableError
     sourceName*: string
@@ -202,6 +205,41 @@ proc initReader(src: string, sourceName = "",
          tokens: newSeqOfCap[Token](min(src.len + 1, 4096)),
          locs: initTable[uint64, SourceLoc](), captureTrivia: captureTrivia)
 
+const
+  streamReadMaxDepth* = 512
+  streamReadMaxBytes* = 16 * 1024 * 1024
+
+proc initStreamReader*(sourceName: string, options: ReadOptions,
+                       maxRecordBytes: int): Reader =
+  result = initReader("", sourceName, options)
+  result.maxRecordBytes = maxRecordBytes
+
+proc refillTo(r: var Reader, index: int): bool =
+  while index >= r.src.len and not r.inputEnded:
+    let input = r.readChunk()
+    if input.len == 0:
+      r.inputEnded = true
+    else:
+      r.src.add input
+  index < r.src.len
+
+template hasByte(r: var Reader, index: int): bool =
+  index < r.src.len or (r.readChunk != nil and r.refillTo(index))
+
+proc matchesAt(r: var Reader, literal: string, start: int): bool =
+  if r.readChunk == nil:
+    return r.src.continuesWith(literal, start)
+  for i, c in literal:
+    if not r.hasByte(start + i) or r.src[start + i] != c:
+      return false
+  true
+
+proc compactInput(r: var Reader) =
+  if r.pos >= 65536 and r.pos >= r.src.len div 2:
+    r.discardedBytes += r.pos
+    r.src = r.src[r.pos .. ^1]
+    r.pos = 0
+
 proc isSymbolChar(c: char): bool =
   c notin {'(', ')', '[', ']', '{', '}', ' ', '\t', '\n', '\r', ',', ';', '\"', '\'', '`', '#'}
 
@@ -240,7 +278,7 @@ proc isDigit(c: char): bool {.inline.} =
   c in {'0'..'9'}
 
 proc canEndTemporal(r: var Reader): bool =
-  r.pos >= r.src.len or not isSymbolChar(r.src[r.pos])
+  not r.hasByte(r.pos) or not isSymbolChar(r.src[r.pos])
 
 proc hexValue(c: char): int
 proc nextChar(r: var Reader): char
@@ -255,46 +293,40 @@ proc tryScanHashBytesLexeme(r: var Reader, lexeme: var string): bool =
   let hashPos = r.pos - 1
   var prefix = '\0'
   var bodyStart = 0
-  if r.pos + 1 < r.src.len and r.src[r.pos] == 'B' and r.src[r.pos + 1] == '#':
+  if r.matchesAt("B#", r.pos):
     prefix = '!'
     bodyStart = r.pos + 2
-  elif r.pos + 3 < r.src.len and r.src[r.pos] == 'B' and
-       r.src[r.pos + 1] == '1' and r.src[r.pos + 2] == '6' and
-       r.src[r.pos + 3] == '#':
+  elif r.matchesAt("B16#", r.pos):
     prefix = 'x'
     bodyStart = r.pos + 4
-  elif r.pos + 3 < r.src.len and r.src[r.pos] == 'B' and
-       r.src[r.pos + 1] == '6' and r.src[r.pos + 2] == '4' and
-       r.src[r.pos + 3] == '#':
+  elif r.matchesAt("B64#", r.pos):
     prefix = '#'
     bodyStart = r.pos + 4
   else:
     return false
   # The ordered dispatch requires a digit right after the prefix.
-  if bodyStart >= r.src.len or not isBytesDigit(prefix, r.src[bodyStart]):
+  if not r.hasByte(bodyStart) or not isBytesDigit(prefix, r.src[bodyStart]):
     return false
   lexeme = r.src[hashPos ..< bodyStart]
   r.advanceBytes(bodyStart - r.pos)
-  while r.pos < r.src.len:
+  while r.hasByte(r.pos):
     let c = r.nextChar()
     if isBytesDigit(prefix, c):
       lexeme.add c
       r.advance()
     elif c == '~':
       r.advance()
-      while r.pos < r.src.len and r.nextChar() in {' ', '\t', '\r', '\n'}:
+      while r.hasByte(r.pos) and r.nextChar() in {' ', '\t', '\r', '\n'}:
         r.advance()
-      if r.pos >= r.src.len or not isBytesDigit(prefix, r.nextChar()):
+      if not r.hasByte(r.pos) or not isBytesDigit(prefix, r.nextChar()):
         r.raiseReadIncomplete("byte literal continuation requires another byte group")
     else:
       break
   true
 
 proc scanNDigits(r: var Reader, lexeme: var string, count: int): bool =
-  if r.pos + count > r.src.len:
-    return false
   for i in 0 ..< count:
-    if not isDigit(r.src[r.pos + i]):
+    if not r.hasByte(r.pos + i) or not isDigit(r.src[r.pos + i]):
       return false
   for _ in 0 ..< count:
     lexeme.add r.nextChar()
@@ -302,31 +334,31 @@ proc scanNDigits(r: var Reader, lexeme: var string, count: int): bool =
   true
 
 proc scanChar(r: var Reader, lexeme: var string, ch: char): bool =
-  if r.pos >= r.src.len or r.nextChar() != ch:
+  if not r.hasByte(r.pos) or r.nextChar() != ch:
     return false
   lexeme.add ch
   r.advance()
   true
 
 proc scanFraction(r: var Reader, lexeme: var string): bool =
-  if r.pos >= r.src.len or r.nextChar() != '.':
+  if not r.hasByte(r.pos) or r.nextChar() != '.':
     return true
   lexeme.add '.'
   r.advance()
-  if r.pos >= r.src.len or not isDigit(r.nextChar()):
+  if not r.hasByte(r.pos) or not isDigit(r.nextChar()):
     return false
-  while r.pos < r.src.len and isDigit(r.nextChar()):
+  while r.hasByte(r.pos) and isDigit(r.nextChar()):
     lexeme.add r.nextChar()
     r.advance()
   true
 
 proc scanBracketedTimezone(r: var Reader, lexeme: var string): bool =
-  if r.pos >= r.src.len or r.nextChar() != '[':
+  if not r.hasByte(r.pos) or r.nextChar() != '[':
     return true
   lexeme.add '['
   r.advance()
   var closed = false
-  while r.pos < r.src.len:
+  while r.hasByte(r.pos):
     let c = r.nextChar()
     lexeme.add c
     r.advance()
@@ -338,7 +370,7 @@ proc scanBracketedTimezone(r: var Reader, lexeme: var string): bool =
   closed
 
 proc scanTimezoneSuffix(r: var Reader, lexeme: var string): bool =
-  if r.pos >= r.src.len:
+  if not r.hasByte(r.pos):
     return true
   let c = r.nextChar()
   if c == 'Z':
@@ -360,7 +392,7 @@ proc scanTimeBody(r: var Reader, lexeme: var string): bool =
   if not r.scanNDigits(lexeme, 2): return false
   if not r.scanChar(lexeme, ':'): return false
   if not r.scanNDigits(lexeme, 2): return false
-  if r.pos < r.src.len and r.nextChar() == ':':
+  if r.hasByte(r.pos) and r.nextChar() == ':':
     lexeme.add ':'
     r.advance()
     if not r.scanNDigits(lexeme, 2): return false
@@ -369,7 +401,7 @@ proc scanTimeBody(r: var Reader, lexeme: var string): bool =
 
 proc tryScanTemporalLexeme(r: var Reader, lexeme: var string,
                            kind: var TokenKind): bool =
-  if r.pos >= r.src.len or not isDigit(r.nextChar()):
+  if not r.hasByte(r.pos) or not isDigit(r.nextChar()):
     return false
 
   let startPos = r.pos
@@ -382,27 +414,25 @@ proc tryScanTemporalLexeme(r: var Reader, lexeme: var string,
     lexeme.setLen(0)
     return false
 
-  if r.pos + 5 <= r.src.len and isDigit(r.src[r.pos]) and
-      isDigit(r.src[r.pos + 1]) and r.src[r.pos + 2] == ':' and
-      isDigit(r.src[r.pos + 3]) and isDigit(r.src[r.pos + 4]):
+  if r.hasByte(r.pos + 1) and isDigit(r.src[r.pos + 1]) and
+      r.hasByte(r.pos + 2) and r.src[r.pos + 2] == ':' and
+      r.hasByte(r.pos + 3) and isDigit(r.src[r.pos + 3]) and
+      r.hasByte(r.pos + 4) and isDigit(r.src[r.pos + 4]):
     if not r.scanTimeBody(lexeme): resetAndReturnFalse()
     if not r.canEndTemporal: resetAndReturnFalse()
     kind = tkTime
     return true
 
-  if r.pos + 10 <= r.src.len and
-      isDigit(r.src[r.pos]) and isDigit(r.src[r.pos + 1]) and
-      isDigit(r.src[r.pos + 2]) and isDigit(r.src[r.pos + 3]) and
-      r.src[r.pos + 4] == '-' and
-      isDigit(r.src[r.pos + 5]) and isDigit(r.src[r.pos + 6]) and
-      r.src[r.pos + 7] == '-' and
-      isDigit(r.src[r.pos + 8]) and isDigit(r.src[r.pos + 9]):
+  if r.hasByte(r.pos + 1) and isDigit(r.src[r.pos + 1]) and
+      r.hasByte(r.pos + 2) and isDigit(r.src[r.pos + 2]) and
+      r.hasByte(r.pos + 3) and isDigit(r.src[r.pos + 3]) and
+      r.hasByte(r.pos + 4) and r.src[r.pos + 4] == '-':
     if not r.scanNDigits(lexeme, 4): resetAndReturnFalse()
     if not r.scanChar(lexeme, '-'): resetAndReturnFalse()
     if not r.scanNDigits(lexeme, 2): resetAndReturnFalse()
     if not r.scanChar(lexeme, '-'): resetAndReturnFalse()
     if not r.scanNDigits(lexeme, 2): resetAndReturnFalse()
-    if r.pos < r.src.len and r.nextChar() == 'T':
+    if r.hasByte(r.pos) and r.nextChar() == 'T':
       lexeme.add 'T'
       r.advance()
       if not r.scanTimeBody(lexeme): resetAndReturnFalse()
@@ -584,12 +614,12 @@ proc parseRegexLiteral(r: var Reader): tuple[pattern, flags: string] =
   if r.nextChar() != '"':
     r.raiseReadError("internal: regex literal must start with a quote")
   r.advance() # consume opening quote
-  if r.src.continuesWith("\"\"", r.pos):
+  if r.matchesAt("\"\"", r.pos):
     r.advance()
     r.advance()
     var closed = false
-    while r.pos < r.src.len:
-      if r.src.continuesWith("\"\"\"", r.pos):
+    while r.hasByte(r.pos):
+      if r.matchesAt("\"\"\"", r.pos):
         r.advanceBytes(3)
         closed = true
         break
@@ -599,12 +629,12 @@ proc parseRegexLiteral(r: var Reader): tuple[pattern, flags: string] =
       r.raiseReadIncomplete("unterminated regex literal")
   else:
     var closed = false
-    while r.pos < r.src.len:
+    while r.hasByte(r.pos):
       let c = r.nextChar()
       if c == '\\':
         result.pattern.add c
         r.advance()
-        if r.pos >= r.src.len:
+        if not r.hasByte(r.pos):
           r.raiseReadIncomplete("unterminated regex literal")
         result.pattern.add r.nextChar()
         r.advance()
@@ -618,7 +648,7 @@ proc parseRegexLiteral(r: var Reader): tuple[pattern, flags: string] =
     if not closed:
       r.raiseReadIncomplete("unterminated regex literal")
 
-  while r.pos < r.src.len and r.nextChar() in {'A'..'Z', 'a'..'z'}:
+  while r.hasByte(r.pos) and r.nextChar() in {'A'..'Z', 'a'..'z'}:
     result.flags.add r.nextChar()
     r.advance()
   try:
@@ -627,19 +657,22 @@ proc parseRegexLiteral(r: var Reader): tuple[pattern, flags: string] =
     r.raiseReadError(e.msg)
 
 proc nextChar(r: var Reader): char =
-  if r.pos < r.src.len:
+  if r.hasByte(r.pos):
     result = r.src[r.pos]
   else:
     result = '\0'
 
 proc advance(r: var Reader) =
-  if r.pos < r.src.len:
+  if r.hasByte(r.pos):
     if r.src[r.pos] == '\n':
       r.line += 1
       r.col = 1
     else:
       r.col += 1
     r.pos += 1
+    if r.maxRecordBytes > 0 and
+        r.discardedBytes + r.pos - r.recordStart > r.maxRecordBytes:
+      r.raiseReadError("Gene input exceeds the byte limit for a record")
 
 proc advanceBytes(r: var Reader, count: int) =
   for _ in 0 ..< count:
@@ -658,7 +691,7 @@ proc isUnicodeScalar(code: int): bool =
 proc parseFixedUnicodeEscape(r: var Reader, digits: int): Rune =
   var code = 0
   for _ in 0 ..< digits:
-    if r.pos >= r.src.len:
+    if not r.hasByte(r.pos):
       r.raiseReadIncomplete("unterminated Unicode character escape")
     let value = hexValue(r.nextChar())
     if value < 0:
@@ -673,7 +706,7 @@ proc parseBracedUnicodeEscape(r: var Reader): Rune =
   r.advance() # consume {
   var code = 0
   var digits = 0
-  while r.pos < r.src.len and r.nextChar() != '}':
+  while r.hasByte(r.pos) and r.nextChar() != '}':
     let value = hexValue(r.nextChar())
     if value < 0:
       r.raiseReadError("invalid Unicode character escape")
@@ -682,7 +715,7 @@ proc parseBracedUnicodeEscape(r: var Reader): Rune =
     if digits > 6:
       r.raiseReadError("Unicode character escape is too large")
     r.advance()
-  if r.pos >= r.src.len or r.nextChar() != '}':
+  if not r.hasByte(r.pos) or r.nextChar() != '}':
     r.raiseReadIncomplete("unterminated Unicode character escape")
   r.advance() # consume }
   if digits == 0 or not isUnicodeScalar(code):
@@ -690,7 +723,7 @@ proc parseBracedUnicodeEscape(r: var Reader): Rune =
   Rune(int32(code))
 
 proc parseEscapeRune(r: var Reader, context: string): Rune =
-  if r.pos >= r.src.len:
+  if not r.hasByte(r.pos):
     r.raiseReadIncomplete("unterminated " & context)
   let esc = r.nextChar()
   r.advance()
@@ -703,7 +736,7 @@ proc parseEscapeRune(r: var Reader, context: string): Rune =
   of '\'': Rune(int32(ord('\'')))
   of '"': Rune(int32(ord('"')))
   of 'u':
-    if r.pos < r.src.len and r.nextChar() == '{':
+    if r.hasByte(r.pos) and r.nextChar() == '{':
       r.parseBracedUnicodeEscape()
     else:
       r.parseFixedUnicodeEscape(4)
@@ -717,7 +750,7 @@ proc parseCharEscape(r: var Reader): Rune =
 
 proc parseCharLiteral(r: var Reader): string =
   r.advance() # consume opening '
-  if r.pos >= r.src.len:
+  if not r.hasByte(r.pos):
     r.raiseReadIncomplete("unterminated character literal")
   if r.nextChar() == '\'':
     r.raiseReadError("empty character literal")
@@ -730,12 +763,14 @@ proc parseCharLiteral(r: var Reader): string =
       if r.nextChar() in {'\n', '\r'}:
         r.raiseReadError("unterminated character literal")
       let width = runeLenAt(r.src, r.pos)
+      if r.readChunk != nil and not r.hasByte(r.pos + width - 1):
+        r.raiseReadIncomplete("unterminated character literal")
       let decoded = runeAt(r.src, r.pos)
       r.advanceBytes(width)
       decoded
 
-  if r.pos >= r.src.len or r.nextChar() != '\'':
-    if r.pos >= r.src.len:
+  if not r.hasByte(r.pos) or r.nextChar() != '\'':
+    if not r.hasByte(r.pos):
       r.raiseReadIncomplete("unterminated character literal")
     r.raiseReadError("character literal must contain one Unicode scalar value")
   r.advance()
@@ -803,7 +838,8 @@ proc raiseReservedHashForm(r: var Reader, c2: char,
 proc tokenizeImpl(r: var Reader,
                   interpolationClosers: ptr InterpolationCloserStack,
                   interpolationClosed: var bool,
-                  captureSpans: static bool = false) =
+                  captureSpans: static bool = false,
+                  singleToken: static bool = false) =
   ## The normal tokenizer passes nil. Interpolation supplies a closer stack;
   ## only delimiter tokens consult it, so ordinary token emission remains the
   ## original hot path.
@@ -820,6 +856,7 @@ proc tokenizeImpl(r: var Reader,
       if interpolationClosers == nil:
         reader.tokens.add Token(kind: tokKind, lexeme: tokLexeme, flags: tokFlags,
                                 line: tokLine, col: tokCol)
+        when singleToken: return
 
   template trackDelimiter(tokKind: TokenKind) =
     if interpolationClosers != nil and
@@ -827,7 +864,8 @@ proc tokenizeImpl(r: var Reader,
       interpolationClosed = true
       return
 
-  while r.pos < r.src.len:
+  while r.hasByte(r.pos):
+    when singleToken: r.compactInput()
     let c = r.nextChar()
     let startLine = r.line
     let startCol = r.col
@@ -857,15 +895,15 @@ proc tokenizeImpl(r: var Reader,
         r.advance()
         r.addToken(tkWrap, "#@", startLine, startCol, startByte)
       of 'R':
-        if r.src.continuesWith("Ref", r.pos) and
-            (r.pos + 3 >= r.src.len or not isSymbolChar(r.src[r.pos + 3])):
+        if r.matchesAt("Ref", r.pos) and
+            (not r.hasByte(r.pos + 3) or not isSymbolChar(r.src[r.pos + 3])):
           for _ in 0 ..< 3: r.advance()
           r.addToken(tkRef, "#Ref", startLine, startCol, startByte)
         else:
           r.raiseReservedHashForm(c2, startLine, startCol)
       of 'D':
-        if r.src.continuesWith("Deref", r.pos) and
-            (r.pos + 5 >= r.src.len or not isSymbolChar(r.src[r.pos + 5])):
+        if r.matchesAt("Deref", r.pos) and
+            (not r.hasByte(r.pos + 5) or not isSymbolChar(r.src[r.pos + 5])):
           for _ in 0 ..< 5: r.advance()
           r.addToken(tkDeref, "#Deref", startLine, startCol, startByte)
         else:
@@ -878,11 +916,11 @@ proc tokenizeImpl(r: var Reader,
         # Block comment #< ... >#
         r.advance()
         var depth = 1
-        while r.pos < r.src.len and depth > 0:
-          if r.src.continuesWith("#<", r.pos):
+        while r.hasByte(r.pos) and depth > 0:
+          if r.matchesAt("#<", r.pos):
             depth += 1
             r.advance(); r.advance()
-          elif r.src.continuesWith(">#", r.pos):
+          elif r.matchesAt(">#", r.pos):
             depth -= 1
             r.advance(); r.advance()
           else:
@@ -904,7 +942,7 @@ proc tokenizeImpl(r: var Reader,
         # Line comment: '#' followed by whitespace, end of line/input, or '!'
         # ('#!' stays a plain line comment so a first-line shebang works).
         # '\0' is nextChar's end-of-input sentinel: a bare trailing '#'.
-        while r.pos < r.src.len and r.nextChar() != '\n':
+        while r.hasByte(r.pos) and r.nextChar() != '\n':
           r.advance()
         if r.captureTrivia:
           r.addToken(tkLineComment, r.src[startByte ..< r.pos],
@@ -945,10 +983,10 @@ proc tokenizeImpl(r: var Reader,
       # Canonical/generated trees may contain compact `~name` path markers, and
       # `~name` remains a legal user symbol. Keep a glued tilde in one token.
       # A spaced tilde gets the pipeline-delimiter token below.
-      if r.pos + 1 < r.src.len and r.src[r.pos + 1].isSymbolChar:
+      if r.hasByte(r.pos + 1) and r.src[r.pos + 1].isSymbolChar:
         let lexStart = r.pos
         r.advance()
-        while r.pos < r.src.len and r.src[r.pos].isSymbolChar:
+        while r.hasByte(r.pos) and r.src[r.pos].isSymbolChar:
           r.advance()
         r.addToken(tkSymbol, r.src[lexStart ..< r.pos],
                    startLine, startCol, startByte)
@@ -962,15 +1000,15 @@ proc tokenizeImpl(r: var Reader,
       # without occupying a bare name (design §2.1). A `"` is not a symbol
       # char, so `$"..."` interpolation falls through to the dollar token.
       # A bare `$` is an ordinary symbol with no built-in binding.
-      if r.pos + 1 < r.src.len and r.src[r.pos + 1].isSymbolChar:
+      if r.hasByte(r.pos + 1) and r.src[r.pos + 1].isSymbolChar:
         r.advance()
         let lexStart = r.pos
-        while r.pos < r.src.len and r.src[r.pos].isSymbolChar:
+        while r.hasByte(r.pos) and r.src[r.pos].isSymbolChar:
           r.advance()
         r.addToken(tkGeneMember, r.src[lexStart ..< r.pos],
                    startLine, startCol, startByte)
       else:
-        let interpolated = r.pos + 1 < r.src.len and r.src[r.pos + 1] == '"'
+        let interpolated = r.hasByte(r.pos + 1) and r.src[r.pos + 1] == '"'
         r.advance()
         r.addToken(if interpolated: tkDollar else: tkSymbol,
                    "$", startLine, startCol, startByte)
@@ -998,13 +1036,13 @@ proc tokenizeImpl(r: var Reader,
       else:
         r.addToken(tkAt, "@", startLine, startCol, startByte)
     of '.':
-      if r.src.continuesWith("...", r.pos):
+      if r.matchesAt("...", r.pos):
         r.advance(); r.advance(); r.advance()
         r.addToken(tkDotDotDot, "...", startLine, startCol, startByte)
       else:
         # Fallback to symbol if it's just a dot or something else
         let start = r.pos
-        while r.pos < r.src.len and isSymbolChar(r.nextChar()):
+        while r.hasByte(r.pos) and isSymbolChar(r.nextChar()):
           r.advance()
         let lexeme = r.src[start ..< r.pos]
         r.addToken(tkSymbol, lexeme, startLine, startCol, startByte)
@@ -1012,11 +1050,11 @@ proc tokenizeImpl(r: var Reader,
       # String literal
       r.advance()
       var lexeme = ""
-      if r.src.continuesWith("\"\"", r.pos):
+      if r.matchesAt("\"\"", r.pos):
         r.advance(); r.advance()
         var closed = false
-        while r.pos < r.src.len:
-          if r.src.continuesWith("\"\"\"", r.pos):
+        while r.hasByte(r.pos):
+          if r.matchesAt("\"\"\"", r.pos):
             r.advanceBytes(3)
             closed = true
             break
@@ -1031,7 +1069,7 @@ proc tokenizeImpl(r: var Reader,
           r.raiseReadIncomplete("unterminated triple-quoted string literal")
       else:
         var closed = false
-        while r.pos < r.src.len:
+        while r.hasByte(r.pos):
           let c2 = r.nextChar()
           if c2 == '\"':
             r.advance()
@@ -1062,7 +1100,7 @@ proc tokenizeImpl(r: var Reader,
 
       # Atoms: numbers, symbols
       let start = r.pos
-      while r.pos < r.src.len and isSymbolChar(r.nextChar()):
+      while r.hasByte(r.pos) and isSymbolChar(r.nextChar()):
         r.advance()
       if r.pos == start:
         r.advance() # Should not happen with isSymbolChar
@@ -1181,13 +1219,25 @@ proc lexEditBuffer*(src: string): tuple[tokens: seq[SpannedToken], stoppedAt: in
   if result.tokens.len > 0 and result.tokens[^1].kind == tkEof:
     result.tokens.setLen(result.tokens.len - 1)
 
-proc peek(r: Reader): Token =
-  if r.tokIdx < r.tokens.len:
-    result = r.tokens[r.tokIdx]
+proc ensureToken(r: var Reader, index: int) =
+  if r.readChunk != nil:
+    while index >= r.tokens.len and
+        (r.tokens.len == 0 or r.tokens[^1].kind != tkEof):
+      var interpolationClosed = false
+      r.tokenizeImpl(nil, interpolationClosed, singleToken = true)
+
+proc peek(r: var Reader, ahead = 0): Token =
+  let index = r.tokIdx + ahead
+  if index >= r.tokens.len:
+    r.ensureToken(index)
+  if index < r.tokens.len:
+    result = r.tokens[index]
   else:
     result = Token(kind: tkEof)
 
-proc peekKind(r: Reader): TokenKind =
+proc peekKind(r: var Reader): TokenKind =
+  if r.tokIdx >= r.tokens.len:
+    r.ensureToken(r.tokIdx)
   if r.tokIdx < r.tokens.len:
     r.tokens[r.tokIdx].kind
   else:
@@ -1197,6 +1247,10 @@ proc next(r: var Reader): Token =
   result = r.peek()
   if r.tokIdx < r.tokens.len:
     r.tokIdx += 1
+    if r.readChunk != nil and r.tokIdx >= 1024:
+      # Keep the last consumed token for compound suffix diagnostics.
+      r.tokens = r.tokens[r.tokIdx - 1 .. ^1]
+      r.tokIdx = 1
 
 proc parseForm(r: var Reader, inList = false): Value
 
@@ -1228,13 +1282,18 @@ proc skipDatumComments(r: var Reader) =
   ## discards the following form and yields no AST node. Runs of `#_` stack,
   ## since `parseForm` itself skips leading datum comments before its datum.
   while r.peekKind() == tkUnderscore:
-    discard r.next()
+    let marker = r.next()
     let k = r.peekKind()
     if k == tkEof:
       r.raiseReadIncomplete("#_ datum comment requires a following form")
     if k in {tkRParen, tkRBracket, tkRBrace}:
       r.raiseReadError("#_ datum comment requires a following form")
-    discard r.parseForm()
+    if r.options.maxDepth > 0 and r.parseDepth >= r.options.maxDepth:
+      r.raiseReadErrorAt(marker, "reader max_depth exceeded (" &
+                         $r.options.maxDepth & ")")
+    inc r.parseDepth
+    try: discard r.parseForm()
+    finally: dec r.parseDepth
 
 proc parsePropKey(r: var Reader): string =
   r.skipDatumComments()
@@ -1748,7 +1807,7 @@ proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
     of tkAt, tkAtAt, tkAtBang:
       if not segmentLoc.hasSourceLoc:
         segmentLoc = sourceLoc(tok, r.sourceName)
-      if r.tokIdx + 1 >= r.tokens.len or r.tokens[r.tokIdx + 1].kind != tkSymbol:
+      if r.peek(1).kind != tkSymbol:
         discard r.next()
         let form = newSym(tok.lexeme)
         if first:
@@ -1895,7 +1954,7 @@ proc parseHashMap(r: var Reader): Value =
     let k = r.peekKind()
     if k == tkEof: break
     if k == tkRBrace:
-      if r.tokIdx + 1 < r.tokens.len and r.tokens[r.tokIdx + 1].kind == tkRBrace:
+      if r.peek(1).kind == tkRBrace:
         break
       r.raiseReadIncomplete("unexpected EOF: unclosed '{{'")
     let key = r.parseForm()
@@ -2001,7 +2060,13 @@ proc parseForm(r: var Reader, inList = false): Value =
       # Each compound parser has just consumed its final closing token.
       # Use that token, not the opener or a nested form's closing position.
       let closing = r.tokens[r.tokIdx - 1]
-      let suffix = r.peek()
+      # In streaming mode an unrelated next token could be arbitrarily long
+      # or incomplete. Only an adjacent path or message needs token lookahead.
+      let suffix =
+        if r.readChunk == nil or r.tokIdx < r.tokens.len or
+            (r.hasByte(r.pos) and r.src[r.pos] in {'/', '.', '?'}):
+          r.peek()
+        else: Token(kind: tkEof)
       if suffix.kind == tkSymbol and suffix.line == closing.line and
           suffix.col == closing.col + 1:
         if suffix.lexeme.startsWith("/") and suffix.lexeme notin ["/", "//"]:
@@ -2191,3 +2256,24 @@ proc readAll*(src: string, sourceName = "",
               options: ReadOptions = ReadOptions()): seq[Value] =
   ## Read all top-level forms from src (program = { form }).
   readAllWithLocs(src, sourceName, options).forms
+
+proc readNextForm*(r: var Reader, source: proc(): string {.closure.}):
+    tuple[has: bool, value: Value, loc: SourceLoc] =
+  ## Pull just enough input for the next form. The caller supplies a chunk
+  ## reader per pull, so a retained parser cannot retain the source resource.
+  r.readChunk = source
+  defer: r.readChunk = nil
+  r.recordStart = r.discardedBytes + r.pos
+  r.skipDatumComments()
+  let token = r.peek()
+  if token.kind == tkEof:
+    return
+  result = (true, r.parseForm(), token.sourceLoc(r.sourceName))
+  if r.tokIdx == r.tokens.len:
+    r.tokens.setLen(0)
+  else:
+    r.tokens = r.tokens[r.tokIdx .. ^1]
+  r.tokIdx = 0
+  r.locs.clear()
+  r.wraps.clear()
+  r.compactInput()

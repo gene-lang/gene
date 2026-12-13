@@ -5588,6 +5588,37 @@ proc biReadAll(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
         raise newException(GeneError, "read_all got unexpected named argument: " & name)
   newStream(readFormsFromString("read_all", args[0], scope, source, located))
 
+type FormStreamState = ref object of RootObj
+  reader: Reader
+
+proc pullFormStream(stream: Value): StreamPullResult {.nimcall.} =
+  let state = FormStreamState(stream.streamInputState)
+  let chunks = stream.streamSource
+  try:
+    let form = state.reader.readNextForm(proc(): string =
+      while chunks.streamHasNext():
+        let chunk = checkedStreamNext(chunks, "parse/read_stream chunk")
+        case chunk.kind
+        of vkString: result = chunk.strVal
+        of vkBytes: result = chunk.bytesVal
+        else: raiseTypeError("parse/read_stream chunk", "Bytes or Str", chunk,
+                             stream.streamItemScope)
+        if result.len > 0: return)
+    result = StreamPullResult(has: form.has, item: form.value)
+  except ReadError as error:
+    raiseReaderError("parse/read_stream", error.msg, "ParseError",
+      stream.streamItemScope, error.sourceName, error.line, error.col,
+      error.contextFrames)
+
+proc biParseReadStream(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
+  requireOne("parse/read_stream", args)
+  let scope = if call == nil: nil else: call.dispatchScope
+  if args[0].kind != vkStream:
+    raiseTypeError("parse/read_stream", "Stream of Bytes or Str", args[0], scope)
+  let state = FormStreamState(reader: initStreamReader("<stream>",
+    ReadOptions(maxDepth: streamReadMaxDepth), streamReadMaxBytes))
+  newLazyStream(args[0], pullFormStream, itemScope = scope, inputState = state)
+
 proc biRuntimeContext(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 0:
     raise newException(GeneError, "runtime/context expects no arguments")
@@ -29867,6 +29898,15 @@ proc biRuntimeSignature(args: openArray[Value], call: ptr NativeCall): Value {.n
       ("completeness", newSym("partial")),
       ("dispatch_scope", newSym("query")),
       ("apply_contract", applyContract)])
+
+proc validateUnaryCall*(target: Value, scope: Scope) =
+  ## Check known invocation shapes without running the target or its defaults.
+  if not target.valueImplementsCallable(scope):
+    raiseTypeError("pipe expression", "Callable", target, scope)
+  var query = NativeCall(dispatchScope: scope)
+  let signature = biRuntimeSignature([target], addr query)
+  if signature.props.getOrDefault("shape_known", FALSE) == TRUE:
+    discard bindArgumentShape(signature, newList(@[NIL]), newMap())
 
 proc messageListing(name, send, kind: string, protocol, signature: Value,
                     problem = "", declaredOn = NIL): Value =

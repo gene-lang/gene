@@ -11199,6 +11199,9 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
   stdParseScope.define("parse_int", builtinNativeCallFn("parse_int", biParseInt))
   stdParseScope.define("read_all",
                        builtinNativeCallFn("parse/read_all", biParseReadAll))
+  stdParseScope.define("read_stream",
+                       builtinNativeCallFn("parse/read_stream", biParseReadStream,
+                                           acceptsNamed = false))
   stdParseScope.define("incomplete?", builtinNativeFn("parse/incomplete?", biReadIncomplete))
   # `format` was removed from the runtime: canonical formatting is a tool
   # surface, not a language one, and it was the only thing linking fmt.nim
