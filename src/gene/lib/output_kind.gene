@@ -156,14 +156,19 @@
     (while (&& (< i n) (digit_byte? (bytes .get i))) (set i (+ i 1))))
   i)
 
-(fn ^^private json_literal_end [text : Str, start : Int, n : Int, word : Str, size : Int] : Int
+(fn ^^private json_literal_end [bytes : (Buffer U8), start : Int, n : Int, word : Str, size : Int] : Int
   # `true`, `false` or `null`: the text either has the whole word, a prefix of
-  # it (partial), or something else (invalid).
+  # it (partial), or something else (invalid). It compares bytes already in
+  # hand: re-encoding the text for every literal would make a long array of
+  # them quadratic in the browser, where each encode copies the whole string.
+  (var expected : (Buffer U8) ($str/to_utf8 word))
   (var available (- n start))
-  (var bytes : (Buffer U8) ($str/to_utf8 text))
-  (if (< available size)
-    (if ($str/starts_with? word (text_slice text bytes start n)) -2 else -1)
-    else (if (== (text_slice text bytes start (+ start size)) word) (+ start size) else -1)))
+  (var checked (if (< available size) available else size))
+  (var k 0)
+  (while (< k checked)
+    (if (!= (bytes .get (+ start k)) (expected .get k)) (return -1))
+    (set k (+ k 1)))
+  (if (< available size) -2 else (+ start size)))
 
 (fn ^^private json_value_end [text : Str, bytes : (Buffer U8), start : Int, n : Int] : Int
   # One flat loop with a stack of container codes, so a value costs no VM call.
@@ -211,19 +216,19 @@
               (set state 1))
           elif (== c 116)
             (do
-              (var after_true (json_literal_end text i n "true" 4))
+              (var after_true (json_literal_end bytes i n "true" 4))
               (if (< after_true 0) (return after_true))
               (set i after_true)
               (set state 1))
           elif (== c 102)
             (do
-              (var after_false (json_literal_end text i n "false" 5))
+              (var after_false (json_literal_end bytes i n "false" 5))
               (if (< after_false 0) (return after_false))
               (set i after_false)
               (set state 1))
           elif (== c 110)
             (do
-              (var after_null (json_literal_end text i n "null" 4))
+              (var after_null (json_literal_end bytes i n "null" 4))
               (if (< after_null 0) (return after_null))
               (set i after_null)
               (set state 1))
@@ -391,10 +396,17 @@
           (set i finish))
       else
         # A byte the grammar never puts here stays visible rather than being
-        # dropped from what the user copied.
+        # dropped from what the user copied. A multi-byte character is one
+        # token: splitting it would copy its continuation bytes as invalid
+        # UTF-8 and the tokens would no longer concatenate to the text.
         (do
-          (out .push {^kind "" ^text (text_slice text bytes i (+ i 1))})
-          (set i (+ i 1)))))
+          (var finish (+ i 1))
+          (while (&& (< finish n)
+                     (>= (bytes .get finish) 128)
+                     (< (bytes .get finish) 192))
+            (set finish (+ finish 1)))
+          (out .push {^kind "" ^text (text_slice text bytes i finish)})
+          (set i finish))))
   out)
 
 (fn ^^private json_significant [tokens : (List Any), index : Int] : Int

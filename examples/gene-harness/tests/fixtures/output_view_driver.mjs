@@ -212,4 +212,27 @@ assert.equal(findAll(legacyRequest, node => node.classList?.contains('request_it
 const weak = render({ phase: 'reply', final: true, durable: true, text: '- one thing\n- another' });
 assert.ok(findByTag(weak, 'UL'), 'a reply list stopped rendering as markdown');
 
+// A command whose output merely detected as Gene carries `{kind: 'gene'}` with
+// no path. There is no file to open, so the transcript must still render and
+// offer no editor button; a page `/view` read carries a path and offers one.
+const { Client, render_block } = await load('main');
+const { EditorPanel } = await load('editor');
+const { create_output } = await load('live_output');
+const editorClient = Object.assign(Object.create(Client.prototype), {
+  selected: 'session', services: {}, status: {}, expanded: [], generation: 0n,
+  safe_ui: false, live_output: create_output(), editor: Object.assign(Object.create(EditorPanel.prototype), { available: true }),
+});
+const hasEditorButton = target => findAll(target, node => node.tagName === 'BUTTON' &&
+  node.textContent === 'Open in Gene editor').length > 0;
+const detectedTarget = document.createElement('div');
+render_block(editorClient, detectedTarget, { id: 'session/c1', phase: 'command', role: 'assistant',
+  name: 'run', command_id: 'c1', status: 'done', text: '(fn twice [n] (* n 2))', view: { kind: 'gene' } });
+assert.match(detectedTarget.textContent, /fn twice/, 'a detected Gene result stopped rendering');
+assert.equal(hasEditorButton(detectedTarget), false, 'a result with no path offered the editor');
+const pageTarget = document.createElement('div');
+render_block(editorClient, pageTarget, { id: 'session/c2', phase: 'command', role: 'assistant',
+  name: 'view', status: 'done', text: '(fn twice [n] (* n 2))',
+  view: { kind: 'gene', path: 'src/twice.gene', from: 1n, to: 1n } });
+assert.equal(hasEditorButton(pageTarget), true, 'a /view page lost its editor button');
+
 console.log('output view dispatch ok');

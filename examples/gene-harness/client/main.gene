@@ -1112,7 +1112,9 @@
         target
         ($dom/render
           `(button ^type "button" ^on_click %(fn [event : Any] : Nil (send_command client $"/view ${path}:${first}")) "Next page")))))
-  (if (&& (== (string_or view/kind "") "gene") ($present? client/editor))
+  # Only a page `/view` read has a file to open. A command whose output merely
+  # detected as Gene carries `{^kind "gene"}` with no `^path`.
+  (if (&& (== (string_or view/kind "") "gene") (!= (string_or view/path "") "") ($present? client/editor))
     (var raw_panel : Any client/editor)
     (var panel : EditorPanel raw_panel)
     (if (editor_available? panel)
