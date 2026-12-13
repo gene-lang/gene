@@ -1,0 +1,28 @@
+# The per-output kind choice: an explicit choice beats the detector, Auto uses
+# it, and an unknown stored value counts as Auto.
+(import $test/[describe it run])
+(import effective_output_kind known_output_kind output_kind_title
+  ^from "../../../client/output_chrome")
+
+(describe "Output kind choice"
+  (it "lets an explicit choice beat the detected kind" []
+    ($assert (== (effective_output_kind "text" "json") "text"))
+    ($assert (== (effective_output_kind "gene" "text") "gene"))
+    ($assert (== (effective_output_kind "markdown" "gene") "markdown")))
+
+  (it "uses the detection on Auto or an unknown stored value" []
+    ($assert (== (effective_output_kind "auto" "markdown") "markdown"))
+    ($assert (== (effective_output_kind "" "json") "json"))
+    ($assert (== (effective_output_kind "excel" "text") "text"))
+    ($assert (== (effective_output_kind "" "") "text")))
+
+  (it "names the menu options" []
+    ($assert (== (output_kind_title "json") "JSON"))
+    ($assert (== (output_kind_title "gene") "Gene"))
+    ($assert (== (output_kind_title "markdown") "Markdown"))
+    ($assert (== (output_kind_title "") "Auto"))
+    ($assert (== (known_output_kind "auto") "auto"))
+    ($assert (== (known_output_kind "excel") ""))))
+
+(fn main [args] : Int
+  (run args))

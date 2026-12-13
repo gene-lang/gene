@@ -1,0 +1,29 @@
+# Page notes on a live stream are the page's comments, not the program's
+# bytes: the typed view must see only what the program produced.
+(import $test/[describe it run])
+(import command_output_body command_output_text output_body output_notes output_text
+  ^from "../../../client/live_output")
+
+(describe "Live output notes"
+  (it "keeps the page notes out of the body" []
+    (let entry {^text "{\"a\": 1}" ^^truncated})
+    ($assert (== (output_body entry) "{\"a\": 1}"))
+    ($assert (== (output_notes entry) "\n[Output truncated for display.]"))
+    ($assert (== (output_text entry) "{\"a\": 1}\n[Output truncated for display.]")))
+
+  (it "reports interruption and eviction as notes too" []
+    (let entry {^text "out" ^^incomplete})
+    ($assert ($str/contains? (output_notes entry) "[Live output interrupted"))
+    (let gone {^text "" ^^evicted})
+    ($assert ($str/contains? (output_notes gone) "[Live output evicted")))
+
+  (it "strips notes from a command body but keeps the exit note" []
+    (let entry {^text "line" ^^incomplete})
+    (let command {^name "sh" ^status "done" ^text "" ^exit 2})
+    ($assert (== (command_output_body entry command)
+      "line\n[Process exited with code 2.]"))
+    ($assert ($str/contains? (command_output_text entry command)
+      "[Live output interrupted"))))
+
+(fn main [args] : Int
+  (run args))

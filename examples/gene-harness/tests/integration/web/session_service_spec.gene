@@ -336,6 +336,35 @@
               (&& (== message/type "command") (== message/data/id submitted/id) (== message/data/status "done"))))))
             ($assert (== live/data/display sample/expected)))
         ensure (close_session_service service)))))
+  (it "stamps a detected view kind on commands that have none" []
+    (isolated this_mod/.path "stamps a detected view kind on commands that have none"
+      (fn [workspace]
+        (let service (test_service ^workspace workspace ^provider (fn [request] "")))
+        (try
+          (let session (create_session service))
+          (for sample in [{^code "($json/stringify {^a 1})" ^kind "json"}
+                          {^code "(fn twice [n] (* n 2))" ^kind "gene"}
+                          {^code "\"plain words\"" ^kind "text"}]
+            (let submitted (command service session/id $"/run ${sample/code}"))
+            (service/runtime/services/values/commands/watchers/.get .get $"${session/id}:${submitted/id}"; .join)
+            (let state (snapshot ^!console service session/id))
+            (let result
+              ($first ($filter state/records
+                (fn [record] (== record/id $"${session/id}/${submitted/id}")))))
+            ($assert (== result/status "done") $"/run ${sample/code} failed: ${result/text}")
+            ($assert (== result/view/kind sample/kind)
+              $"expected ${sample/kind} for ${sample/code}, got ${result/view} (${result/text})"))
+          (let shell (command service session/id "/sh printf 'plain words'"))
+          (service/runtime/services/values/commands/watchers/.get .get $"${session/id}:${shell/id}"; .join)
+          (let shell_state (snapshot ^!console service session/id))
+          (let shell_result
+            ($first ($filter shell_state/records
+              (fn [record] (== record/id $"${session/id}/${shell/id}")))))
+          ($assert (== shell_result/view/kind "text")
+            $"shell output should be text, got ${shell_result/view}")
+          ($println "command view kinds: json, gene and text stamped on projection")
+        ensure (close_session_service service)))))
+
   (it "separates command inputs from execution output in live and restored history" []
     (isolated this_mod/.path "separates command inputs from execution output in live and restored history"
       (fn [workspace]

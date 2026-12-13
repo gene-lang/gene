@@ -245,4 +245,17 @@ A gap in `sequence`, a dropped frame or a closed socket invalidates the stream: 
 
 Session records carry durable ids, `round_id` and session-wide turn numbers. A final snapshot supersedes provisional command output without dropping the command's live output. Decimal sequence and revision values are sent as text where the contract requires it.
 
+A command record whose command read a page carries `view` with the page's `kind`:
+
+| `view.kind` | Meaning |
+| --- | --- |
+| `gene` | Gene source; rendered as code |
+| `markdown` | A Markdown document; rendered as a document |
+| `json` | JSON text; rendered highlighted and re-indented |
+| `text` | Plain text, including a page whose extension is unknown |
+| `directory` | A folder listing |
+| `binary` | A binary or non-text file |
+
+`kind` is a hint, not a parser promise: a page the 400-line cap truncated keeps its kind and is only highlighted, never parsed. `text` is also the hint for an unknown extension, where the client runs the detector over the page text instead.
+
 A final reply with attachments carries `reply_card_ids` in display order. A live `reply` frame includes the corresponding public card descriptors in `data.reply_cards`. A snapshot includes one current descriptor per referenced ID in its top-level `reply_cards` list, even when the card's original transcript block falls outside the page.

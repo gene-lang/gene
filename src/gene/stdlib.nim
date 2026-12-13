@@ -7128,8 +7128,11 @@ proc jsonEscapeInto(s: string, into: var string) =
   flushRun(s.len)
   into.add '"'
 
+proc jsonIndentInto(into: var string, spaces: int) =
+  for i in 0 ..< spaces: into.add ' '
+
 proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
-                       depth: int, omitNil = false) =
+                       depth: int, omitNil = false, indent = 0) =
   if depth > jsonMaxDepth:
     raiseJsonValueError(scope, "json/stringify: nesting too deep")
   case value.kind
@@ -7143,9 +7146,17 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
     into.add '['
     var first = true
     for item in value.listItems:
-      if not first: into.add ','
+      if not first:
+        into.add ','
+        if indent > 0: into.add '\n'
+      elif indent > 0:
+        into.add '\n'
       first = false
-      jsonStringifyInto(item, into, scope, depth + 1, omitNil)
+      if indent > 0: jsonIndentInto(into, indent * (depth + 1))
+      jsonStringifyInto(item, into, scope, depth + 1, omitNil, indent)
+    if indent > 0 and not first:
+      into.add '\n'
+      jsonIndentInto(into, indent * depth)
     into.add ']'
   of vkMap:
     into.add '{'
@@ -7155,11 +7166,20 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
       # `^^omit_nil` leaves out every nil-valued key at every depth; list
       # elements are positional, so a nil element is always written as null.
       if omitNil and item.kind == vkNil: continue
-      if not first: into.add ','
+      if not first:
+        into.add ','
+        if indent > 0: into.add '\n'
+      elif indent > 0:
+        into.add '\n'
       first = false
+      if indent > 0: jsonIndentInto(into, indent * (depth + 1))
       jsonEscapeInto(propKeyText(keyId), into)
       into.add ':'
-      jsonStringifyInto(item, into, scope, depth + 1, omitNil)
+      if indent > 0: into.add ' '
+      jsonStringifyInto(item, into, scope, depth + 1, omitNil, indent)
+    if indent > 0 and not first:
+      into.add '\n'
+      jsonIndentInto(into, indent * depth)
     into.add '}'
   of vkNode:
     if value.head.kind == vkType and value.head.isNativeWrapperType:
@@ -7177,11 +7197,20 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
     let props = projectProps(value)
     for keyId, item in props.idPairs:
       if omitNil and item.kind == vkNil: continue
-      if not first: into.add ','
+      if not first:
+        into.add ','
+        if indent > 0: into.add '\n'
+      elif indent > 0:
+        into.add '\n'
       first = false
+      if indent > 0: jsonIndentInto(into, indent * (depth + 1))
       jsonEscapeInto(propKeyText(keyId), into)
       into.add ':'
-      jsonStringifyInto(item, into, scope, depth + 1, omitNil)
+      if indent > 0: into.add ' '
+      jsonStringifyInto(item, into, scope, depth + 1, omitNil, indent)
+    if indent > 0 and not first:
+      into.add '\n'
+      jsonIndentInto(into, indent * depth)
     into.add '}'
   else:
     raiseJsonValueError(scope, "json/stringify: cannot serialize a " &
@@ -7191,17 +7220,31 @@ proc biJsonStringify(args: openArray[Value], call: ptr NativeCall): Value {.nimc
   requireOne("json/stringify", args)
   let scope {.cursor.} = if call == nil: nil else: call[].dispatchScope
   var omitNil = false
+  var indent = 0
   if call != nil:
     for i, name in call[].namedNames:
-      if name != "omit_nil":
+      let flag = call[].namedValues[i]
+      case name
+      of "omit_nil":
+        if flag.kind != vkBool:
+          raiseTypeError("json/stringify ^omit_nil", "Bool", flag, scope)
+        omitNil = flag.boolVal
+      of "indent":
+        if flag.kind != vkInt:
+          raiseTypeError("json/stringify ^indent", "Int", flag, scope)
+        var spaces: int64
+        if not flag.tryIntVal(spaces):
+          raiseJsonValueError(scope, "json/stringify ^indent is outside Int64 range")
+        if spaces < 0:
+          raiseJsonValueError(scope, "json/stringify ^indent must not be negative")
+        if spaces > 64:
+          raiseJsonValueError(scope, "json/stringify ^indent must be at most 64")
+        indent = int(spaces)
+      else:
         raise newException(GeneError,
           "json/stringify got unexpected named argument: " & name)
-      let flag = call[].namedValues[i]
-      if flag.kind != vkBool:
-        raiseTypeError("json/stringify ^omit_nil", "Bool", flag, scope)
-      omitNil = flag.boolVal
   var buffer = ""
-  jsonStringifyInto(args[0], buffer, scope, 0, omitNil)
+  jsonStringifyInto(args[0], buffer, scope, 0, omitNil, indent)
   newStr(buffer)
 
 
@@ -11229,6 +11272,24 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
     let proto = syncProtos[index]
     syncScope.define(name, newFunction("sync/" & name, proto.params, proto, gateScope))
   root.define("sync", newNamespace("sync", syncScope))
+  # `gene/output_kind` — the JSON, Gene and Markdown detector. Its source is
+  # embedded Gene (lib/output_kind.gene), compiled here so the VM and the web
+  # module graph run the same bytes. It runs in a private scope, so its `type`
+  # declarations exist there for the constructors its functions use, and the
+  # public namespace re-exports the documented names and types only: the
+  # tokenizer helpers stay behind them.
+  let output_kind_impl = newScope(root)
+  let output_kind_chunk = compileSource(embeddedModuleSource("gene/output_kind"),
+    "<builtin gene/output_kind>", useLocalSlots = false)
+  discard run(output_kind_chunk, output_kind_impl)
+  let output_kind_scope = newScope(root)
+  for name in ["detect", "kind_for_path", "kind_for_fence", "code_kind",
+               "json_scan", "json_lines_scan", "json_tokens", "json_format", "gene_lex",
+               "gene_tokens", "Detected", "JsonScan", "GeneScan"]:
+    var value: Value
+    if output_kind_impl.lookupOptional(name, value):
+      output_kind_scope.define(name, value)
+  root.define("output_kind", newNamespace("output_kind", output_kind_scope))
   # `gene/docs` — read the generated documentation corpus. The lookup is the
   # same implementation `gene doc` uses, so the two cannot drift.
   when not defined(geneWasm):

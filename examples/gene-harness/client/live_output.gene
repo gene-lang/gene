@@ -169,22 +169,29 @@
   (evict_output store)
   true)
 
-(fn output_text [entry : Any] : Str
+(fn output_notes [entry : Any] : Str
+  # The page's own comments on a stream belong under the output, not inside it:
+  # detection and the typed view see only the bytes the program produced.
   (if ($absent? entry) (return ""))
-  ($to_str (text entry/text)
+  ($to_str
     (if (flag entry/evicted)
       "\n[Live output evicted from this page.]"
       elif (flag entry/truncated) "\n[Output truncated for display.]"
       else "")
     (if (flag entry/incomplete) "\n[Live output interrupted; some text may be missing.]" else "")))
 
-(fn command_output_text [entry : Any, command : Any] : Str
-  (var printed (output_text entry))
+(fn output_body [entry : Any] : Str
+  (if ($absent? entry) "" else ($to_str (text entry/text))))
+
+(fn output_text [entry : Any] : Str
+  ($to_str (output_body entry) (output_notes entry)))
+
+(fn command_result_text [printed : Str, command : Any, has_entry : Bool] : Str
   (var result (if (== (text command/status) "running") "" else (text command/text)))
   # A shell's returned value is its captured stream. Gene expressions have
   # an independent return value, even when it happens to equal printed text.
   (if (&& (== (text command/name) "sh") ($present? command/exit))
-    (if ($present? entry) (set result ""))
+    (if has_entry (set result ""))
     (var code : Int command/exit)
     (if (!= code 0)
       (set result
@@ -198,7 +205,14 @@
           $"[Process exited with code ${code}.]"))))
   (if (== printed "") (return result))
   (if (== result "") (return printed))
-  ($to_str printed (if (str/ends_with? printed "\n") "" else "\n") result))
+  ($to_str printed (if ($str/ends_with? printed "\n") "" else "\n") result))
+
+(fn command_output_body [entry : Any, command : Any] : Str
+  (command_result_text (output_body entry) command ($present? entry)))
+
+(fn command_output_text [entry : Any, command : Any] : Str
+  (command_result_text (output_text entry) command ($present? entry)))
+
 
 (fn historical_records [records : (List Any)] : (List Any)
   (var kept : (List Any) [])

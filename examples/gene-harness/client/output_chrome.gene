@@ -1,0 +1,45 @@
+(mod harness_output_chrome ^profile web)
+
+# Per-output render choice. "auto" means the detector's answer; anything else
+# is the user's override, kept per output id in the tab's session storage so a
+# re-render of the transcript does not undo it.
+(import storage_get storage_remove storage_set ^from "./workspace_storage")
+
+(fn output_kind_key [id : Str] : Str
+  (if (== id "") "" else $"output-kind/${id}"))
+
+(fn known_output_kind [value : Str] : Str
+  (match value
+    when "auto" "auto"
+    when "json" "json"
+    when "gene" "gene"
+    when "markdown" "markdown"
+    when "text" "text"
+    else ""))
+
+(fn chosen_output_kind [id : Str] : Str
+  (var key (output_kind_key id))
+  (if (== key "") (return ""))
+  (known_output_kind (storage_get key)))
+
+(fn remember_output_kind [id : Str, kind : Str] : Nil
+  (var key (output_kind_key id))
+  (if (== key "") (return))
+  (var chosen (known_output_kind kind))
+  (if (|| (== chosen "") (== chosen "auto"))
+    (storage_remove key)
+    else (storage_set key chosen))
+  nil)
+
+(fn effective_output_kind [chosen : Str, hinted : Str] : Str
+  (var pick (known_output_kind chosen))
+  (if (&& (!= pick "") (!= pick "auto")) (return pick))
+  (if (== hinted "") "text" else hinted))
+
+(fn output_kind_title [kind : Str] : Str
+  (match kind
+    when "json" "JSON"
+    when "gene" "Gene"
+    when "markdown" "Markdown"
+    when "text" "Text"
+    else "Auto"))

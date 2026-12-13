@@ -13900,6 +13900,12 @@ suite "spec — runtime fast paths keep ordinary semantics":
     check_eval("""($json/stringify ["a\"b" "c\\d" "plain é ✓" {^k [1 -2 nil true]}])""",
                """"[\"a\\\"b\",\"c\\\\d\",\"plain é ✓\",{\"k\":[1,-2,null,true]}]"""")
 
+  test "json/stringify re-indents with ^indent and still parses back":
+    check_eval("""[(== ($json/parse ($json/stringify {^a [1 2] ^b {^c false}} ^indent 2)) {^a [1 2] ^b {^c false}}) ($str/contains? ($json/stringify {^a [1 2]} ^indent 2) "\n  \"a\": [") ($str/contains? ($json/stringify {^a nil ^b 1} ^indent 2 ^^omit_nil) "\"a\"")]""",
+               "[true true false]")
+    check_eval("""(try ($json/stringify 1 ^indent -1) catch JsonError "bad")""",
+               "\"bad\"")
+
   test "json/parse reports malformed keys, strings and numbers":
     check_eval("""[(try ($json/parse "{\"abc") catch Error $err/.message) (try ($json/parse "[\"a\\qb\"]") catch Error $err/.message) (try ($json/parse "[-]") catch Error $err/.message) (try ($json/parse "{\"a\":1,\"a\":2}" ^^strict) catch Error $err/.message)]""",
                """["json/parse: unterminated string at offset 5" "json/parse: invalid escape \\q at offset 4" "json/parse: invalid number at offset 2" "json/parse: duplicate object key a at offset 11"]""")

@@ -321,7 +321,8 @@
       (result .put "collection_turns" (if owner/collection 1 else 0))
       (if_not changed/.empty?
         (result/request_items .push {^id $"${turn}.delegations" ^header $"[${turn}.delegations]"
-          ^value ($to_str "Committed child admissions: " ($str/join changed ", ") ". They dispatch within workspace caps.")}))
+          ^value ($to_str "Committed child admissions: " ($str/join changed ", ") ". They dispatch within workspace caps.")
+          ^origin "system"}))
       (let existing ($map result/request_items (fn [item] (?? item/delegation_source ""))))
       (for item in (pending_items_unlocked service parent round (+ turn 1))
         (if_not (existing .contains? item/delegation_source) (result/request_items .push item)))

@@ -4,8 +4,8 @@
 ## mutate GIR; unsupported forms fail while building the IR, before emission.
 
 import std/[algorithm, json, os, sequtils, sets, strutils, tables, times]
-import ./[clause_syntax, compiler, digest, gir, import_spec, printer, reader,
-          types, type_contracts]
+import ./[clause_syntax, compiler, digest, embedded_source, gir, import_spec,
+          printer, reader, types, type_contracts]
 
 const webAudioWorklet = staticRead("web_audio_worklet.js")
 proc audioWorkletFile(): string
@@ -296,6 +296,11 @@ type
     ## that would hand a browser the whole server.
     embeddedSource*: string
     embedded*: bool
+    ## Set for a module the host provides from its own embedded Gene standard
+    ## library (`gene/output_kind`). It has no authored file, but unlike a
+    ## `web_module` block it may still import other embedded or authored
+    ## modules, so it is loaded into the graph as an ordinary node.
+    hostModule*: bool
     ## The `(mod …)` header's position — the one location a diagnostic about
     ## the module *as a whole* (a missing entry, say) can honestly name.
     loc*: SourceLoc
@@ -398,6 +403,11 @@ type
     callSites: seq[WebCallSite]
     functionValueRefs: seq[WebFunctionValueRef]
     nextPipelineTemp: int
+    ## Set for a module the host embeds from its own standard library. Such a
+    ## module is written once for the VM and the browser, so it keeps its
+    ## `^^private` helpers: the profile normally spells visibility with the
+    ## export list, and an authored browser module cannot ask for both.
+    hostModule: bool
 
   WebEmitter = object
     lines: seq[string]
@@ -1581,9 +1591,10 @@ proc parseFunctionHeader(analysis: WebAnalysis, form: Value): WebFunction =
 
 proc validateCallableProps(analysis: WebAnalysis, form: Value,
                            loc: SourceLoc, label: string, allowOverride = false) =
-  rejectUnknownProps(form, loc, label,
-    (if allowOverride: @["errors", "override", "generator"]
-     else: @["errors", "generator"]))
+  var admitted = (if allowOverride: @["errors", "override", "generator"]
+                  else: @["errors", "generator"])
+  if analysis.hostModule: admitted.add "private"
+  rejectUnknownProps(form, loc, label, admitted)
   if webGeneratorMarker(form, loc) and form.head.isSym("ctor"):
     raise webError(loc, "a constructor cannot be a generator")
   if not form.props.hasKey("errors"): return
@@ -1625,10 +1636,6 @@ proc webErrorRow(analysis: WebAnalysis, form: Value, loc: SourceLoc): seq[WebTyp
 
 proc parseWebImport(form: Value, loc: SourceLoc,
                     importerPath: string): WebImport =
-  if not form.props.hasKey("from") and not
-      (form.body.len >= 2 and form.body[^2].isSym("from") and
-       form.body[^1].kind == vkString):
-    raise webError(loc, "web imports must use `^from \"./relative.gene\"`")
   let spec =
     try: parseImportSpec(form, loc)
     except GeneError as error: raise webError(loc, error.msg)
@@ -1637,15 +1644,30 @@ proc parseWebImport(form: Value, loc: SourceLoc,
   if spec.wildcard:
     raise webError(loc, "wildcard imports are outside the web profile")
   result.reexport = spec.reexport
-  result.sourcePath = spec.modulePath
-  if not (result.sourcePath.startsWith("./") or
-          result.sourcePath.startsWith("../")):
-    raise webError(loc, "web imports must use a relative module path")
-  result.resolvedPath = normalizedPath(
-    absolutePath(parentDir(importerPath) / result.sourcePath))
-  if splitFile(result.resolvedPath).ext.len == 0:
-    result.resolvedPath.add ".gene"
   result.loc = loc
+  if spec.fromModule:
+    result.sourcePath = spec.modulePath
+    if not (result.sourcePath.startsWith("./") or
+            result.sourcePath.startsWith("../")):
+      raise webError(loc, "web imports must use a relative module path")
+    result.resolvedPath = normalizedPath(
+      absolutePath(parentDir(importerPath) / result.sourcePath))
+    if splitFile(result.resolvedPath).ext.len == 0:
+      result.resolvedPath.add ".gene"
+  else:
+    # A namespace import can only name an embedded standard-library module:
+    # `(import $output_kind/[detect])`. The source comes from the executable
+    # rather than the filesystem, and the graph key is one no authored file can
+    # have, so the emitted artifacts stay unique.
+    if spec.alias.len > 0:
+      raise webError(loc,
+        "namespace-valued imports are outside the web profile")
+    let modulePath = spec.nsSegments.join("/")
+    if embeddedModuleSource(modulePath).len == 0:
+      raise webError(loc, "web imports must use a relative module path or an " &
+        "embedded gene/ module such as $output_kind")
+    result.sourcePath = modulePath
+    result.resolvedPath = embeddedModuleKey(modulePath)
   for selection in spec.selections:
     result.selections.add WebImportSelection(sourceName: selection.name,
                                              localName: selection.local)
@@ -4040,12 +4062,21 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
           $paramTypes.len & " argument(s)")
       result = WebExpr(kind: wekBuiltin, typ: returnType, loc: loc,
                        text: builtin)
+      var indentExpr: WebExpr = nil
       if builtin == "json/stringify":
-        # `^^omit_nil` leaves out every nil-valued key at every depth.
+        # `^^omit_nil` leaves out every nil-valued key at every depth, and
+        # `^indent n` re-indents with n spaces per level.
         for key, flag in value.props:
-          if key != "omit_nil" or flag.kind != vkBool:
-            raise webError(loc, "web json/stringify accepts only ^omit_nil")
-          result.boolValue = flag.boolVal
+          case key
+          of "omit_nil":
+            if flag.kind != vkBool:
+              raise webError(loc, "web json/stringify ^omit_nil must be Bool")
+            result.boolValue = flag.boolVal
+          of "indent":
+            indentExpr = analysis.analyzeExpr(flag, bindings, webType(wtkInt))
+          else:
+            raise webError(loc,
+              "web json/stringify accepts only ^omit_nil and ^indent")
       # WebGL enum arguments are resolved at compile time. Each one must be a
       # literal from `glEnums`, and the resolved constant names travel in
       # `keys` in argument order — so `INVALID_ENUM` becomes a compile error
@@ -4061,6 +4092,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
         result.keys.add constant
       for i, item in value.body:
         result.children.add analysis.analyzeExpr(item, bindings, paramTypes[i])
+      if indentExpr != nil: result.children.add indentExpr
       return
     if value.head.kind == vkNode and value.head.head.isSym("path") and
         value.head.body.len == 2 and value.head.body[0].kind == vkSymbol and
@@ -5384,6 +5416,7 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
                                  Table[string, MacroDef]],
                                macroExports: var Table[string, MacroDef],
                                embedded = false,
+                               hostModule = false,
     importedConstants: Table[string, WebConstant] =
       initTable[string, WebConstant](),
     importedAliases: Table[string, WebType] = initTable[string, WebType]()): WebModule =
@@ -5403,6 +5436,7 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
   macroExports = frontEnd.macroExports
   var analysis = WebAnalysis(
     unit: frontEnd.expanded,
+    hostModule: hostModule,
     signatures: imported,
     constants: importedConstants, aliases: importedAliases,
     typeDecls: importedTypes,
@@ -5486,16 +5520,24 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
   if moduleForm.kind != vkNode or not moduleForm.head.isSym("mod") or
       moduleForm.body.len != 1 or moduleForm.body[0].kind != vkSymbol:
     raise webError(moduleLoc, "web build requires `(mod name ^profile web)`")
-  if not moduleForm.props.hasKey("profile") or
-      not moduleForm.props["profile"].isSym("web"):
-    raise webError(moduleLoc, "web module requires `^profile web`")
-  rejectUnknownProps(moduleForm, moduleLoc, "mod", ["profile", "errors_mode"])
+  if hostModule:
+    # An embedded standard-library module is written once for both backends.
+    # Its header names the module and documents it with `@doc`, but `^profile
+    # web` would be a lie: the VM runs the same source.
+    rejectUnknownProps(moduleForm, moduleLoc, "mod",
+                       ["profile", "errors_mode"])
+  else:
+    if not moduleForm.props.hasKey("profile") or
+        not moduleForm.props["profile"].isSym("web"):
+      raise webError(moduleLoc, "web module requires `^profile web`")
+    rejectUnknownProps(moduleForm, moduleLoc, "mod",
+                       ["profile", "errors_mode"])
   if moduleForm.props.hasKey("errors_mode") and not moduleForm.props["errors_mode"].isSym("dynamic"):
     raise webError(moduleLoc,
       "web backend does not yet support warning/strict error analysis; use the native VM")
   result = WebModule(name: moduleForm.body[0].symVal,
                      sourcePath: sourcePath, embedded: embedded,
-                     loc: moduleLoc)
+                     hostModule: hostModule, loc: moduleLoc)
   # Imported constants are emitted as local `const`s: the value is a literal,
   # so copying it is exact and avoids a cross-module read the profile has no
   # initialization order for.
@@ -5678,7 +5720,7 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
       fn.sourceName = (namespacePath & @[memberName]).join("/")
       fn.emittedName = mangleWebName((namespacePath & @[memberName]).join("$"))
     else:
-      fn.publicExport = true
+      fn.publicExport = not (analysis.hostModule and form.props.hasKey("private"))
     if analysis.signatures.hasKey(fn.sourceName):
       raise webError(loc, "duplicate web function: " & fn.sourceName)
     if analysis.constants.hasKey(fn.sourceName):
@@ -6058,10 +6100,12 @@ proc analyzeWebModuleWithImports(source, sourcePath: string,
                                  macroExports: var Table[string, MacroDef],
     importedConstants: Table[string, WebConstant] =
       initTable[string, WebConstant](),
-    importedAliases: Table[string, WebType] = initTable[string, WebType]()): WebModule =
+    importedAliases: Table[string, WebType] = initTable[string, WebType](),
+    hostModule = false): WebModule =
   analyzeWebUnitWithImports(readAllWithLocs(source, sourcePath), sourcePath,
     imported, importedTypes, importedEnums, importedProtocols, importedMacros,
-    macroExports, importedConstants = importedConstants, importedAliases = importedAliases)
+    macroExports, hostModule = hostModule,
+    importedConstants = importedConstants, importedAliases = importedAliases)
 
 proc analyzeWebModule*(source, sourcePath: string): WebModule =
   var macroExports: Table[string, MacroDef]
@@ -6580,8 +6624,15 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
       "$gene_html_escape(" & arguments[0] & ")"
     of "json/parse": "$gene_json_parse(" & arguments[0] & ")"
     of "json/stringify":
-      "$gene_json_stringify(" & arguments[0] &
-        (if expr.boolValue: ", true" else: "") & ")"
+      let indentArg = if arguments.len > 1: arguments[1] else: ""
+      let omitArg = if expr.boolValue: "true" else: "false"
+      if indentArg.len > 0:
+        "$gene_json_stringify(" & arguments[0] & ", " & omitArg & ", " &
+          indentArg & ")"
+      elif expr.boolValue:
+        "$gene_json_stringify(" & arguments[0] & ", true)"
+      else:
+        "$gene_json_stringify(" & arguments[0] & ")"
     # gene/math lowers straight to `Math`, which is where the semantics were
     # borrowed from: the VM's floor/ceil/round follow C and JS rather than
     # rounding to an integer type, so the two backends agree by construction
@@ -8855,7 +8906,7 @@ proc portableSourceName(module: WebModule): string =
   ## a different content-addressed asset. A file is named by its file name; the
   ## source map embeds the source text, so nothing needs the path to find it. An
   ## embedded block already carries a stable identity instead of a path.
-  if module.embedded: module.sourcePath
+  if module.embedded or module.hostModule: module.sourcePath
   else: extractFilename(module.sourcePath)
 
 proc emitModule(module: WebModule, typescript: bool,
@@ -10018,18 +10069,24 @@ proc emitModule(module: WebModule, typescript: bool,
     dec emitter.indent
     emitter.line("}")
     emitter.line("function $gene_json_stringify(value" & dynamic & ", omitNil" &
-      (if typescript: ": boolean = false" else: " = false") & ")" &
+      (if typescript: ": boolean = false" else: " = false") & ", indent" &
+      (if typescript: ": number | bigint = 0n" else: " = 0n") & ")" &
       (if typescript: ": string" else: "") & " {")
     inc emitter.indent
+    emitter.line("const step = Number(indent); if (!Number.isInteger(step) || step < 0 || step > 64) throw new $gene_runtime_type_error(\"json/stringify ^indent must be an Int between 0 and 64\");")
     emitter.line("const seen = new WeakSet();")
-    emitter.line("const encode = (item" & dynamic & ")" &
+    emitter.line("const encode = (item" & dynamic & ", level" &
+      (if typescript: ": number" else: "") & ")" &
       (if typescript: ": string" else: "") & " => {")
     inc emitter.indent
     emitter.line("if (item === null) return \"null\"; if (typeof item === \"bigint\") return item.toString(); if (typeof item === \"number\") { if (!Number.isFinite(item)) throw new $gene_runtime_type_error(\"JSON cannot encode non-finite F64\"); return String(item); } if (typeof item === \"string\" || typeof item === \"boolean\") return JSON.stringify(item);")
     emitter.line("if (typeof item !== \"object\") throw new $gene_runtime_type_error(`JSON cannot encode ${typeof item}`); if (seen.has(item)) throw new $gene_runtime_type_error(\"JSON cannot encode cycles\"); seen.add(item);")
-    emitter.line("let result; if (Array.isArray(item)) result = `[${item.map(encode).join(\",\")}]`; else if (item?.$gene_map === true) result = `{${[...item].filter(([key, val]) => !(omitNil && val == null)).map(([key, val]) => { if (typeof key !== \"string\") throw new $gene_runtime_type_error(\"JSON Map keys must be Str\"); return `${JSON.stringify(key)}:${encode(val)}`; }).join(\",\")}}`; else result = `{${Object.entries(item).filter(([key, val]) => !(omitNil && val == null)).map(([key, val]) => `${JSON.stringify(key)}:${encode(val)}`).join(\",\")}}`; seen.delete(item); return result;")
+    emitter.line("const pad = step > 0 ? \" \".repeat(step * (level + 1)) : \"\"; const close = step > 0 ? \" \".repeat(step * level) : \"\";")
+    emitter.line("let result; if (Array.isArray(item)) { const encoded = item.map(entry => encode(entry, level + 1)); result = step > 0 && encoded.length > 0 ? `[\\n${encoded.map(text => pad + text).join(\",\\n\")}\\n${close}]` : `[${encoded.join(\",\")}]`; }")
+    emitter.line("else { const entries = item?.$gene_map === true ? [...item] : Object.entries(item); const kept = entries.filter(([key, val]) => !(omitNil && val == null)); const render = ([key, val]) => { if (typeof key !== \"string\") throw new $gene_runtime_type_error(\"JSON Map keys must be Str\"); return step > 0 ? `${JSON.stringify(key)}: ${encode(val, level + 1)}` : `${JSON.stringify(key)}:${encode(val, level + 1)}`; }; result = step > 0 && kept.length > 0 ? `{\\n${kept.map(entry => pad + render(entry)).join(\",\\n\")}\\n${close}}` : `{${kept.map(render).join(\",\")}}`; }")
+    emitter.line("seen.delete(item); return result;")
     dec emitter.indent
-    emitter.line("}; return encode(value);")
+    emitter.line("}; return encode(value, 0);")
     dec emitter.indent
     emitter.line("}")
     emitter.line()
@@ -10444,7 +10501,7 @@ proc sourceMapContent(module: WebModule): string =
   ## What a browser is allowed to read. For an embedded block that is the
   ## block's own text and nothing else — reading `sourcePath` here would hand
   ## every browser the entire server module the block happens to live in.
-  if module.embedded: module.embeddedSource
+  if module.embedded or module.hostModule: module.embeddedSource
   else: readFile(module.sourcePath)
 
 proc emitSourceMap(module: WebModule, outputName: string,
@@ -10743,10 +10800,15 @@ proc loadWebGraph(sourcePath: string,
         "web module initialization cycle: " & path)
     if states.getOrDefault(path) == 2:
       return
-    if readSource == nil and not fileExists(path):
+    let embedded = embeddedModuleSourceByKey(path)
+    let hostModule = embedded.len > 0
+    if not hostModule and readSource == nil and not fileExists(path):
       raise newException(WebProfileError, "web import not found: " & path)
     states[path] = 1
-    let source = if readSource == nil: readFile(path) else: readSource(path)
+    let source =
+      if hostModule: embedded
+      elif readSource == nil: readFile(path)
+      else: readSource(path)
     let unit = readAllWithLocs(source, path)
     var importSpecs: seq[WebImport]
     for i, form in unit.forms:
@@ -10948,7 +11010,12 @@ proc loadWebGraph(sourcePath: string,
                                              importedTypes, importedEnums,
                                              importedProtocols,
                                              importedMacros, macroExports,
-                                             importedConstants, importedAliases)
+                                             importedConstants, importedAliases,
+                                             hostModule = hostModule)
+    if hostModule:
+      # The source map publishes the module's own text; there is no file behind
+      # `path` to read.
+      module.embeddedSource = source
     let base = splitFile(path).name
     if basenames.hasKey(base) and basenames[base] != path:
       raise newException(WebProfileError,

@@ -20,11 +20,20 @@
   (round .put "request_items_ref" (write_body runtime ($serde/write_data rendered/items)))
   (round .put "logical_items_ref" (write_body runtime ($serde/write_data retained)))
   (round .put "request_sources" (request_sources rendered/items))
+  # A compact index of the items `full` was joined from: their ids, headers,
+  # origins and rendered byte lengths. The browser slices `full` back into
+  # items by these lengths, so no body is stored twice and an older event
+  # without the index still renders by parsing headers.
+  (let index [])
+  (for item in rendered/items
+    (index .push {^id item/id ^header item/header ^origin item/origin
+                  ^bytes item/bytes ^inline (== item/inline true)}))
   (let payload {})
   (map_for [key value] in record_fields (payload .put key value))
   (map_for [key value] in {^type "turn/request" ^turn round/last_turn
     ^for_turn (+ round/last_turn 1) ^combine "replace" ^round round/id
-    ^full rendered/full ^settled rendered/settled ^at_ms ($os/wall_ms)}
+    ^full rendered/full ^settled rendered/settled ^items index
+    ^at_ms ($os/wall_ms)}
     (payload .put key value))
   (append_core_event runtime/events "session" session payload)
   (if admit (admit_next_request runtime session round))

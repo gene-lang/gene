@@ -1,0 +1,77 @@
+(mod harness_json_view ^profile web)
+
+# A JSON output: the tokenizer's highlighting, re-indented for reading, with the
+# original text one click away. Token boundaries come from the standard
+# library, the same ones the detector reads, so what is highlighted and what is
+# classified cannot disagree.
+(import $output_kind/[json_format json_lines_scan json_tokens])
+
+(fn json_pre [text : Str] : EventTarget
+  (var pre ($dom/render `(pre)))
+  (for token in (json_tokens text)
+    (var kind : Str token/kind)
+    (var part : Str token/text)
+    ($dom/append pre ($dom/render
+      `(span ^class_name %(if (== kind "") "" else $"gene_${kind}") %part))))
+  pre)
+
+(fn json_view [text : Str] : EventTarget
+  (var root ($dom/render `(details ^class_name "execution" ^open true)))
+  ($dom/append root ($dom/render `(summary "JSON")))
+  (var toolbar ($dom/render `(div ^class_name "json_toolbar")))
+  (var formatted (json_format text))
+  (var pretty (json_pre formatted))
+  (var raw (json_pre text))
+  ($dom/append root toolbar)
+  (if (== formatted text)
+    # Not valid JSON, or too large to re-indent: the highlighted raw text is
+    # the only view, and there is nothing to toggle.
+    ($dom/append root raw)
+    else
+    (do
+      (var toggle ($dom/render `(button ^type "button"
+        ^class_name "copy json_toggle"
+        ^on_click %(fn [event : Any] : Nil
+          (var button : EventTarget event/current_target)
+          (var was_hidden : Bool raw/hidden)
+          (set raw/hidden (! was_hidden))
+          (set pretty/hidden was_hidden)
+          ($dom/set_text button (if was_hidden "Formatted" else "Raw")))
+        "Raw")))
+      ($dom/append toolbar toggle)
+      (set raw/hidden true)
+      ($dom/append root pretty)
+      ($dom/append root raw)))
+  root)
+
+# One JSON Lines row per non-empty line: the highlight stays per line, and a
+# long row starts closed so a thousand-line log stays readable.
+(fn json_row [line : Str, number : Int] : EventTarget
+  (var preview (if (> ($str/byte_size line) 120)
+    ($to_str ($str/slice_bytes line 0 120) "…")
+    else
+    line))
+  (var row ($dom/render `(details ^class_name "json_row")))
+  ($dom/append row ($dom/render `(summary %$"${number} ${preview}")))
+  ($dom/append row (json_pre line))
+  row)
+
+(fn json_lines_view [text : Str] : EventTarget
+  (var rows 0)
+  (for line in ($str/split text "\n")
+    (if (== ($str/trim line) "") (continue))
+    (set rows (+ rows 1)))
+  (var root ($dom/render `(details ^class_name "execution json_lines" ^open true)))
+  ($dom/append root ($dom/render `(summary %$"JSON Lines · ${rows} rows")))
+  (var number 0)
+  (for line in ($str/split text "\n")
+    (var trimmed ($str/trim line))
+    (if (== trimmed "") (continue))
+    (set number (+ number 1))
+    ($dom/append root (json_row trimmed number)))
+  root)
+
+# A JSON output picks the row list for JSON Lines and the single document view
+# otherwise; every JSON site goes through this one dispatch.
+(fn json_output_view [text : Str] : EventTarget
+  (if (json_lines_scan text) (json_lines_view text) else (json_view text)))

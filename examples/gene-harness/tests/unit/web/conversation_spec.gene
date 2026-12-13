@@ -1,5 +1,6 @@
 (import $test/[describe it])
-(import conversation_page project_conversation ^from "../../../src/web/conversation")
+(import conversation_page project_conversation project_request
+  ^from "../../../src/web/conversation")
 
 (fn record [phase, turn, text, seq, ^props props = {}]
   (let value {^id $"s/${seq}" ^seq ($to_str seq) ^round_id "r" ^turn turn
@@ -40,6 +41,106 @@
     (let after (project_conversation [base update] [{^id "r" ^state "waiting"}]))
     ($assert (== before/0/id after/0/id))
     ($assert (== after/0/text "updated"))))
+
+(fn request_record [parts, ^combine combine = "replace", ^seq seq = "2"]
+  # Build a record exactly as the loop does: rendered items joined with one
+  # newline, and an index that measures each rendered item.
+  (let items [])
+  (let texts [])
+  (for part in parts
+    (let rendered (if (== part/inline true)
+      $"${part/header} ${part/text}"
+      else $"${part/header}\n${part/text}"))
+    (items .push {^id part/id ^header part/header ^origin part/origin
+                  ^bytes ($str/byte_size rendered)
+                  ^inline (== part/inline true)})
+    (texts .push rendered))
+  {^id $"s/${seq}" ^seq seq ^round_id "r" ^turn 1 ^order ($parse/parse_int seq)
+   ^role "assistant" ^phase "turn/request" ^for_turn 2 ^combine combine
+   ^text ($str/join texts "\n") ^items items})
+
+(describe "Request items"
+  (it "slices bodies out of full without parsing headers" []
+    (let parts [
+      {^id "4.files" ^header "[4.files] line 1: (append_prompt \"files\" x)"
+       ^origin "text" ^text "[\"a.txt\" \"src\"]\nsecond line"}
+      {^id "4.result" ^header "[4.result] line 2: Outcome ^prompt"
+       ^origin "text" ^text "Compare these [9.other] lines.\n[4.files] is text, not a header."}
+      {^id "4.patch" ^header "[4.patch]" ^origin "system"
+       ^text "applied: src/parser.gene +1 -1" ^^inline}
+      {^id "4.body" ^header "[4.body]" ^origin "text" ^text "héllo 名字 ✓"}])
+    (let projected (project_request (request_record parts) 2))
+    ($assert (== ($size projected/items) 4))
+    (for index in [0 1 2 3]
+      ($assert (== projected/items/%index/text parts/%index/text)
+        $"item ${index} body changed: ${projected/items/%index}"))
+    ($assert (== projected/items/0/origin "text"))
+    ($assert (== projected/items/2/origin "system")))
+
+  (it "keeps an append's items in order" []
+    (let first (project_request (request_record [
+      {^id "4.a" ^header "[4.a]" ^origin "data" ^text "[\"a.txt\" \"src\"]"}]) 2))
+    (let second (request_record [
+      {^id "4.b" ^header "[4.b]" ^origin "markdown" ^text "# Plan\n- step one"}
+      {^id "4.c" ^header "[4.c]" ^origin "system" ^text "applied: x +1 -1" ^^inline}]
+      ^seq "3" ^combine "append"))
+    (let projected (project_request second 2 first))
+    ($assert (== ($size projected/items) 3))
+    ($assert (== projected/items/1/text "# Plan\n- step one"))
+    ($assert (== projected/items/2/text "applied: x +1 -1"))
+    ($assert (== projected/text $"${first/text}\n${second/text}")))
+
+  (it "parses items from a stored request that has only text" []
+    (let text "[7.files] line 1: (append_prompt \"files\" x)\n[\"a.txt\" \"src\"]\n[7.result] line 2: Outcome ^prompt\nCompare.\n[7.answers]\n{^a 1}\n[7.patch] applied: x +1 -1")
+    (let legacy {^id "s/2" ^seq "2" ^round_id "r" ^turn 7 ^order 2
+                 ^role "assistant" ^phase "turn/request" ^for_turn 2
+                 ^combine "replace" ^text text})
+    (let projected (project_request legacy 2))
+    ($assert (== ($size projected/items) 4))
+    ($assert (== projected/items/0/origin "text"))
+    ($assert (== projected/items/0/text "[\"a.txt\" \"src\"]"))
+    ($assert (== projected/items/1/text "Compare."))
+    ($assert (== projected/items/2/origin "data"))
+    ($assert (== projected/items/2/text "{^a 1}"))
+    ($assert (== projected/items/3/origin "system"))
+    ($assert (== projected/items/3/text "applied: x +1 -1"))
+    ($assert (== projected/items/3/inline true)))
+
+  (it "keeps a header-shaped line from another turn in its body" []
+    (let text "[7.files] line 1: (x)\n[9.files] not ours\nstill body")
+    (let legacy {^id "s/2" ^seq "2" ^round_id "r" ^turn 7 ^order 2
+                 ^role "assistant" ^phase "turn/request" ^for_turn 2
+                 ^combine "replace" ^text text})
+    (let projected (project_request legacy 2))
+    ($assert (== ($size projected/items) 1))
+    ($assert ($str/contains? projected/items/0/text "[9.files] not ours")))
+
+  (it "keeps an elided stub, an empty body and an unknown origin" []
+    (let parts [
+      {^id "7.stub" ^header "[7.stub]" ^origin "text"
+       ^text "[output 7.stub.elided: 50000 bytes produced. Call recall \"7.stub\" to read it.]"}
+      {^id "7.empty" ^header "[7.empty]" ^origin "text" ^text ""}
+      {^id "7.plugin" ^header "[7.plugin] fn plugin:note" ^origin "" ^text "plain words"}])
+    (let projected (project_request (request_record parts) 2))
+    ($assert (== ($size projected/items) 3))
+    ($assert (== projected/items/0/text parts/0/text))
+    ($assert (== projected/items/1/text ""))
+    ($assert (== projected/items/2/origin "")))
+
+  (it "leaves a legacy record without items alone" []
+    (let legacy (record "turn/request" 1 "plain request" 2 ^props {^for_turn 2}))
+    (let projected (project_request legacy 2))
+    ($assert (== projected/text "plain request"))
+    ($assert ($absent? projected/items)))
+
+  (it "drops an index that does not reproduce the text" []
+    (let damaged (request_record [
+      {^id "4.a" ^header "[4.a]" ^origin "text" ^text "one"}]))
+    (let first damaged/items/0)
+    (first .put "bytes" 3)
+    (let projected (project_request damaged 2))
+    ($assert ($absent? projected/items))
+    ($assert (== projected/text damaged/text))))
 
 (describe "Indexed request ownership"
   (it "uses recorded receiving turns across rounds rather than inferring from starts" []

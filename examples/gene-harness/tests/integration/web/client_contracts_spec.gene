@@ -51,6 +51,22 @@
           "node" (package_path "tests/fixtures/reply_cards_driver.mjs") output)))
         ($assert (== cards/status 0) $"reply cards: ${cards/stdout}${cards/stderr}"))))
 
+  (it "renders each command and reply by the kind of its text" []
+    # The detector lives in gene/output_kind and is specified by its own spec.
+    # What this checks is the decision the user sees: which renderer wins for a
+    # command result and for a reply.
+    (isolated this_mod/.path "renders each command and reply by the kind of its text"
+      (fn [workspace]
+        (let output $"${workspace}/compiled")
+        (let built (await ($os/exec_async ^timeout_ms 60000 ^max_bytes 1048576
+          ($os/executable_path) "build" "--target" "web" "--out-dir" output
+          (package_path "client/main.gene"))))
+        ($assert (== built/status 0) $"{built/stdout}{built/stderr}")
+        (let rendered (await ($os/exec_async ^timeout_ms 30000 ^max_bytes 1048576
+          "node" (package_path "tests/fixtures/output_view_driver.mjs") output)))
+        ($assert (== rendered/status 0)
+          $"output view: ${rendered/stdout}${rendered/stderr}"))))
+
   (it "routes editor requests through the versioned API root" []
     # Plugin routes are registered under api_root (/api/v9/p/<owner>/...).
     # A literal "/p/editor/..." path skips the versioned prefix and 404s.

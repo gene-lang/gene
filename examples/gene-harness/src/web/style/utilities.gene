@@ -9,5 +9,18 @@
 .gene_callable { color: var(--syntax-callable); }
 .gene_property, .gene_type { color: var(--syntax-type); }
 .gene_punctuation { color: var(--muted); }
+.output_chrome { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--text-xs); }
+.output_chrome .copy { float: none; margin: 0; }
+.output_chrome .kind_menu { font: inherit; color: inherit; background: transparent; border: 0; }
+.output_body .execution { margin: 0; }
+.output_notes { padding: 0 var(--space-3) var(--space-3); color: var(--muted); font-size: var(--text-xs); }
+.request_item { border-top: var(--border-width) solid var(--line); }
+.request_item summary { padding: var(--space-2) var(--space-3); color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); cursor: pointer; }
+.request_item_header { margin-right: var(--space-2); }
+.request_item_preview { opacity: 0.8; }
+.json_row { border-top: var(--border-width) solid var(--line); }
+.json_row summary { padding: var(--space-1) var(--space-3); color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); cursor: pointer; }
+.json_row pre { margin: 0; }
+.raw_output { margin: 0; padding: var(--space-3) var(--space-4) var(--space-4); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--line-code); }
 }
 """)

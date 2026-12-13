@@ -41,19 +41,26 @@
 (import
   LiveOutput
   clear_session_output
+  command_output_body
   command_output_key
   command_output_text
   create_output
   historical_records
   interrupt_output
   observe_output
+  output_body
   output_entry
   output_epoch
+  output_notes
   output_open
   output_text
   receive_output
   turn_output_key
   ^from "./live_output.gene")
+(import code_view ^from "./highlight.gene")
+(import json_view ^from "./json_view.gene")
+(import markdown_view ^from "./markdown.gene")
+(import live_kind ^from "./output_view.gene")
 (import BrowserClients create_clients update_clients update_outlets ^from "./browser_clients.gene")
 (import FeatureEvents create_feature_events emit_feature_event feature_subscribed? subscribe_feature
   ^from "./feature_events.gene")
@@ -199,6 +206,15 @@
   (var raw : Any client/live_output)
   (var store : LiveOutput raw) store)
 
+# The typed view a completed live output upgrades to. Detection decides; a
+# partial entry only reaches Gene, whose highlighter tolerates a cut body.
+(fn typed_live_view [kind : Str, text : Str] : EventTarget
+  (if (== kind "markdown") (return (markdown_view text)))
+  (if (== kind "json") (return (json_view text)))
+  (var pre ($dom/render `(pre ^class_name "command_output")))
+  ($dom/append pre (code_view text true))
+  pre)
+
 (fn refresh_live_output [client : Client] : Nil
   (var store (live_store client))
   (for mount in store/mounts
@@ -209,7 +225,32 @@
     (if (!= value (string_or mount/text ""))
       ($dom/set_text pre value)
       (set mount/text value))
-    (if ($present? command) (continue))
+    (if ($present? command)
+      (do
+        # A completed command's text is classified once. While streaming it
+        # stays plain: retokenizing every chunk on the 40 ms schedule would be
+        # the cost the design warns about, and a prefix's kind can change.
+        (if (&& ($present? entry) ($absent? mount/kind) (launcher_flag entry/terminal)
+                (!= value ""))
+          (do
+            (var partial (|| (launcher_flag entry/truncated)
+                             (|| (launcher_flag entry/incomplete) (launcher_flag entry/evicted))))
+            # The page's own notes (truncated, interrupted, evicted) are not
+            # part of what the program produced: detect and render the body,
+            # then show the notes under it as plain text.
+            (var body_text (command_output_body entry command))
+            (var kind (live_kind body_text partial))
+            (set mount/kind kind)
+            (if (!= kind "text")
+              (do
+                (var container : EventTarget mount/container)
+                ($dom/clear container)
+                ($dom/append container (typed_live_view kind body_text))
+                (var notes (output_notes entry))
+                (if (!= ($str/trim notes) "")
+                  ($dom/append container
+                    ($dom/render `(div ^class_name "output_notes" %notes))))))))
+        (continue)))
     (var panel : EventTarget mount/panel) (var summary : EventTarget mount/summary)
     (if (! (same? entry mount/entry))
       (set panel/open (output_open entry (launcher_flag mount/default_open)))
@@ -218,7 +259,24 @@
     (var label (if (launcher_flag entry/late) "Output · live · Late output" else "Output · live"))
     (if (!= label (string_or mount/label ""))
       ($dom/set_text summary label)
-      (set mount/label label))))
+      (set mount/label label))
+    # A finished console stream gets the same one-time upgrade as a command's.
+    (if (&& ($present? entry) ($absent? mount/kind) (launcher_flag entry/terminal)
+            (!= value ""))
+      (do
+        (var console_partial (|| (launcher_flag entry/truncated)
+                                 (|| (launcher_flag entry/incomplete) (launcher_flag entry/evicted))))
+        (var console_body (output_body entry))
+        (var console_kind (live_kind console_body console_partial))
+        (set mount/kind console_kind)
+        (if (!= console_kind "text")
+          (do
+            ($dom/append panel (typed_live_view console_kind console_body))
+            (var console_notes (output_notes entry))
+            (if (!= ($str/trim console_notes) "")
+              ($dom/append panel
+                ($dom/render `(div ^class_name "output_notes" %console_notes))))
+            (set pre/hidden true)))))))
 
 (fn schedule_live_output [client : Client] : Nil
   (var store (live_store client))
@@ -257,11 +315,14 @@
   (var store (live_store client))
   (var entry : Any (output_entry store key))
   (if ($present? command)
+    (var container ($dom/render `(div ^class_name "command_live")))
     (var combined_pre ($dom/render `(pre ^class_name "command_output")))
     (var value (command_output_text entry command))
     ($dom/set_text combined_pre value)
-    (store/mounts .push {^key key ^pre combined_pre ^text value ^command command})
-    (return combined_pre))
+    ($dom/append container combined_pre)
+    (store/mounts .push {^key key ^container container ^pre combined_pre
+                         ^text value ^command command})
+    (return container))
   (var pre ($dom/render `(pre)))
   (var label "Output · live")
   (var summary ($dom/render `(summary %label)))

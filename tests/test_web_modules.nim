@@ -703,6 +703,27 @@ suite "web JSON data properties":
     checkpoint ran.output
     check ran.exitCode == 0
 
+  test "stringify re-indents with ^indent and keeps compact output unchanged":
+    let root = createTempDir("gene-web-json-indent-", "")
+    defer: removeDir(root)
+    writeFile(root / "indent.gene", """
+      (mod indent ^profile web)
+      (fn compact [] : Str ($json/stringify {^a [1 2]}))
+      (fn pretty [] : Str ($json/stringify {^a [1 2] ^b {^c false}} ^indent 2))
+      (fn omitted [] : Str ($json/stringify {^a nil ^b 1} ^indent 2 ^^omit_nil))
+    """)
+    discard buildWebModule(root / "indent.gene", root / "out")
+    writeFile(root / "out" / "check.mjs", """
+      import assert from 'node:assert/strict';
+      import { compact, pretty, omitted } from './indent.mjs';
+      assert.equal(compact(), '{"a":[1,2]}');
+      assert.equal(pretty(), '{\n  "a": [\n    1,\n    2\n  ],\n  "b": {\n    "c": false\n  }\n}');
+      assert.equal(omitted(), '{\n  "b": 1\n}');
+    """)
+    let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
+    checkpoint ran.output
+    check ran.exitCode == 0
+
 suite "web function fields":
   test "typed function paths capture the callee before argument effects":
     let root = createTempDir("gene-web-function-fields-", "")
@@ -1199,3 +1220,41 @@ suite "web asset cache":
     check compileWebFileAssetCached(root / "entry.gene", read, "", "c").entryBody.contains("ok")
     check compileWebFileAssetCached(root / "entry.gene", read, root / "cache", "").entryBody.contains("ok")
     check not dirExists(root / "cache")
+
+suite "web embedded standard-library modules":
+  test "a $output_kind import compiles, runs, and keeps helpers private":
+    let root = createTempDir("gene-web-embedded-module-", "")
+    defer: removeDir(root)
+    writeFile(root / "probe.gene", """
+      (mod probe ^profile web)
+      (import $output_kind/[detect kind_for_path])
+      (fn run [text : Str] : Any (detect text))
+      (fn path_kind [path : Str] : Str (kind_for_path path))
+    """)
+    let files = buildWebModule(root / "probe.gene", root / "out")
+    check files.anyIt(it.extractFilename == "gene-module-gene-output_kind.mjs")
+    writeFile(root / "out" / "check.mjs", """
+      import assert from 'node:assert/strict';
+      import {run, path_kind} from './probe.mjs';
+      assert.equal(run('{"a": 1}').kind, 'json');
+      assert.equal(run('(fn x [] 1)').kind, 'gene');
+      assert.equal(run('plain words').kind, 'text');
+      assert.equal(path_kind('notes.json'), 'json');
+      const internal = await import('./gene-module-gene-output_kind.mjs');
+      assert.equal(internal.byte_at, undefined); // ^^private stays internal
+      assert.equal(typeof internal.detect, 'function');
+    """)
+    let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
+    checkpoint ran.output
+    check ran.exitCode == 0
+
+  test "an unknown $namespace import names the embedded-module rule":
+    let root = createTempDir("gene-web-embedded-missing-", "")
+    defer: removeDir(root)
+    writeFile(root / "bad.gene", """
+      (mod bad ^profile web)
+      (import $nope/[run])
+      (fn go [] : Nil run)
+    """)
+    expect WebProfileError:
+      discard buildWebModule(root / "bad.gene", root / "out")

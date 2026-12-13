@@ -246,4 +246,31 @@ END
           ($println "retention: durable session removal, stream deletion, idle body collection and shared recall after restart")
         ensure (close_runtime reopened))))))
 
+(describe "Request item index"
+  (it "keeps each item's origin and rendered byte length, and the lengths cover full" []
+    (isolated this_mod/.path "keeps each item's origin and rendered byte length, and the lengths cover full"
+      (fn [workspace]
+        (let runtime (open_runtime workspace "default" (baseline_profile)))
+        (try
+          (let rendered
+            (bounded_request runtime "default" [
+              {^id "1.a" ^header "[1.a]" ^value "text body" ^origin "text"}
+              {^id "1.b" ^header "[1.b]" ^value "[\"a.txt\" \"src\"]" ^origin "data"}
+              {^id "1.d" ^header "[1.d]" ^value "applied: x +1 -1" ^^inline ^origin "system"}]))
+          ($assert (== rendered/items/0/origin "text") "text origin was lost")
+          ($assert (== rendered/items/1/origin "data") "data origin was lost")
+          ($assert (== rendered/items/2/origin "system") "system origin was lost")
+          ($assert (== rendered/items/1/value "[\"a.txt\" \"src\"]")
+            "a data item's printed text changed")
+          ($assert (== rendered/items/2/bytes ($str/byte_size "[1.d] applied: x +1 -1"))
+            "an inline item's rendered length is wrong")
+          # Rendered item lengths plus the newlines between them are exactly
+          # what `full` is built from.
+          (var total 0)
+          (for item in rendered/items (set total (+ total (+ item/bytes 1))))
+          ($assert (== (- total 1) ($str/byte_size rendered/full))
+            $"item lengths do not cover full: ${total} vs ${($str/byte_size rendered/full)}")
+          ($println "request items: origins and rendered byte lengths")
+        ensure (close_runtime runtime))))))
+
 (fn main [args] : Int (run_spec args))

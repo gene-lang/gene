@@ -1,0 +1,42 @@
+# Which view an output's text gets. The server's `view/kind` wins before this
+# runs; this is the fallback that reads the text itself.
+(import $test/[describe it run])
+(import item_kind live_kind rendered_kind ^from "../../../client/output_view.gene")
+
+(describe "Rendered output kind"
+  (it "shows JSON and Gene text as code" []
+    ($assert (== (rendered_kind "{\"a\": 1}") "json"))
+    ($assert (== (rendered_kind "(fn twice [n] (* n 2))") "gene"))
+    ($assert (== (rendered_kind "(Outcome ^prompt \"Compare.\")") "gene")))
+
+  (it "renders a document-shaped reply as markdown" []
+    ($assert (== (rendered_kind "# Notes
+
+- one
+- two") "markdown")))
+
+  (it "upgrades a completed live output, but not a partial one" []
+    ($assert (== (live_kind "(fn twice [n] (* n 2))" false) "gene"))
+    ($assert (== (live_kind "{\"a\": 1}" false) "json"))
+    # A partial entry may be missing its tail or middle, so only Gene's
+    # lexical highlighter may see it.
+    ($assert (== (live_kind "{\"a\": 1}" true) "text"))
+    ($assert (== (live_kind "(fn cut [x]" true) "gene"))
+    ($assert (== (live_kind "- one
+- two" false) "text")))
+
+  (it "types a request item by its origin before its text" []
+    ($assert (== (item_kind "gene" "plain words") "gene"))
+    ($assert (== (item_kind "data" "[\"a.txt\" \"src\"]") "gene"))
+    ($assert (== (item_kind "system" "# not markdown") "text"))
+    ($assert (== (item_kind "" "{\"a\": 1}") "json"))
+    ($assert (== (item_kind "" "- one
+- two") "text")))
+
+  (it "keeps a weak guess as plain text" []
+    ($assert (== (rendered_kind "- one
+- two") "text"))
+    ($assert (== (rendered_kind "The build finished at 10:04.") "text"))))
+
+(fn main [args] : Int
+  (run args))

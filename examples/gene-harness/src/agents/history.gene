@@ -234,6 +234,10 @@
       (settled .push (if (> entry/size 16384) entry/stub else rendered)))
     (let saved {^id item/id ^header item/header ^value body
       ^original_bytes entry/size ^inline (== item/inline true)
+      # `^bytes` is this item's length as rendered in `full`, which lets the
+      # browser slice the request back into items without parsing headers.
+      ^bytes ($str/byte_size rendered)
+      ^origin (?? item/origin "")
       ^settled (if (== item/settled false) false else true) ^^saved})
     (if ($present? item/delegation_source)
       (saved .put "delegation_source" item/delegation_source))

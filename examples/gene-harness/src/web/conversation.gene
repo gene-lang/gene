@@ -41,18 +41,143 @@
   (for key in request_order (out .push (requests .get key)))
   ($order/sort_by out (fn [record] record/order)))
 
+(fn request_items_text [items] : Str
+  # Re-render items the way the loop joined them: header, separator, body, and
+  # one newline between items.
+  (let parts [])
+  (for item in items
+    (let header (?? item/header ""))
+    (let body (?? item/text ""))
+    (parts .push (if (== item/inline true)
+      $"${header} ${body}"
+      else $"${header}\n${body}")))
+  ($str/join parts "\n"))
+
+(fn slice_request_items [text, index] : Any
+  # Each index entry's `^bytes` is that item's rendered length in `text`, and
+  # the join between items is one newline. The header is cut from the slice,
+  # leaving the body a renderer types; a body that happens to look like a
+  # header is untouched because nothing is parsed.
+  (let out [])
+  (var pos 0)
+  (for entry in index
+    (let size (?? entry/bytes -1))
+    (let header (?? entry/header ""))
+    (let skip (+ ($str/byte_size header) 1))
+    (if (|| (< size 0) (> skip size) (> (+ pos size) ($str/byte_size text)))
+      (return nil))
+    (let region ($str/slice_bytes text pos size))
+    (out .push
+      {^id (?? entry/id "") ^header header ^origin (?? entry/origin "")
+       ^inline (== entry/inline true)
+       ^text ($str/slice_bytes region skip (- size skip))})
+    (set pos (+ pos (+ size 1))))
+  out)
+
+# --- Header-parsing fallback ------------------------------------------------
+# Events written before the item index (and the initial request writter) have
+# only the joined text. Split it on headers of the producing turn and the
+# known unnumbered ids. The result is accepted only when re-rendering it
+# reproduces the text, so a body that merely looks like a header is harmless.
+
+(fn request_header [line] : Any
+  (var found (#"^\[([0-9]+\.[A-Za-z0-9_#.-]+|card\.[A-Za-z0-9_.-]+|harness_budget|repair)\]" .match line))
+  (if ($absent? found) nil else ($to_str found/groups/0)))
+
+(fn fallback_origin [id : Str] : Str
+  (var label (if ($str/contains? id ".") ($last ($str/split id ".")) else id))
+  (if (== label "patch") (return "system"))
+  (if (== label "error") (return "system"))
+  (if (== label "answers") (return "data"))
+  (if ($str/starts_with? id "card.") (return "data"))
+  (if (|| (== id "harness_budget") (== id "repair")
+          ($str/starts_with? label "plugins")
+          (== label "plugin_notice") (== label "delegations")
+          ($str/starts_with? label "memory"))
+    (return "system"))
+  "text")
+
+(fn parse_request_items [text : Str, turn : Int] : Any
+  (let entries [])
+  (var current nil)
+  (for line in ($str/split text "\n")
+    (var id (request_header line))
+    (var boundary
+      (if ($absent? id)
+        false
+        else
+        (|| ($str/starts_with? id $"${turn}.")
+            (|| (== id "harness_budget") (== id "repair")
+                ($str/starts_with? id "card.")))))
+    (if boundary
+      (do
+        (if ($present? current) (entries .push current))
+        (var prefix $"[${id}]")
+        (var rest ($str/slice_bytes line ($str/byte_size prefix) 1000000))
+        # The one inline item the loop writes is a patch's `[id] body`.
+        (var inline (&& ($str/ends_with? id ".patch") (!= rest "")))
+        (set current
+          {^id id
+           ^header (if inline prefix else ($to_str prefix rest))
+           ^inline inline
+           ^lines (if inline [($str/trim rest)] else [])}))
+      else
+      (if ($present? current) (current/lines .push line))))
+  (if ($present? current) (entries .push current))
+  (if entries/.empty?
+    (return nil))
+  (let items [])
+  (for entry in entries
+    (items .push {^id entry/id ^header entry/header
+                  ^origin (fallback_origin entry/id)
+                  ^inline entry/inline
+                  ^text ($str/join entry/lines "\n")}))
+  items)
+
+(fn project_request_items [record, prior, combine : Str, body : Str] : Any
+  (let own (?? record/items nil))
+  (var own_items
+    (if ($present? own) (slice_request_items (?? record/text "") own) else nil))
+  # A replace request has one producer, so its whole body can be parsed.
+  (if (&& ($absent? own_items) (|| (!= combine "append") ($absent? prior)))
+    (set own_items (parse_request_items body (?? record/turn 0))))
+  (var items nil)
+  (if (== combine "append")
+    (if ($present? prior)
+      (let earlier (?? prior/items nil))
+      (if (&& ($present? earlier) ($present? own_items))
+        (do
+          (set items ($into earlier []))
+          (for item in own_items (items .push item)))
+        else
+        (set items nil))
+      else
+      (set items own_items))
+    else
+    (set items own_items))
+  # The split is exact or it is not used at all: markers, stubs and shortened
+  # bodies all go through the same byte lengths, and the rendered items must
+  # reproduce `body` byte for byte.
+  (if ($present? items)
+    (if (!= (request_items_text items) body) (set items nil)))
+  items)
+
 (fn project_request [record, receiver : Int, prior = nil]
   (let combine (?? record/combine "replace"))
   (let body (if (&& (== combine "append") ($present? prior))
     $"${prior/text}\n${record/text}" else record/text))
   (let sources (if ($absent? prior) [] else ($into prior/source_ids [])))
   (if_not (sources .contains? record/id) (sources .push record/id))
-  {^id $"${record/round_id}/request-${receiver}" ^seq record/seq ^round_id record/round_id
+  (let items (project_request_items record prior combine body))
+  (let projected
+    {^id $"${record/round_id}/request-${receiver}" ^seq record/seq ^round_id record/round_id
       ^turn receiver ^for_turn receiver ^producer_turn record/turn
       ^continued_from (?? record/continued_from nil) ^source_turn (?? record/source_turn nil)
       ^role "assistant" ^phase "turn/request" ^kind "turn/request"
       ^combine "replace" ^text body ^source_ids sources ^order record/order
       ^media (?? record/media []) ^^durable})
+  (if ($present? items) (projected .put "items" items))
+  projected)
 
 # Bound visible content, then attach all structural context for those turns.
 (fn conversation_page [records, after : Int, before : Int, limit : Int]

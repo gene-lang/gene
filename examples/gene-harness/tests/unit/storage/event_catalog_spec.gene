@@ -1,0 +1,33 @@
+# The turn/request item index is additive: older events have none, and a
+# malformed one is refused before it can be replayed.
+(import $test/[assert_raises describe it run])
+(import validate_turn_request_event ^from "../../../src/storage/event_catalog")
+
+(fn request [items]
+  {^type "turn/request" ^turn 1 ^round "r" ^full "x" ^settled "x" ^items items})
+
+(describe "turn/request item index"
+  (it "accepts id, header, origin, bytes and inline" []
+    (validate_turn_request_event (request [
+      {^id "1.a" ^header "[1.a]" ^origin "text" ^bytes 5}
+      {^id "1.b" ^header "[1.b]" ^origin "system" ^bytes 9 ^^inline}]))
+    ($assert true))
+
+  (it "accepts an event written before the index existed" []
+    (validate_turn_request_event
+      {^type "turn/request" ^turn 1 ^round "r" ^full "x" ^settled "x"})
+    ($assert true))
+
+  (it "refuses an item whose fields are the wrong shape" []
+    (assert_raises (fn []
+      (validate_turn_request_event (request [
+        {^id "1.a" ^header "[1.a]" ^origin "text" ^bytes "5"}]))) Panic)
+    (assert_raises (fn []
+      (validate_turn_request_event (request [
+        {^id "1.a" ^header "[1.a]" ^origin "text" ^bytes 5 ^inline "no"}]))) Panic)
+    (assert_raises (fn []
+      (validate_turn_request_event (request [
+        {^id "1.a" ^header "[1.a]" ^origin "text"}]))) Panic)))
+
+(fn main [args] : Int
+  (run args))

@@ -178,7 +178,10 @@ three""")
           ($assert (== directory/view/kind "directory") "directory view was not classified")
           ($assert (== binary/view/kind "binary") "binary view tried to display text")
           ($assert (== binary/view/bytes 3) "binary view omitted size")
-          ($println "command edges: 1 MiB cap, recall, process-group cancellation, directory and binary views")
+          ($fs/write_text "data.json" "{\"a\": 1}")
+          (let json (wait_command manager (/id (submit_command manager "default" "/view data.json"))))
+          ($assert (== json/view/kind "json") $"a .json page was classified as ${json/view}")
+          ($println "command edges: 1 MiB cap, recall, process-group cancellation, directory, binary and JSON views")
         ensure (close_runtime runtime))))))
 
 (describe "Harness command I/O"

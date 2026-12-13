@@ -130,8 +130,13 @@
   (if_not initial
     (append_message ^settled rendered/settled ^round round/id ^turn turn runtime session "user" rendered/full)
     (let record ($thaw ($freeze_shallow incoming/annotations)))
+    (let index [])
+    (for item in rendered/items
+      (index .push {^id item/id ^header item/header ^origin item/origin
+                    ^bytes item/bytes ^inline (== item/inline true)}))
     (map_for [key value] in {^type "turn/request" ^turn turn ^round round/id
-      ^for_turn turn ^combine "append" ^full rendered/full ^settled rendered/settled}
+      ^for_turn turn ^combine "append" ^full rendered/full ^settled rendered/settled
+      ^items index}
       (record .put key value))
     (transcript runtime session record))
   {^request combined ^sources known})

@@ -649,7 +649,8 @@
     (card_fail "revision_conflict" "This card changed. Review its current state before sending."))
   (if_not (tree_contains? card/tree "send" text)
     (card_fail "revision_conflict" "This send button is not on the card's current tree."))
-  {^id $"card.${card/id}" ^header $"[card.${card/id}] ${card/title}" ^value ($to_str card/state)})
+  {^id $"card.${card/id}" ^header $"[card.${card/id}] ${card/title}"
+   ^value ($to_str card/state) ^origin "data"})
 
 # --- Response bindings ----------------------------------------------------------
 

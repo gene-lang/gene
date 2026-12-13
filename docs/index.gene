@@ -6,7 +6,8 @@
   {^title "Built-in functions" ^root "functions"}
   {^title "Built-in types" ^root "types"}
   {^title "Errors" ^root "errors"}
-  {^title "Text and parsing" ^namespaces ["str" "regex" "parse" "base64"]}
+  {^title "Text and parsing"
+   ^namespaces ["str" "regex" "parse" "base64" "output_kind"]}
   {^title "Binary data" ^namespaces ["binary" "bit"]}
   {^title "Data formats" ^namespaces ["json" "csv" "serde"]}
   {^title "Numbers and ordering" ^namespaces ["math" "order"]}

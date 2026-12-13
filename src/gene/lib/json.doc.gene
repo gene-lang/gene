@@ -7,9 +7,9 @@
   @for "gene/json/parse"
   nil)
 
-(fn stringify [value ^omit_nil = nil] : Str
+(fn stringify [value ^omit_nil = nil ^indent = nil] : Str
   ^errors [JsonError]
-  @doc "Writes a Gene value as compact JSON text."
+  @doc "Writes a Gene value as JSON text. `^^omit_nil` leaves out nil-valued keys, and `^indent n` re-indents with n spaces per level (0 or absent is compact)."
   @see ["book/io/json"]
   @for "gene/json/stringify"
   nil)

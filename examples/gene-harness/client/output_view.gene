@@ -1,0 +1,34 @@
+(mod harness_output_view ^profile web)
+
+# Choose the view for an output's text from the text itself. The server's
+# explicit `view/kind` still wins before this runs; this fills in what the hint
+# leaves open. A low-confidence guess stays plain text, and the raw text is
+# always one action away.
+(import $output_kind/[detect])
+
+(fn rendered_kind [text : Str] : Str
+  (var detected : Any (detect text))
+  (var confidence : Str detected/confidence)
+  (var kind : Str detected/kind)
+  (if (== confidence "low") "text" else kind))
+
+# Live output arrives in pieces, so a completed entry may be missing its middle
+# or its tail. Only Gene's lexical highlighter is safe on such text: a partial
+# JSON or Markdown body would be shown wrong rather than merely unhighlighted.
+(fn live_kind [text : Str, partial : Bool] : Str
+  (var detected : Any (detect text))
+  (var confidence : Str detected/confidence)
+  (var kind : Str detected/kind)
+  (if (== confidence "low") (return "text"))
+  (if partial (return (if (== kind "gene") "gene" else "text")))
+  kind)
+
+# The kind for one request item. Its `^origin` is the producer's fact: a value
+# printed as Gene data is Gene whatever it looks like, and harness-authored
+# text is never reinterpreted. Text that came from a string is read by the
+# detector.
+(fn item_kind [origin : Str, text : Str] : Str
+  (if (== origin "gene") (return "gene"))
+  (if (== origin "data") (return "gene"))
+  (if (== origin "system") (return "text"))
+  (rendered_kind text))

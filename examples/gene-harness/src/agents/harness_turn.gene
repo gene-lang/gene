@@ -155,7 +155,7 @@
 (fn append_boundary_item [result, number : Int, label : Str, value : Str]
   (let id $"${number}.${label}")
   (let header $"[${id}]")
-  (result/request_items .push {^id id ^header header ^value value})
+  (result/request_items .push {^id id ^header header ^value value ^origin "system"})
   (result .put "request"
     (if (== result/request "")
       $"${header}\n${value}"

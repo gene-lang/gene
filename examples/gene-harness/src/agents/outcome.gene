@@ -288,23 +288,33 @@
   (let rendered [])
   (if ($present? patch)
     (let patch_id (implicit_id turn "patch"))
-    (rendered .push {^id patch_id ^header $"[${patch_id}]" ^value patch ^^inline}))
+    (rendered .push {^id patch_id ^header $"[${patch_id}]" ^value patch ^^inline ^origin "system"}))
+  # `^origin` says where an item's text came from: a string sent verbatim, a
+  # value printed as Gene data, or text the harness wrote itself. A renderer
+  # uses it as the hint before it reads the text; the model's request text is
+  # untouched.
   (for item in turn/items/.get
-    (rendered .push {^id item/id ^header (item_header item) ^value (value_text item/value)}))
+    (rendered .push
+      {^id item/id ^header (item_header item) ^value (value_text item/value)
+       ^origin (if (text_value? item/value) "text" else "data")}))
   (if ($present? validated)
     (let outcome validated/outcome)
     (if ($present? outcome/prompt)
       (let result_id (implicit_id turn "result"))
       (let line (if ($absent? result_line) "" else $" line ${result_line}: Outcome ^prompt"))
       (rendered .push
-        {^id result_id ^header $"[${result_id}]${line}" ^value (value_text outcome/prompt)})))
+        {^id result_id ^header $"[${result_id}]${line}"
+         ^value (value_text outcome/prompt)
+         ^origin (if (text_value? outcome/prompt) "text" else "data")})))
   (if ($present? error)
     (let error_id (implicit_id turn "error"))
     (let line (if ($absent? error_line) "" else $" line ${error_line}:"))
-    (rendered .push {^id error_id ^header $"[${error_id}]${line}" ^value error}))
+    (rendered .push {^id error_id ^header $"[${error_id}]${line}" ^value error ^origin "system"}))
   (if ($present? answers)
     (let answers_id (implicit_id turn "answers"))
-    (rendered .push {^id answers_id ^header $"[${answers_id}]" ^value (value_text answers)}))
+    (rendered .push
+      {^id answers_id ^header $"[${answers_id}]" ^value (value_text answers)
+       ^origin "data"}))
   rendered)
 
 (fn implicit_id [turn, label : Str] : Str

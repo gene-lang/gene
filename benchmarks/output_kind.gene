@@ -1,0 +1,54 @@
+# Display-kind detection cost, at the caps the Harness uses.
+#
+#   gene run benchmarks/output_kind.gene
+#
+# JSON is the scanner's worst case: nearly every byte is structural. Gene stops
+# at the tokenizer cap (64 KB or 4096 tokens), so 256 KB of source costs about
+# what 64 KB does. Each row prints the total for `rounds` detections and the
+# milliseconds per detection. Compare two binaries by running this file with
+# each and alternating runs; a single run on a loaded machine can be 40% off.
+
+(mod output_kind_bench)
+
+(import $output_kind/[detect])
+
+(fn make_json [target : Int] : Str
+  (var out "[")
+  (var first true)
+  (while (< ($str/byte_size out) target)
+    (if (! first) (set out $"${out},"))
+    (set first false)
+    (set out $"${out}{\"id\": 1234, \"name\": \"alpha-beta\", \"ok\": true, \"tags\": [\"a\", \"b\"]}"))
+  (set out $"${out}]")
+  out)
+
+(fn make_gene [target : Int] : Str
+  (var out "")
+  (while (< ($str/byte_size out) target)
+    (set out $"${out}(fn step_${($str/byte_size out)} [n] (if (> n 0) (* n 2) 0))\n"))
+  out)
+
+(fn make_markdown [target : Int] : Str
+  (var out "# Notes\n\n")
+  (var index 0)
+  (while (< ($str/byte_size out) target)
+    (set out $"${out}## Section ${index}\n\n- first item\n- second item\n\nSome prose about the build.\n\n")
+    (set index (+ index 1)))
+  out)
+
+(fn report [label : Str, text : Str, rounds : Int] : Nil
+  (var started ($os/monotonic_ms))
+  (repeat i in rounds (detect text))
+  (var total (- ($os/monotonic_ms) started))
+  ($println $"${label} bytes=${($str/byte_size text)} rounds=${rounds} total_ms=${total} per_us=${(/ (* total 1000) rounds)}"))
+
+(fn main [args] : Nil
+  (report "json-1k" (make_json 1024) 100)
+  (report "json-64k" (make_json 65536) 10)
+  (report "json-256k" (make_json 262144) 3)
+  (report "gene-1k" (make_gene 1024) 100)
+  (report "gene-64k" (make_gene 65536) 10)
+  (report "gene-256k" (make_gene 262144) 3)
+  (report "markdown-1k" (make_markdown 1024) 100)
+  (report "markdown-64k" (make_markdown 65536) 10)
+  (report "markdown-256k" (make_markdown 262144) 3))

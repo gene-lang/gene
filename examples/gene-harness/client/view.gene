@@ -2,6 +2,11 @@
 
 (import markdown_view reply_summary ^from "./markdown.gene")
 (import code_view ^from "./highlight.gene")
+(import json_output_view ^from "./json_view.gene")
+(import item_kind rendered_kind ^from "./output_view.gene")
+(import chosen_output_kind effective_output_kind output_kind_title remember_output_kind
+  ^from "./output_chrome.gene")
+(import string_or ^from "./feature_helpers.gene")
 (import displayed_reply first_prompt_block run_label status_flag status_text terminal ^from "./state.gene")
 (import attachment_view ^from "./media.gene")
 (import author_line ^from "./slack_users.gene")
@@ -30,29 +35,224 @@
     (var mounted : (Fn [EventTarget] Nil) on_mount) (mounted details))
   details)
 
+(fn code_pre [text : Str] : EventTarget
+  (var pre ($dom/render `(pre)))
+  ($dom/append pre (code_view text true))
+  pre)
+
+(fn request_line_count [text : Str] : Int
+  ($size ($str/split text "\n")))
+
+(fn request_preview [text : Str] : Str
+  (var lines ($str/split text "\n"))
+  (var first : Str lines/0)
+  (if (> ($str/byte_size first) 120)
+    ($to_str ($str/slice_bytes first 0 120) "…")
+    else
+    first))
+
+# One request item: a header, then the body under the same kind menu, Raw and
+# Copy as any other output. A long item starts closed with its first line as a
+# preview; its open state is stored under the request id so a re-render keeps
+# what the reader opened.
+(fn request_item_view [request_id : Str, item : Any, on_copy : (Fn [Str] Nil),
+                       ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
+  (var item_id : Str (string_or item/id ""))
+  (var header : Str (string_or item/header ""))
+  (var text : Str (string_or item/text ""))
+  (var origin : Str (string_or item/origin ""))
+  (var kind (item_kind origin text))
+  (var key $"${request_id}/item-${item_id}")
+  (var long (|| (> ($str/byte_size text) 2048) (> (request_line_count text) 20)))
+  (var opened
+    (if long
+      (if ($present? is_open)
+        (do
+          (var lookup : (Fn [Str] Bool) is_open)
+          (lookup key))
+        else false)
+      else true))
+  # The typed body is built on first open, so a closed request with many long
+  # items does not pay for DOM it is not showing.
+  (var built false)
+  (var body_slot ($dom/render `(div ^class_name "request_item_body")))
+  (var fill : (Fn [] Nil)
+    (fn [] : Nil
+      (if built (return))
+      (set built true)
+      ($dom/append body_slot
+        (output_chrome
+          {^id key ^phase "item" ^text text}
+          kind text on_copy true (fn [open : Bool] : Nil nil)))))
+  (var row ($dom/render `(details ^class_name "request_item" ^open %opened
+    ^on_toggle %(fn [event : Any] : Nil
+      (var open : Bool event/current_target/open)
+      (if open (fill))
+      (if ($present? on_item_toggle)
+        (do
+          (var toggle : (Fn [Str Bool] Nil) on_item_toggle)
+          (toggle key open))
+        else nil)))))
+  (var head ($dom/render `(summary)))
+  ($dom/append head ($dom/render `(span ^class_name "request_item_header" %header)))
+  (if (&& long (! opened))
+    ($dom/append head
+      ($dom/render `(span ^class_name "request_item_preview" %(request_preview text)))))
+  ($dom/append row head)
+  ($dom/append row body_slot)
+  (if opened (fill))
+  row)
+
+# The whole request: a header per item, each body with its own chrome, and one
+# action that copies the exact text the model saw.
+(fn request_view [block : Any, on_copy : (Fn [Str] Nil), expanded : Bool,
+                  on_toggle : (Fn [Bool] Nil), text : Str,
+                  ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
+  (var items : (List Any) block/items)
+  (var id : Str (string_or block/id ""))
+  (var details ($dom/render `(details ^class_name "execution request"
+    ^open %expanded
+    ^on_toggle %(fn [event : Any] : Nil
+      (var opened : Bool event/current_target/open)
+      (on_toggle opened)))))
+  (var total 0)
+  (for item in items
+    (set total (+ total ($str/byte_size (string_or item/text "")))))
+  (var count ($size items))
+  (var noun (if (== count 1) "item" else "items"))
+  ($dom/append details
+    ($dom/render `(summary %$"Request · ${count} ${noun} · ${total} bytes")))
+  ($dom/append details ($dom/render `(button ^type "button" ^class_name "copy"
+    ^on_click %(fn [event : Any] : Nil (on_copy text)) "Copy whole request")))
+  (for item in items
+    ($dom/append details (request_item_view id item on_copy ^is_open is_open
+      ^on_item_toggle on_item_toggle)))
+  details)
+
+# What the text is, from the server's explicit hint or from detection. A reply
+# keeps the markdown renderer by default; only code-shaped replies change.
+(fn hinted_view_kind [block : Any, phase : Str, text : Str] : Str
+  (var view_kind : Str "")
+  (if ($present? block/view) (set view_kind (string_or block/view/kind "")))
+  (if (== view_kind "gene") (return "gene"))
+  (if (== view_kind "markdown") (return "markdown"))
+  (if (== view_kind "json") (return "json"))
+  (if (== phase "code") (return "gene"))
+  (if (== phase "command") (return (rendered_kind text)))
+  (if (== phase "reply")
+    (var found (rendered_kind text))
+    (if (|| (== found "gene") (== found "json")) (return found))
+    (return "markdown"))
+  "text")
+
+(fn command_summary [block : Any] : Str
+  (if (&& (== (status_text block/name) "repl") ($present? block/mode_instance))
+    (return "Result"))
+  "Command output")
+
+(fn gene_summary [block : Any] : Str
+  (var phase : Str block/phase)
+  (if (== phase "code") (return "Response"))
+  (if (== phase "item") (return "Gene"))
+  (if ($present? block/view) (return "Gene file"))
+  (if (== phase "command") (return "Gene"))
+  "Gene file")
+
+# One output body by kind. The chrome menu and the raw toggle both call this,
+# so a choice is a re-render and never a second renderer.
+(fn output_content [block : Any, kind : Str, text : Str, on_copy : (Fn [Str] Nil),
+                    expanded : Bool, on_toggle : (Fn [Bool] Nil),
+                    ^on_mount on_mount : Any = nil] : EventTarget
+  (var phase : Str block/phase)
+  (if (== kind "json") (return (json_output_view text)))
+  (if (== kind "markdown") (return (markdown_view text)))
+  (if (== kind "gene")
+    (return (execution_view ^on_mount on_mount text (gene_summary block) true
+              expanded on_copy on_toggle)))
+  (if (== phase "command")
+    (return (execution_view text (command_summary block) false true
+              on_copy on_toggle)))
+  ($dom/render `(div ^class_name "message_text" %text)))
+
+(fn raw_output [text : Str] : EventTarget
+  ($dom/render `(pre ^class_name "raw_output" %text)))
+
+# The chrome on a typed output: the kind label is a menu (Auto or an explicit
+# choice), Raw shows the original text, and Copy always copies it. The choice
+# is remembered per output id, so a transcript re-render keeps it.
+(fn output_chrome [block : Any, hinted : Str, text : Str, on_copy : (Fn [Str] Nil),
+                   expanded : Bool, on_toggle : (Fn [Bool] Nil),
+                   ^on_mount on_mount : Any = nil] : EventTarget
+  (var id : Str (string_or block/id ""))
+  (var chosen (chosen_output_kind id))
+  (var current : Str (if (== chosen "") "auto" else chosen))
+  (var kind (effective_output_kind current hinted))
+  (var raw false)
+  (var root ($dom/render `(div ^class_name "output_view")))
+  (var toolbar ($dom/render `(div ^class_name "output_chrome")))
+  (var body ($dom/render `(div ^class_name "output_body")))
+  (var raw_button ($dom/render `(button ^type "button" ^class_name "copy output_raw"
+    ^on_click %(fn [event : Any] : Nil
+      (var button : EventTarget event/current_target)
+      (set raw (! raw))
+      ($dom/clear body)
+      (if raw
+        ($dom/append body (raw_output text))
+        else
+        ($dom/append body
+          (output_content block (effective_output_kind current hinted) text
+            on_copy expanded on_toggle ^on_mount on_mount)))
+      ($dom/set_text button (if raw "Rendered" else "Raw")))
+    "Raw")))
+  (var menu ($dom/render `(select ^class_name "kind_menu" ^aria_label "Render as"
+    ^on_change %(fn [event : Any] : Nil
+      (var value : Str (string_or event/current_target/value "auto"))
+      (set current value)
+      (remember_output_kind id value)
+      (set raw false)
+      ($dom/clear body)
+      ($dom/append body
+        (output_content block (effective_output_kind value hinted) text
+          on_copy expanded on_toggle ^on_mount on_mount))
+      ($dom/set_text raw_button "Raw")))))
+  (for option in [["auto" $"Auto · ${(output_kind_title hinted)}"] ["json" "JSON"]
+                  ["gene" "Gene"] ["markdown" "Markdown"] ["text" "Text"]]
+    (var value : Str option/0)
+    (var label : Str option/1)
+    ($dom/append menu ($dom/render `(option ^value %value %label))))
+  (set menu/value current)
+  ($dom/append toolbar menu)
+  ($dom/append toolbar raw_button)
+  ($dom/append toolbar ($dom/render `(button ^type "button" ^class_name "copy output_copy"
+    ^on_click %(fn [event : Any] : Nil (on_copy text)) "Copy")))
+  ($dom/append root toolbar)
+  ($dom/append body (output_content block kind text on_copy expanded on_toggle ^on_mount on_mount))
+  ($dom/append root body)
+  root)
+
 (fn block_view [block : Any, provisional : Bool, on_copy : (Fn [Str] Nil),
                 expanded : Bool, on_toggle : (Fn [Bool] Nil),
                 ^source_text source_text : Any = nil, ^on_speak on_speak : Any = nil,
-                ^resolve_author resolve_author : Any = nil, ^on_execution on_execution : Any = nil] : EventTarget
+                ^resolve_author resolve_author : Any = nil, ^on_execution on_execution : Any = nil,
+                ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
   (var role : Str block/role)
   (var phase : Str block/phase)
   (var text : Str (if ($absent? source_text) block/text else source_text))
   (var label (if (== role "user") "User" else "Agent"))
   (var cls (if (== role "user") "message user" else "message agent"))
   (if provisional (set cls $"${cls} provisional"))
-  (var view_kind : Str "")
-  (if ($present? block/view) (set view_kind block/view/kind))
+  (var hinted (hinted_view_kind block phase text))
   (var content : EventTarget
     (if (== role "user")
       ($dom/render `(div ^class_name "message_text" %text))
-      elif (== view_kind "gene") (execution_view text "Gene file" true true on_copy on_toggle)
-      elif (== view_kind "markdown") (markdown_view text)
-      elif (== phase "command") (execution_view text (if (&& (== (status_text block/name) "repl")
-          ($present? block/mode_instance)) "Result" else "Command output") false true on_copy on_toggle)
-      elif (== phase "code") (execution_view ^on_mount on_execution text "Response" true expanded on_copy on_toggle)
-      elif (== phase "turn/request") (execution_view text "Request" false expanded on_copy on_toggle)
-      elif (== phase "reply") (markdown_view text)
-      else ($dom/render `(div ^class_name "message_text" %text))))
+      elif (== phase "turn/request")
+        (if ($present? block/items)
+          (request_view block on_copy expanded on_toggle text
+            ^is_open is_open ^on_item_toggle on_item_toggle)
+          else (execution_view text "Request" false expanded on_copy on_toggle))
+      elif (|| (== phase "command") (|| (== phase "code") (== phase "reply")))
+        (output_chrome block hinted text on_copy expanded on_toggle ^on_mount on_execution)
+      else (output_content block hinted text on_copy expanded on_toggle)))
   (var article : EventTarget
     ($dom/render
       `(article ^class_name %cls
@@ -169,7 +369,8 @@
         (fn [open : Bool] : Nil
           (if response (on_toggle $"collapsed/${id}" (! open)) else (on_toggle id open)))
         ^on_execution (fn [panel : EventTarget] : Nil
-          (responses .push {^id id ^panel panel}))))))
+          (responses .push {^id id ^panel panel}))
+        ^is_open is_open ^on_item_toggle on_toggle))))
   (if ($present? output_view)
     (var output : EventTarget output_view) ($dom/append content output))
   (for block in blocks
@@ -193,7 +394,8 @@
           on_copy
           (is_open id)
           (fn [open : Bool] : Nil
-            (on_toggle id open))))
+            (on_toggle id open))
+          ^is_open is_open ^on_item_toggle on_toggle))
     else
       (var render : (Fn [EventTarget Any] Nil) render_extra)
       (render content block)))

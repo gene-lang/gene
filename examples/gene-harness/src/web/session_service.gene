@@ -1,4 +1,5 @@
 (mod session_service)
+(import $output_kind/[detect])
 (import effective_config ^from "../runtime/settings_resolver")
 (import close_session_lifecycle open_session_lifecycle ^from "./observers")
 (import command_descriptors ^from "../runtime/command_identity")
@@ -292,6 +293,10 @@
     ^task_turns (?? payload/task_turns nil) ^task_root (?? payload/task_root nil)
     ^continuation_mode (?? payload/continuation_mode nil)
     ^patch_result (?? payload/result nil)
+    # The compact item index is present on events written after per-item
+    # rendering. An initial request's bubble shows the settled text, not
+    # `full`, so its index would not line up and is not passed on.
+    ^items (if (== payload/initial true) nil (?? payload/items nil))
     ^^durable})
 
 # Resolve only the cards named by the projected replies. The original card
@@ -396,6 +401,17 @@
   (let result ($thaw ($freeze_shallow record)))
   (result .put "display" (command_display record))
   result)
+
+(fn projected_command_view [record, text] : Any
+  # A stored `view` keeps the kind `/view` wrote. Everything else — `/run`,
+  # `/sh`, a page read before kinds existed — carries the kind detected here,
+  # so a page load is typed without the browser scanning every command again.
+  (var view (?? record/view nil))
+  (if ($present? view)
+    (if ($present? view/kind) (return view)))
+  (if (== text "") (return view))
+  (var found (detect text))
+  {^kind found/kind})
 
 (fn snapshot_job_current? [service, session : Str, version : Int] : Bool
   (&& (! service/closed/.get)
@@ -890,6 +906,7 @@
           ^!late
           ^order (?? record/started_ms 0)
           ^^durable}))
+    (var display (command_display record))
     (records .push
       {
         ^id $"${id}/${record/id}"
@@ -904,10 +921,10 @@
         ^mode_instance (?? record/mode_instance nil)
         ^name record/name
         ^raw record/raw
-        ^text (command_display record)
+        ^text display
         ^exit (?? record/exit nil)
         ^status record/status
-        ^view (?? record/view nil)
+        ^view (projected_command_view record display)
         ^order (?? record/started_ms 0)
         ^^durable}))
   (let rounds (round_state service/runtime/services/values/controller id))

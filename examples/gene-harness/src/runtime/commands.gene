@@ -205,10 +205,12 @@
         """
 [page truncated at byte limit]""")
       else page/text))
-  (CommandResult ^display text ^^attached ^view {^path relative ^kind (if ($str/ends_with? relative ".gene")
-    "gene"
-    elif ($str/ends_with? relative ".md") "markdown"
-    else "text") ^from first ^to page/to ^next page/next ^truncated page/truncated}))
+  # The extension decides what the page is, including a `.json` page, which
+  # used to come back as plain text. A page the viewer truncates keeps its
+  # extension hint: a shortened JSON page is still a JSON page to highlight.
+  (CommandResult ^display text ^^attached ^view {^path relative
+    ^kind ($output_kind/kind_for_path relative)
+    ^from first ^to page/to ^next page/next ^truncated page/truncated}))
 
 (fn shared_command_rows []
   [

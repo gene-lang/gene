@@ -4,7 +4,8 @@ import std/[algorithm, atomics, base64, dynlib, hashes, json, locks, math, monot
             options, osproc, sets, strtabs, strutils, tables, times, unicode]
 import ./[compiler, diagnostics, digest, equality, execution_limits, gir, keyindex, package, printer, reader, types,
           type_contracts]
-import ./[callable_reflection, error_analysis, gir_codec, native_errors, value_graph]
+import ./[callable_reflection, embedded_source, error_analysis, gir_codec,
+          native_errors, value_graph]
 import ./[import_spec, module_resolver]
 import ./io_lifecycle
 import ./pending_exception

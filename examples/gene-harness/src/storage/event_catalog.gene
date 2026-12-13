@@ -63,6 +63,20 @@
   (if ($present? payload/combine)
     (if_not (["replace" "append"] .contains? payload/combine)
       ($panic "turn/request combine must be replace or append")))
+  # The optional item index: id, header, origin and rendered byte length for
+  # each item `full` was joined from. Additive, so stored events without it
+  # keep working through the header-parsing fallback.
+  (if ($present? payload/items)
+    (if (!= ($head payload/items) List)
+      ($panic "turn/request items must be a list"))
+    (for item in payload/items
+      (require_event_fields item ["id" "header" "origin" "bytes"] "turn/request item")
+      (if (|| (!= ($head item/id) Str) (!= ($head item/header) Str)
+              (!= ($head item/origin) Str) (!= ($head item/bytes) Int)
+              (< item/bytes 0))
+        ($panic "turn/request item fields have the wrong shape"))
+      (if (&& ($present? item/inline) (!= ($head item/inline) Bool))
+        ($panic "turn/request item inline must be Bool"))))
   payload)
 
 (fn validate_turn_response_event [payload]

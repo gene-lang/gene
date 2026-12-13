@@ -1,0 +1,1007 @@
+(mod output_kind @doc "Classifies displayed text as JSON, Gene source, Markdown, or plain text.")
+
+# Detection is display-only: it reads bytes, never the evaluator, and a wrong
+# answer costs no more than looking plain. It is total (never raises on any
+# text), linear in the scanned prefix, and the same code answers on the VM and
+# in the browser.
+#
+#   (import $output_kind/[detect kind_for_path])
+#   (detect text ^path "notes.md")
+#   # a Detected value: ^kind "markdown", ^confidence "hint", ^reason "path"
+#
+# `^kind` is "json", "gene", "markdown" or "text"; `^confidence` is "hint",
+# "high", "medium" or "low"; `^reason` is a short code for tests. A caller
+# renders `high` and `medium` results, keeps `low` as plain text with a
+# "Render as markdown" action, and always offers the raw text.
+
+# ---------------------------------------------------------------------------
+# Values
+#
+# A detected kind is a value, not a Str: the caller needs the confidence too,
+# and the web profile checks a field read against the field's type where `Any`
+# would check nothing.
+# ---------------------------------------------------------------------------
+
+(type Detected ^props {^kind Str ^confidence Str ^reason Str}
+  @doc "What `detect` answered: `^kind` is `json`, `gene`, `markdown` or `text`, `^confidence` is `hint`, `high`, `medium` or `low`, and `^reason` is a short code for tests and debugging.")
+# The scanner's answer. `^start`/`^end` are byte offsets of the value.
+(type JsonScan ^props {^status Str ^start Int ^end Int}
+  @doc "The JSON scanner's answer: `^status` is `valid`, `partial`, `empty`, `invalid` or `blank`, and `^start`/`^end` are the byte range of the value.")
+# The Gene tokenizer's structural summary.
+(type GeneScan ^props
+  {^tokens (List Any)
+   ^balanced Bool
+   ^capped Bool
+   ^stray Bool
+   ^depth Int
+   ^forms Int
+   ^props Int
+   ^covered Int
+   ^text_bytes Int
+   ^head Str
+   ^head_kind Str}
+  @doc "The Gene tokenizer's structural summary: its tokens, bracket balance, form and `^prop` counts, the first form's head, and the bytes the scanned prefix covered.")
+
+# ---------------------------------------------------------------------------
+# Bytes
+#
+# Every JSON and Gene delimiter is ASCII, so byte indexing is safe. A Buffer U8
+# avoids the one-character-Str allocation per character a Str split makes.
+# ---------------------------------------------------------------------------
+
+
+(fn ^^private byte_at [bytes : (Buffer U8), index : Int, n : Int] : Int
+  (if (< index n) (bytes .get index) else -1))
+
+(fn ^^private space_byte? [c : Int] : Bool
+  (|| (== c 32) (== c 9) (== c 13) (== c 10)))
+
+(fn ^^private letter_byte? [c : Int] : Bool
+  (|| (&& (>= c 65) (<= c 90)) (&& (>= c 97) (<= c 122))))
+
+(fn ^^private digit_byte? [c : Int] : Bool (&& (>= c 48) (<= c 57)))
+
+(fn ^^private hex_byte? [c : Int] : Bool
+  (|| (digit_byte? c)
+      (&& (>= c 97) (<= c 102))
+      (&& (>= c 65) (<= c 70))))
+
+(fn ^^private skip_space [bytes : (Buffer U8), index : Int, n : Int] : Int
+  (var i index)
+  (while (&& (< i n) (space_byte? (bytes .get i))) (set i (+ i 1)))
+  i)
+
+(fn ^^private text_slice [text : Str, bytes : (Buffer U8), start : Int, finish : Int] : Str
+  # `$str/slice_bytes` refuses to start inside a UTF-8 sequence, and detection
+  # must be total even over bytes that are not valid UTF-8 (a mangled command
+  # result, a random probe). A token that starts on a continuation byte is
+  # copied from the buffer instead, which preserves its bytes exactly.
+  (if (>= start finish) (return ""))
+  (var boundary true)
+  (if (&& (< start bytes/.len)
+          (&& (>= (bytes .get start) 128) (< (bytes .get start) 192)))
+    (set boundary false))
+  (if boundary
+    (return ($str/slice_bytes text start (- finish start))))
+  (var part : (Buffer U8) ($buffer U8 (- finish start)))
+  (part .copy_from bytes start finish 0)
+  ($str/from_utf8 part))
+
+# ---------------------------------------------------------------------------
+# JSON
+#
+# One scanner decides JSON in every profile. `$json/parse` is not available in
+# the browser, and it allocates a whole value tree where detection needs one
+# answer. A result >= 0 is the byte index just past the value; -1 is invalid;
+# -2 is partial, meaning every byte so far is a prefix of valid JSON and the
+# text ends inside a value (truncated command output, an elided body).
+#
+# Bare scalars are not JSON: `42`, `true` and `"hi"` are valid JSON but far
+# more likely plain command output, so the top-level scan only admits an
+# object or an array. `{}` and `[]` alone report "empty" and stay text.
+# ---------------------------------------------------------------------------
+
+(fn ^^private json_string_end [bytes : (Buffer U8), start : Int, n : Int] : Int
+  # Reads a Str starting at its opening quote.
+  (var i (+ start 1))
+  (while (< i n)
+    (var c (bytes .get i))
+    (if (== c 34) (return (+ i 1)))
+    (if (== c 92)
+      (set i (+ i 1))
+      (if (>= i n) (return -2))
+      (var escaped (bytes .get i))
+      (if (== escaped 117)
+        # A \u escape is four hex digits. Digits missing at EOF are partial;
+        # any other byte is invalid.
+        (if (>= (+ i 4) n) (return -2))
+        (var k 1)
+        (while (<= k 4)
+          (if_not (hex_byte? (bytes .get (+ i k))) (return -1))
+          (set k (+ k 1)))
+        (set i (+ i 5))
+        elif (|| (== escaped 34) (== escaped 92) (== escaped 47)
+                 (== escaped 98) (== escaped 102) (== escaped 110)
+                 (== escaped 114) (== escaped 116))
+          (set i (+ i 1))
+          else (return -1))
+      elif (< c 32)
+        # A raw control byte may not appear in a JSON Str.
+        (return -1)
+      else (set i (+ i 1))))
+  -2)
+
+(fn ^^private json_number_end [bytes : (Buffer U8), start : Int, n : Int] : Int
+  (var i start)
+  (if (&& (< i n) (== (bytes .get i) 45)) (set i (+ i 1)))
+  (if (>= i n) (return -2))
+  (var c (bytes .get i))
+  (if (== c 48)
+    (set i (+ i 1))
+    elif (&& (>= c 49) (<= c 57))
+      (set i (+ i 1))
+      (while (&& (< i n) (digit_byte? (bytes .get i))) (set i (+ i 1)))
+      else (return -1))
+  (if (&& (< i n) (== (bytes .get i) 46))
+    (set i (+ i 1))
+    (if (>= i n) (return -2))
+    (if_not (digit_byte? (bytes .get i)) (return -1))
+    (while (&& (< i n) (digit_byte? (bytes .get i))) (set i (+ i 1))))
+  (if (&& (< i n) (|| (== (bytes .get i) 101) (== (bytes .get i) 69)))
+    (set i (+ i 1))
+    (if (&& (< i n) (|| (== (bytes .get i) 43) (== (bytes .get i) 45)))
+      (set i (+ i 1)))
+    (if (>= i n) (return -2))
+    (if_not (digit_byte? (bytes .get i)) (return -1))
+    (while (&& (< i n) (digit_byte? (bytes .get i))) (set i (+ i 1))))
+  i)
+
+(fn ^^private json_literal_end [text : Str, start : Int, n : Int, word : Str, size : Int] : Int
+  # `true`, `false` or `null`: the text either has the whole word, a prefix of
+  # it (partial), or something else (invalid).
+  (var available (- n start))
+  (var bytes : (Buffer U8) ($str/to_utf8 text))
+  (if (< available size)
+    (if ($str/starts_with? word (text_slice text bytes start n)) -2 else -1)
+    else (if (== (text_slice text bytes start (+ start size)) word) (+ start size) else -1)))
+
+(fn ^^private json_value_end [text : Str, bytes : (Buffer U8), start : Int, n : Int] : Int
+  # One flat loop with a stack of container codes, so a value costs no VM call.
+  # The state is what the text must say next: 0 a value, 1 after a value,
+  # 2 an object key. Stack codes: 1 object (fresh), 2 object (after a comma),
+  # 3 array (fresh), 4 array (after a comma).
+  (var stack : (Buffer U8) ($buffer U8 256))
+  (var top 0)
+  (var ctx 0)
+  (var i start)
+  (var state 0)
+  (loop
+    (set i (skip_space bytes i n))
+    (if (== state 0)
+      (do
+        (if (>= i n) (return -2))
+        (var c (bytes .get i))
+        (if (&& (== c 93) (&& (> top 0) (== ctx 3)))
+          (do
+            (set i (+ i 1))
+            (set top (- top 1))
+            (set state 1)
+            (if (> top 0) (set ctx (stack .get (- top 1)))))
+          elif (== c 123)
+            (do
+              (if (>= top 200) (return -1))
+              (stack .set top 1)
+              (set top (+ top 1))
+              (set ctx 1)
+              (set i (+ i 1))
+              (set state 2))
+          elif (== c 91)
+            (do
+              (if (>= top 200) (return -1))
+              (stack .set top 3)
+              (set top (+ top 1))
+              (set ctx 3)
+              (set i (+ i 1))
+              (set state 0))
+          elif (== c 34)
+            (do
+              (var after_string (json_string_end bytes i n))
+              (if (< after_string 0) (return after_string))
+              (set i after_string)
+              (set state 1))
+          elif (== c 116)
+            (do
+              (var after_true (json_literal_end text i n "true" 4))
+              (if (< after_true 0) (return after_true))
+              (set i after_true)
+              (set state 1))
+          elif (== c 102)
+            (do
+              (var after_false (json_literal_end text i n "false" 5))
+              (if (< after_false 0) (return after_false))
+              (set i after_false)
+              (set state 1))
+          elif (== c 110)
+            (do
+              (var after_null (json_literal_end text i n "null" 4))
+              (if (< after_null 0) (return after_null))
+              (set i after_null)
+              (set state 1))
+          elif (|| (== c 45) (digit_byte? c))
+            (do
+              (var after_number (json_number_end bytes i n))
+              (if (< after_number 0) (return after_number))
+              (set i after_number)
+              (set state 1))
+          else (return -1)))
+      elif (== state 2)
+        (do
+          (if (>= i n) (return -2))
+          (var c (bytes .get i))
+          (if (&& (== c 125) (&& (> top 0) (== ctx 1)))
+            (do
+              (set i (+ i 1))
+              (set top (- top 1))
+              (set state 1)
+              (if (> top 0) (set ctx (stack .get (- top 1)))))
+            elif (== c 34)
+              (do
+                (var after_key (json_string_end bytes i n))
+                (if (< after_key 0) (return after_key))
+                (set i (skip_space bytes after_key n))
+                (if (>= i n) (return -2))
+                (if (!= (bytes .get i) 58) (return -1))
+                (set i (+ i 1))
+                (set state 0))
+              else (return -1)))
+      else
+        (do
+          (if (== top 0)
+            (return (if (>= i n) i else -1)))
+        (if (>= i n) (return -2))
+        (var c (bytes .get i))
+        (if (|| (== ctx 3) (== ctx 4))
+          (if (== c 44)
+            (do
+              (set i (+ i 1))
+              (stack .set (- top 1) 4)
+              (set ctx 4)
+              (set state 0))
+            elif (== c 93)
+              (do
+                (set i (+ i 1))
+                (set top (- top 1))
+                (set state 1)
+                (if (> top 0) (set ctx (stack .get (- top 1)))))
+              else (return -1))
+          else
+          (if (== c 44)
+            (do
+              (set i (+ i 1))
+              (stack .set (- top 1) 2)
+              (set ctx 2)
+              (set state 2))
+            elif (== c 125)
+              (do
+                (set i (+ i 1))
+                (set top (- top 1))
+                (set state 1)
+                (if (> top 0) (set ctx (stack .get (- top 1)))))
+              else (return -1))))))
+  # Unreachable: every loop exit returns; the web profile still types the
+  # loop as Nil, so the function needs an Int last expression.
+  -1)
+
+(fn ^^private json_empty_container? [bytes : (Buffer U8), start : Int, finish : Int] : Bool
+  # `{}` and `[]`, with or without space inside: valid JSON, but too ambiguous
+  # to style without a hint.
+  (var i (+ start 1))
+  (while (< i (- finish 1))
+    (if_not (space_byte? (bytes .get i)) (return false))
+    (set i (+ i 1)))
+  true)
+
+(fn ^^private json_scan_bytes [text : Str, bytes : (Buffer U8)] : JsonScan
+  (var n bytes/.len)
+  # The same cap the live-output store keeps, so a huge page costs one bounded
+  # scan. A value that does not finish inside the cap reports "partial".
+  (var limit (if (> n 262144) 262144 else n))
+  (var i 0)
+  # A leading UTF-8 BOM is not part of the JSON value.
+  (if (&& (>= n 3) (== (bytes .get 0) 239) (== (bytes .get 1) 187) (== (bytes .get 2) 191))
+    (set i 3))
+  (set i (skip_space bytes i n))
+  (if (>= i n) (return (JsonScan ^status "blank" ^start i ^end i)))
+  (var first (bytes .get i))
+  (if (&& (!= first 123) (!= first 91))
+    (return (JsonScan ^status "invalid" ^start i ^end i)))
+  (var finish (json_value_end text bytes i limit))
+  (if (== finish -2) (return (JsonScan ^status "partial" ^start i ^end limit)))
+  (if (< finish 0) (return (JsonScan ^status "invalid" ^start i ^end i)))
+  (if (< (skip_space bytes finish limit) limit)
+    (return (JsonScan ^status "invalid" ^start i ^end finish)))
+  (if (json_empty_container? bytes i finish)
+    (return (JsonScan ^status "empty" ^start i ^end finish)))
+  (JsonScan ^status "valid" ^start i ^end finish))
+
+(fn json_scan [text : Str] : JsonScan
+  @doc "Classifies a whole text as JSON and returns a JsonScan: `valid`, `partial`, `empty`, `invalid` or `blank`, with the byte range of the value. Never raises."
+  # `^status` is the answer; `^start`/`^end` locate the value for a renderer.
+  (json_scan_bytes text ($str/to_utf8 text)))
+
+(fn json_lines_scan [text : Str] : Bool
+  @doc "True when `text` is JSON Lines: at least two non-empty lines, each one a valid JSON object or array. A text over the 256 KB cap is false. Never raises."
+  (if (> ($str/byte_size text) 262144) (return false))
+  (var seen 0)
+  (for line in ($str/split text "\n")
+    (var trimmed ($str/trim line))
+    (if (== trimmed "") (continue))
+    (var first ($str/slice_bytes trimmed 0 1))
+    (if (! (|| (== first "{") (== first "[")))
+      (return false))
+    (var scan (json_scan trimmed))
+    (if (!= scan/status "valid") (return false))
+    (set seen (+ seen 1)))
+  (>= seen 2))
+
+(fn json_tokens [text : Str] : (List Any)
+  @doc "Returns the `{^kind ^text}` token stream a JSON renderer uses: `property` for an object key, `string`, `number`, `literal` for true/false/null, and `punctuation`; whitespace runs have kind "". The tokens concatenate back to the original text, and a text over the 64 KB cap is one plain token. Never raises."
+  (var out : (List Any) [])
+  # One flat pass over the same boundary functions the scanner uses, so a key
+  # or a string ends where the detector says it ends.
+  (if (> ($str/byte_size text) 65536)
+    (return [{^kind "" ^text text}]))
+  (var bytes : (Buffer U8) ($str/to_utf8 text))
+  (var n bytes/.len)
+  (var i 0)
+  (while (< i n)
+    (var c (bytes .get i))
+    (if (space_byte? c)
+      (do
+        (var start i)
+        (while (&& (< i n) (space_byte? (bytes .get i))) (set i (+ i 1)))
+        (out .push {^kind "" ^text (text_slice text bytes start i)}))
+      elif (|| (== c 123) (== c 125) (== c 91) (== c 93) (== c 44) (== c 58))
+        (do
+          (out .push {^kind "punctuation" ^text (text_slice text bytes i (+ i 1))})
+          (set i (+ i 1)))
+      elif (== c 34)
+        (do
+          (var finish (json_string_end bytes i n))
+          # A cut or broken string keeps all its bytes; the tail is one token.
+          (if (< finish 0) (set finish n))
+          (var after (skip_space bytes finish n))
+          (var is_key (&& (< after n) (== (bytes .get after) 58)))
+          (out .push {^kind (if is_key "property" else "string")
+                      ^text (text_slice text bytes i finish)})
+          (set i finish))
+      elif (|| (== c 45) (digit_byte? c))
+        (do
+          (var finish (json_number_end bytes i n))
+          (if (== finish -2) (set finish n))
+          (if (< finish 0) (set finish (+ i 1)))
+          (out .push {^kind "number" ^text (text_slice text bytes i finish)})
+          (set i finish))
+      elif (|| (== c 116) (== c 102) (== c 110))
+        (do
+          (var finish (+ i 1))
+          (while (&& (< finish n) (letter_byte? (bytes .get finish)))
+            (set finish (+ finish 1)))
+          (out .push {^kind "literal" ^text (text_slice text bytes i finish)})
+          (set i finish))
+      else
+        # A byte the grammar never puts here stays visible rather than being
+        # dropped from what the user copied.
+        (do
+          (out .push {^kind "" ^text (text_slice text bytes i (+ i 1))})
+          (set i (+ i 1)))))
+  out)
+
+(fn ^^private json_significant [tokens : (List Any), index : Int] : Int
+  # The next non-whitespace token at or after `index`, or -1.
+  (var k index)
+  (while (< k tokens/.size)
+    (var kind : Str tokens/%k/kind)
+    (if (!= kind "") (return k))
+    (set k (+ k 1)))
+  -1)
+
+(fn json_format [text : Str] : Str
+  @doc "Re-indents a valid JSON text with two spaces per level, from the token stream, so key order and number spelling stay exactly as written. A text that is not valid JSON, or is over the 64 KB cap, comes back unchanged."
+  (var scan (json_scan text))
+  (if (!= scan/status "valid") (return text))
+  (if (> ($str/byte_size text) 65536) (return text))
+  (var tokens (json_tokens text))
+  (var parts : (List Str) [])
+  # Indents are grown once each and reused.
+  (var indents : (List Str) [""])
+  (var depth 0)
+  (var packed false)   # the previous opener closes immediately: no newline
+  (var k 0)
+  (while (< k tokens/.size)
+    (var token tokens/%k)
+    (var kind : Str token/kind)
+    (var body : Str token/text)
+    (set k (+ k 1))
+    (if (== kind "")
+      (continue))
+    (if (== kind "punctuation")
+      (if (== body ":")
+        (parts .push ": ")
+        elif (== body ",")
+          (do
+            (parts .push ",")
+            (parts .push "\n")
+            (while (< indents/.size (+ depth 1))
+              (indents .push $"${indents/-1}  "))
+            (parts .push indents/%depth))
+        elif (|| (== body "{") (== body "["))
+          (do
+            (parts .push body)
+            (set depth (+ depth 1))
+            (var next (json_significant tokens k))
+            (var closer (if (== body "{") "}" else "]"))
+            (var next_body "")
+            (if (>= next 0)
+              (do
+                (var next_token : Any tokens/%next)
+                (var next_text : Str next_token/text)
+                (set next_body next_text)))
+            (if (== next_body closer)
+              (set packed true)
+              else
+              (do
+                (set packed false)
+                (parts .push "\n")
+                (while (< indents/.size (+ depth 1))
+                  (indents .push $"${indents/-1}  "))
+                (parts .push indents/%depth))))
+        elif (|| (== body "}") (== body "]"))
+          (do
+            (set depth (- depth 1))
+            (if (! packed)
+              (do
+                (parts .push "\n")
+                (parts .push indents/%depth)))
+            (set packed false)
+            (parts .push body))
+        else
+          (parts .push body))
+      else
+        (parts .push body)))
+  ($str/join parts ""))
+
+# ---------------------------------------------------------------------------
+# Gene source
+#
+# The browser has no Gene reader, so Gene detection is lexical in every
+# profile. This is the tokenizer the Harness highlighter used, moved here and
+# made byte-based, with bracket depth added. It tracks a stack of expected
+# closers so a mismatched `(]` is stray rather than balanced.
+#
+# A text is Gene when balanced parenthesized forms cover most of its
+# non-comment bytes and the first form says something only Gene says: a head
+# form keyword such as `fn` or `match`, or a constructor with `^props`.
+# Whitespace runs are tokens too, with kind "", so a renderer can put the exact
+# original text back.
+# ---------------------------------------------------------------------------
+
+(fn ^^private atom_end_byte? [c : Int] : Bool
+  (|| (== c -1) (space_byte? c)
+      (== c 40) (== c 41) (== c 91) (== c 93) (== c 123) (== c 125)
+      (== c 34) (== c 39) (== c 96) (== c 44) (== c 59) (== c 35)))
+
+(fn ^^private punctuation_byte? [c : Int] : Bool
+  (|| (== c 40) (== c 41) (== c 91) (== c 93) (== c 123) (== c 125)
+      (== c 58) (== c 44) (== c 59) (== c 96) (== c 37)))
+
+(fn ^^private member? [words : Str, word : Str] : Bool
+  ($str/contains? words $" ${word} "))
+
+(fn ^^private form_keyword? [word : Str] : Bool
+  (member? " fn var set do if if_not if_present elif else match when while loop repeat for in break continue macro type enum ctor protocol impl derive message try catch ensure fail panic quote quasiquote select env eval mod ns import import_impl yield scope supervisor spawn await return " word))
+
+(fn ^^private number_token? [bytes : (Buffer U8), start : Int, finish : Int] : Bool
+  # The tokenizer's number test. It reads bytes, so an identifier is never
+  # built just to be rejected.
+  (var i (if (&& (< start finish) (== (bytes .get start) 45)) (+ start 1) else start))
+  (if (&& (< (+ i 1) finish) (== (bytes .get i) 48) (== (bytes .get (+ i 1)) 120))
+    # 0x... hex.
+    (set i (+ i 2))
+    (if (== i finish) (return false))
+    (while (< i finish)
+      (if_not (hex_byte? (bytes .get i)) (return false))
+      (set i (+ i 1)))
+    (return true))
+  (var digits 0)
+  (while (&& (< i finish) (digit_byte? (bytes .get i)))
+    (set digits (+ digits 1))
+    (set i (+ i 1)))
+  (if (&& (< i finish) (== (bytes .get i) 46))
+    (set i (+ i 1))
+    (while (&& (< i finish) (digit_byte? (bytes .get i)))
+      (set digits (+ digits 1))
+      (set i (+ i 1))))
+  (if (== digits 0) (return false))
+  (if (&& (< i finish) (|| (== (bytes .get i) 101) (== (bytes .get i) 69)))
+    (set i (+ i 1))
+    (if (&& (< i finish) (|| (== (bytes .get i) 43) (== (bytes .get i) 45)))
+      (set i (+ i 1)))
+    (var exponent_start i)
+    (while (&& (< i finish) (digit_byte? (bytes .get i))) (set i (+ i 1)))
+    (if (== i exponent_start) (return false)))
+  (== i finish))
+
+(fn ^^private literal_atom? [bytes : (Buffer U8), start : Int, finish : Int] : Bool
+  # `true`, `false`, `nil`, `self`, `_` by their bytes, so a common atom never
+  # builds a Str just to be compared with five words.
+  (var n (- finish start))
+  (if (== n 1) (return (== (bytes .get start) 95)))
+  (if (== n 3)
+    (return (&& (== (bytes .get start) 110)
+                (== (bytes .get (+ start 1)) 105)
+                (== (bytes .get (+ start 2)) 108))))
+  (if (== n 4)
+    (return (|| (&& (== (bytes .get start) 116)
+                    (== (bytes .get (+ start 1)) 114)
+                    (== (bytes .get (+ start 2)) 117)
+                    (== (bytes .get (+ start 3)) 101))
+                (&& (== (bytes .get start) 115)
+                    (== (bytes .get (+ start 1)) 101)
+                    (== (bytes .get (+ start 2)) 108)
+                    (== (bytes .get (+ start 3)) 102)))))
+  (if (== n 5)
+    (return (&& (== (bytes .get start) 102)
+                (== (bytes .get (+ start 1)) 97)
+                (== (bytes .get (+ start 2)) 108)
+                (== (bytes .get (+ start 3)) 115)
+                (== (bytes .get (+ start 4)) 101))))
+  false)
+
+(fn ^^private operator_atom? [bytes : (Buffer U8), start : Int, finish : Int] : Bool
+  # The reader's operator keywords, by bytes.
+  (var n (- finish start))
+  (var a (bytes .get start))
+  (if (== n 1)
+    (return (|| (== a 43) (== a 45) (== a 42) (== a 47) (== a 37) (== a 61)
+                (== a 60) (== a 62) (== a 33) (== a 126) (== a 58))))
+  (if (== n 2)
+    (var b (bytes .get (+ start 1)))
+    (return (|| (&& (== a 61) (== b 61))
+                (&& (== a 33) (== b 61))
+                (&& (== a 60) (== b 61))
+                (&& (== a 62) (== b 61))
+                (&& (== a 38) (== b 38))
+                (&& (== a 124) (== b 124))
+                (&& (== a 63) (== b 63))
+                (&& (== a 45) (== b 62))
+                (&& (== a 61) (== b 62)))))
+  (&& (== n 3) (== a 46)
+      (== (bytes .get (+ start 1)) 46)
+      (== (bytes .get (+ start 2)) 46)))
+
+(fn ^^private atom_kind [text : Str, bytes : (Buffer U8), start : Int, finish : Int, head : Bool] : Str
+  (var first (bytes .get start))
+  (if (|| (== first 94) (== first 64)) (return "property"))
+  (if (literal_atom? bytes start finish) (return "literal"))
+  (if (operator_atom? bytes start finish) (return "keyword"))
+  (if (number_token? bytes start finish) (return "number"))
+  (if (&& head (form_keyword? (text_slice text bytes start finish))) (return "keyword"))
+  (if (&& (>= first 65) (<= first 90)) (return "type"))
+  (if (|| head (== first 36) (== first 46)) (return "callable"))
+  "")
+
+(fn ^^private gene_lex_bytes [text : Str, bytes : (Buffer U8), tokens : Bool] : GeneScan
+  # Tokenizes the scanned prefix and reports its structure. `^tokens` carries
+  # `{^kind ^text}` items and round-trips the text; a detector passes
+  # `^tokens false`, because the structure it needs costs no token objects.
+  # A prefix over 64 KB or 4096 tokens stops early and reports `^capped`, which
+  # caps confidence at "medium". Never raises.
+  (var out : (List Any) [])
+  (var n bytes/.len)
+  (var limit (if (> n 65536) 65536 else n))
+  (var i 0)
+  (var head false)
+  (var seen_significant false)
+  (var expect_head false)
+  (var head_text "")
+  (var head_kind "")
+  # Expected closers, as byte codes. A (Buffer U8) is a fixed-size vector both
+  # backends give get and set, so matching stays O(1) per token.
+  (var stack : (Buffer U8) ($buffer U8 512))
+  (var stack_top 0)
+  (var forms 0)
+  (var props 0)
+  (var covered 0)
+  (var text_bytes 0)
+  (var stray false)
+  (var capped false)
+  (var count 0)
+  (while (&& (< i limit) (< count 4096))
+    (set count (+ count 1))
+    (var start i)
+    (var was_head head)
+    (var c (bytes .get i))
+    (var next (byte_at bytes (+ i 1) n))
+    (var kind "")
+    (var blank false)
+    (if (space_byte? c)
+      (set blank true)
+      (set i (+ i 1))
+      (while (&& (< i n) (space_byte? (bytes .get i))) (set i (+ i 1)))
+      elif (&& (== c 35) (|| (space_byte? next) (== next -1) (== next 33)))
+        # A line comment runs to the end of its line.
+        (set kind "comment")
+        (while (&& (< i n) (!= (bytes .get i) 10)) (set i (+ i 1)))
+      elif (&& (== c 35) (== next 60))
+        # A #< ... ># block comment nests.
+        (set kind "comment")
+        (var comment_depth 1)
+        (set i (+ i 2))
+        (while (&& (< i n) (> comment_depth 0))
+          (var pair_a (bytes .get i))
+          (var pair_b (byte_at bytes (+ i 1) n))
+          (if (&& (== pair_a 35) (== pair_b 60))
+            (set comment_depth (+ comment_depth 1))
+            (set i (+ i 2))
+            elif (&& (== pair_a 62) (== pair_b 35))
+              (set comment_depth (- comment_depth 1))
+              (set i (+ i 2))
+              else (set i (+ i 1))))
+      elif (&& (== c 35) (== next 95))
+        # A #_ datum comment: the marker is a comment token of its own.
+        (set kind "comment")
+        (set i (+ i 2))
+      elif (|| (== c 34) (== c 39)
+               (&& (|| (== c 36) (== c 35)) (== next 34)))
+        (set kind "string")
+        (var regex (== c 35))
+        (if (|| (== c 36) regex) (set i (+ i 1)))
+        (var quote (bytes .get i))
+        (var width (if (&& (== quote 34)
+                           (&& (== (byte_at bytes (+ i 1) n) 34)
+                               (== (byte_at bytes (+ i 2) n) 34))) 3 else 1))
+        (set i (+ i width))
+        (while (< i n)
+          (if (== (bytes .get i) 92)
+            (set i (+ i 1))
+            (if (< i n) (set i (+ i 1)))
+            elif (&& (== (bytes .get i) quote)
+                     (|| (== width 1)
+                         (&& (== (byte_at bytes (+ i 1) n) quote)
+                             (== (byte_at bytes (+ i 2) n) quote))))
+              (set i (+ i width))
+              (break)
+              else (set i (+ i 1))))
+        (if regex
+          (while (&& (< i n) (letter_byte? (bytes .get i))) (set i (+ i 1))))
+        (set head false)
+      elif (&& (== c 35) (|| (== next 40) (== next 91) (== next 123) (== next 64)))
+        # #( #[ #{ #@ are two-byte punctuation.
+        (set kind "punctuation")
+        (set i (+ i 2))
+        (set head (|| (== next 40) (== next 64)))
+      elif (punctuation_byte? c)
+        (set kind "punctuation")
+        (set i (+ i 1))
+        (set head (== c 40))
+      else
+        (set i (+ i 1))
+        # A byte literal is #B#, #B16# or #B64#, all one number token.
+        (var bytes_literal false)
+        (if (&& (== c 35) (== next 66))
+          (while (&& (< i n) (! (atom_end_byte? (bytes .get i)))) (set i (+ i 1)))
+          (var prefix (text_slice text bytes start i))
+          (if (&& (== (byte_at bytes i n) 35)
+                  (member? " #B #B16 #B64 " prefix))
+            (set bytes_literal true)
+            else (set i (+ i 1))))
+        (while (&& (< i n) (! (atom_end_byte? (bytes .get i)))) (set i (+ i 1)))
+        (set kind (if bytes_literal "number"
+                      else (atom_kind text bytes start i head)))
+        (set head false))
+    (var significant (&& (! blank) (!= kind "comment")))
+    (var atom_head (&& was_head (|| (== kind "keyword") (== kind "type")
+                                    (== kind "callable"))))
+    (if significant
+      (do
+        (set text_bytes (+ text_bytes (- i start)))
+        (if (> stack_top 0) (set covered (+ covered (- i start))))
+        (if (&& (== kind "property") (> stack_top 0)) (set props (+ props 1)))))
+    (if (&& expect_head significant)
+      (do
+        (if atom_head
+          (do (set head_text (text_slice text bytes start i)) (set head_kind kind)))
+        (set expect_head false)))
+    (if (&& significant (! seen_significant))
+      (do
+        (set seen_significant true)
+        (if (|| (== c 40) (&& (== c 35) (== next 40)))
+          (set expect_head true))))
+    (if (== kind "punctuation")
+      (if (|| (== c 40) (&& (== c 35) (== next 40)))
+          (do (stack .set stack_top 41) (set stack_top (+ stack_top 1))
+              (set forms (+ forms 1)))
+        elif (|| (== c 91) (&& (== c 35) (== next 91)))
+          (do (stack .set stack_top 93) (set stack_top (+ stack_top 1)))
+        elif (|| (== c 123) (&& (== c 35) (== next 123)))
+          (do (stack .set stack_top 125) (set stack_top (+ stack_top 1)))
+        elif (|| (== c 41) (== c 93) (== c 125))
+          (if (== stack_top 0)
+            (set stray true)
+            elif (!= (stack .get (- stack_top 1)) c)
+              (set stray true)
+              else (set stack_top (- stack_top 1)))))
+    (if tokens (out .push {^kind kind ^text (text_slice text bytes start i)})))
+  (if (< i n) (set capped true))
+  (if (>= count 4096) (set capped true))
+  (if (< i n)
+    (out .push {^kind "" ^text (text_slice text bytes i n)}))
+  (GeneScan ^tokens out
+    ^balanced (&& (! stray) (== stack_top 0))
+    ^capped capped
+    ^stray stray
+    ^depth stack_top
+    ^forms forms
+    ^props props
+    ^covered covered
+    ^text_bytes text_bytes
+    ^head head_text
+    ^head_kind head_kind))
+
+(fn gene_lex [text : Str, ^tokens tokens : Bool = true] : GeneScan
+  @doc "Tokenizes a text and reports its structure as a GeneScan. `^tokens false` skips the token objects a detector does not need; a prefix over 64 KB or 4096 tokens stops early and reports `capped`. Never raises."
+  (gene_lex_bytes text ($str/to_utf8 text) tokens))
+
+(fn gene_tokens [text : Str] : (List Any)
+  @doc "Returns the `{^kind ^text}` token stream a highlighter renders; the tokens concatenate back to the original text. A block over the tokenizer's size cap is one plain token."
+  (if (> ($str/byte_size text) 65536)
+    (return [{^kind "" ^text text}]))
+  (var scan (gene_lex_bytes text ($str/to_utf8 text) true))
+  scan/tokens)
+
+(fn ^^private gene_detection [text : Str, bytes : (Buffer U8)] : Detected
+  (var scan (gene_lex_bytes text bytes false))
+  (if (== scan/forms 0)
+    (return (Detected ^kind "text" ^confidence "high" ^reason "no_forms")))
+  (var strong (|| (&& (== scan/head_kind "keyword") (form_keyword? scan/head))
+                  (&& (== scan/head_kind "type") (> scan/props 0))))
+  (var covers (&& (> scan/text_bytes 0)
+                  (>= (* scan/covered 100) (* scan/text_bytes 70))))
+  (var score 0)
+  (if strong (set score (+ score 3)))
+  (if (> scan/props 0) (set score (+ score 1)))
+  (if (== scan/head_kind "callable") (set score (+ score 1)))
+  (if covers (set score (+ score 1)))
+  (if (< score 2)
+    (return (Detected ^kind "text" ^confidence "high" ^reason "weak")))
+  (if (&& scan/balanced (! scan/capped) (>= score 3))
+    (return (Detected ^kind "gene" ^confidence "high" ^reason "balanced_forms")))
+  (if scan/capped
+    (return (Detected ^kind "gene" ^confidence "medium" ^reason "capped")))
+  (Detected ^kind "gene"
+    ^confidence "medium"
+    ^reason (if scan/balanced "forms" else "unbalanced")))
+
+# ---------------------------------------------------------------------------
+# Markdown
+#
+# Markdown is permissive, so one weak signal is never enough. Signals are
+# scored over the first 200 lines or 8 KB. Score 4 or more is "high", 3 is
+# "medium", 2 is "low": a low answer stays plain text with a one-click way to
+# render it, so a lone `# Title` (also a shell or Gene comment) never renders
+# as a document by itself.
+# ---------------------------------------------------------------------------
+
+(fn ^^private fence_line? [line : Str] : Bool
+  (|| ($str/starts_with? line "```") ($str/starts_with? line "~~~")))
+
+(fn ^^private heading_line? [bytes : (Buffer U8)] : Bool
+  # 1-6 `#`, then a space, then text.
+  (var n bytes/.len)
+  (var hashes 0)
+  (while (&& (< hashes n) (< hashes 6) (== (bytes .get hashes) 35))
+    (set hashes (+ hashes 1)))
+  (&& (> hashes 0)
+      (< (+ hashes 1) n)
+      (== (bytes .get hashes) 32)
+      (> n (+ hashes 1))))
+
+(fn ^^private table_separator? [bytes : (Buffer U8)] : Bool
+  # A `---|---` row: dashes and colons, at least one pipe, nothing else.
+  (var n bytes/.len)
+  (if (== n 0) (return false))
+  (var i 0)
+  (var dashes 0)
+  (var pipes 0)
+  (while (< i n)
+    (var c (bytes .get i))
+    (if (== c 45) (set dashes (+ dashes 1)))
+    (if (== c 124) (set pipes (+ pipes 1)))
+    (if (&& (!= c 45) (!= c 124) (!= c 58) (!= c 32)) (return false))
+    (set i (+ i 1)))
+  (&& (> dashes 0) (> pipes 0)))
+
+(fn ^^private ordered_item? [bytes : (Buffer U8)] : Bool
+  (var n bytes/.len)
+  (var digits 0)
+  (while (&& (< digits n) (digit_byte? (bytes .get digits)))
+    (set digits (+ digits 1)))
+  (&& (> digits 0) (<= (+ digits 2) n)
+      (== (bytes .get digits) 46)
+      (== (bytes .get (+ digits 1)) 32)))
+
+(fn ^^private list_line? [line : Str, bytes : (Buffer U8)] : Bool
+  (|| ($str/starts_with? line "- ")
+      ($str/starts_with? line "* ")
+      ($str/starts_with? line "+ ")
+      (ordered_item? bytes)))
+
+(fn ^^private rule_line? [bytes : (Buffer U8)] : Bool
+  (var n bytes/.len)
+  (if (< n 3) (return false))
+  (var first (bytes .get 0))
+  (if (&& (!= first 45) (!= first 42) (!= first 95)) (return false))
+  (var i 1)
+  (while (< i n)
+    (if (!= (bytes .get i) first) (return false))
+    (set i (+ i 1)))
+  true)
+
+(fn ^^private markdown_detection [text : Str] : Detected
+  (var size ($str/byte_size text))
+  (var prefix (if (> size 8192) ($str/slice_bytes text 0 8192) else text))
+  (var lines ($str/split prefix "\n"))
+  (var count lines/.size)
+  (var score 0)
+  (var heading false)
+  (var fence false)
+  (var table false)
+  (var links false)
+  (var quote false)
+  (var inline_code false)
+  (var bold false)
+  (var rule false)
+  (var list_run 0)
+  (var list_max 0)
+  (var previous_pipe false)
+  (var index 0)
+  (while (&& (< index count) (< index 200))
+    (var line ($str/trim lines/%index))
+    (if (!= line "")
+      (do
+        (var line_bytes : (Buffer U8) ($str/to_utf8 line))
+        (var fenced (fence_line? line))
+        (if fenced (set fence true))
+        (if (heading_line? line_bytes) (set heading true))
+        (if (&& (table_separator? line_bytes) previous_pipe) (set table true))
+        (if (list_line? line line_bytes)
+          (set list_run (+ list_run 1))
+          else (set list_run 0))
+        (if (> list_run list_max) (set list_max list_run))
+        (if (&& ($str/contains? line "](") ($str/contains? line "[")) (set links true))
+        (if ($str/starts_with? line "> ") (set quote true))
+        (if (&& (! fenced) ($str/contains? line "`")) (set inline_code true))
+        (if (&& (! fenced) ($str/contains? line "**")) (set bold true))
+        (if (rule_line? line_bytes) (set rule true))
+        (set previous_pipe ($str/contains? line "|"))))
+    (set index (+ index 1)))
+  (if fence (set score (+ score 3)))
+  (if heading (set score (+ score 2)))
+  (if table (set score (+ score 3)))
+  (if (>= list_max 2) (set score (+ score 2)))
+  (if links (set score (+ score 2)))
+  (if quote (set score (+ score 1)))
+  (if inline_code (set score (+ score 1)))
+  (if bold (set score (+ score 1)))
+  (if rule (set score (+ score 1)))
+  (if (< score 2)
+    (return (Detected ^kind "text" ^confidence "high" ^reason "too_weak")))
+  (Detected ^kind "markdown"
+    ^confidence (if (>= score 4) "high" elif (== score 3) "medium" else "low")
+    ^reason (if (>= score 4) "signals" elif (== score 3) "signal" else "weak")))
+
+# ---------------------------------------------------------------------------
+# Hints
+# ---------------------------------------------------------------------------
+
+(fn ^^private known_kind [value : Str] : Str
+  (match ($str/lower ($str/trim value))
+    when "json" "json"
+    when "gene" "gene"
+    when "markdown" "markdown"
+    when "md" "markdown"
+    when "text" "text"
+    when "plain" "text"
+    else ""))
+
+(fn kind_for_path [path : Str] : Str
+  @doc "Maps a path's extension to a kind: `.json` and `.jsonc` are `json`, `.gene` is `gene`, `.md` and `.markdown` are `markdown`, and anything else is `text`."
+  (var segments ($str/split path "/"))
+  (var name segments/-1)
+  (var parts ($str/split name "."))
+  (if (< parts/.size 2) (return "text"))
+  (match ($str/lower parts/-1)
+    when "json" "json"
+    when "jsonc" "json"
+    when "gene" "gene"
+    when "md" "markdown"
+    when "markdown" "markdown"
+    else "text"))
+
+(fn kind_for_fence [language : Str] : Str
+  @doc "Maps a fenced block's language to a kind, or returns an empty Str for a language it does not know, which leaves the body to `code_kind`."
+  (match ($str/lower ($str/trim language))
+    when "json" "json"
+    when "jsonc" "json"
+    when "gene" "gene"
+    when "md" "markdown"
+    when "markdown" "markdown"
+    else ""))
+
+(fn code_kind [text : Str] : Str
+  @doc "Classifies a code body with no language label: `json` or `gene`, and an empty Str when neither is convincing. Markdown is never a code body."
+  (var bytes : (Buffer U8) ($str/to_utf8 text))
+  (var json (json_scan_bytes text bytes))
+  (if (== json/status "valid") (return "json"))
+  (var scanned (gene_detection text bytes))
+  (if (== scanned/kind "gene") (return "gene"))
+  "")
+
+# ---------------------------------------------------------------------------
+# detect
+# ---------------------------------------------------------------------------
+
+(fn detect [text : Str, ^hint hint : Str = "", ^path path : Str = ""] : Detected
+  @doc "Classifies the text an output is about to show: an explicit `^hint` first, then a `^path` extension, then strict JSON, Gene's lexical structure, and Markdown's weighted signals. Never raises, and never reads or evaluates the text."
+  (if (!= hint "")
+    (var hinted (known_kind hint))
+    (if (!= hinted "")
+      (return (Detected ^kind hinted ^confidence "hint" ^reason "explicit"))))
+  (if (!= path "")
+    (var typed (kind_for_path path))
+    (if (!= typed "text")
+      (return (Detected ^kind typed ^confidence "hint" ^reason "path"))))
+  # One byte view for the whole decision. Cheap rejections come first: a text
+  # that cannot begin a JSON value, a Gene form or a Markdown signal is plain
+  # text without a scanner pass.
+  (var bytes : (Buffer U8) ($str/to_utf8 text))
+  (var n bytes/.len)
+  (var start 0)
+  (if (&& (>= n 3) (== (bytes .get 0) 239) (== (bytes .get 1) 187) (== (bytes .get 2) 191))
+    (set start 3))
+  (set start (skip_space bytes start n))
+  (if (>= start n)
+    (return (Detected ^kind "text" ^confidence "high" ^reason "blank")))
+  (var first (bytes .get start))
+  (var word_start (|| (letter_byte? first) (== first 95)))
+  (var may_json (|| (== first 123) (== first 91)))
+  # Gene source starts with a form, a comment, or a property. An atom never
+  # begins a module, so a letter-first text skips the tokenizer entirely.
+  (var may_gene (|| (== first 40) (== first 35) (== first 94)))
+  (var may_markdown (|| word_start (digit_byte? first)
+                        (== first 35) (== first 45) (== first 42)
+                        (== first 43) (== first 61) (== first 62)
+                        (== first 96) (== first 124) (== first 126)))
+  (if (! (|| may_json (|| may_gene may_markdown)))
+    (return (Detected ^kind "text" ^confidence "high" ^reason "plain")))
+  (if may_json
+    (do
+      (var json (json_scan_bytes text bytes))
+      (if (== json/status "valid")
+        (return (Detected ^kind "json" ^confidence "high" ^reason "valid")))
+      (if (== json/status "partial")
+        (return (Detected ^kind "json" ^confidence "medium" ^reason "partial")))
+      # JSON Lines is JSON-shaped but not one value; a list of objects or
+      # arrays is still read as JSON by the same renderer.
+      (if (json_lines_scan ($str/slice_bytes text start (- n start)))
+        (return (Detected ^kind "json" ^confidence "high" ^reason "json lines")))))
+  (if may_gene
+    (do
+      (var scanned (gene_detection text bytes))
+      (if (== scanned/kind "gene") (return scanned))))
+  (if may_markdown
+    (do
+      (var markdown (markdown_detection text))
+      (if (== markdown/kind "markdown") (return markdown))))
+  (Detected ^kind "text" ^confidence "high" ^reason "plain"))
