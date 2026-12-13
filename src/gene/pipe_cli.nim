@@ -11,17 +11,28 @@ type
   PipeOptions = object
     mode: PipeMode
     geneInput, skipBlank, skipNilOut, noEmit: bool
+    skip: int
     outputFormat: string
     expression: string
     hasExpression: bool
   PipeInput = ref object of RootObj
     geneInput, skipBlank: bool
+    skip: int
     reader: Reader
     record, line: int
     loc: SourceLoc
 
 const pipeUsage* = "gene pipe [--each | --stream] [--gene] [--out text|gene] " &
-  "[--skip-blank] [--skip-nil-out] [--no-emit] [--] [EXPR]"
+  "[--skip-first | --skip N] [--skip-blank] [--skip-nil-out] [--no-emit] [--] [EXPR]"
+
+proc parseSkipCount(value: string): int =
+  const diagnostic = "--skip expects a non-negative integer"
+  try:
+    result = parseInt(value)
+  except ValueError:
+    raise newException(ValueError, diagnostic)
+  if result < 0:
+    raise newException(ValueError, diagnostic)
 
 proc parsePipeOptions(args: openArray[string]): PipeOptions =
   var index = 0
@@ -39,10 +50,20 @@ proc parsePipeOptions(args: openArray[string]): PipeOptions =
         result.mode = mode
         continue
       of "--gene": result.geneInput = true; continue
+      of "--skip-first": result.skip = 1; continue
       of "--skip-blank": result.skipBlank = true; continue
       of "--skip-nil-out": result.skipNilOut = true; continue
       of "--no-emit": result.noEmit = true; continue
       else:
+        if arg == "--skip":
+          if index >= args.len:
+            raise newException(ValueError, "--skip expects a non-negative integer")
+          result.skip = parseSkipCount(args[index])
+          inc index
+          continue
+        if arg.startsWith("--skip="):
+          result.skip = parseSkipCount(arg[7 .. ^1])
+          continue
         if arg == "--out" or arg.startsWith("--out="):
           if arg == "--out":
             if index >= args.len:
@@ -82,11 +103,13 @@ proc readStdinChunk(): string =
 proc pullPipeInput(stream: Value): StreamPullResult {.nimcall.} =
   let input = PipeInput(stream.streamInputState)
   if input.geneInput:
-    let form = input.reader.readNextForm(readStdinChunk)
-    if form.has:
+    while true:
+      let form = input.reader.readNextForm(readStdinChunk)
+      if not form.has: return
       inc input.record
       input.loc = form.loc
-    return StreamPullResult(has: form.has, item: form.value)
+      if input.record > input.skip:
+        return StreamPullResult(has: true, item: form.value)
   var line: string
   while stdin.readLine(line):
     inc input.line
@@ -97,9 +120,11 @@ proc pullPipeInput(stream: Value): StreamPullResult {.nimcall.} =
       error.line = input.line
       error.col = invalid + 1
       raise error
-    if input.skipBlank and unicode.strip(line).len == 0: continue
+    let skipLine = input.line <= input.skip
+    if not skipLine and input.skipBlank and unicode.strip(line).len == 0: continue
     inc input.record
     input.loc = SourceLoc(sourceName: "<stdin>", line: input.line, col: 1)
+    if skipLine: continue
     return StreamPullResult(has: true, item: newStr(line))
 
 proc encodeRecord(value: Value, format: string): string =
@@ -203,6 +228,7 @@ proc runPipe*(args: openArray[string]): int =
     defer: discard posix.signal(SIGPIPE, previous)
 
   let input = PipeInput(geneInput: options.geneInput, skipBlank: options.skipBlank,
+    skip: options.skip,
     reader: initStreamReader("<stdin>", ReadOptions(maxDepth: streamReadMaxDepth),
                              streamReadMaxBytes))
   let rows = newLazyStream(NIL, pullPipeInput, inputState = input)

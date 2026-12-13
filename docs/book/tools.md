@@ -54,6 +54,7 @@ once and applied to each input record in order.
 
 ```sh
 gene pipe --skip-blank '$str/trim' < names.txt
+gene pipe --skip-first '$str/trim' < names-with-header.txt
 gene pipe '(=> $str/trim -> $take 2 -> $into [])' < names.txt
 ```
 
@@ -73,6 +74,11 @@ as data. Gene code can also read forms from a Stream of chunks with
 `$parse/read_stream`. Output in Gene format uses reader syntax, including
 quotes around strings. Use `--out text` for raw strings or `--out gene` to encode text-mode
 results as Gene forms.
+
+Use `--skip-first` to drop the first line, or `--skip N` to drop the first
+`N` lines. Blank lines count toward this limit even when `--skip-blank` is
+set. In Gene mode, these options count complete top-level forms. Skipping
+happens before the transform receives input.
 
 In line mode, `--skip-blank` skips whitespace-only input, including empty
 lines. `--skip-nil-out` suppresses top-level nil results. Use `--no-emit` to

@@ -3507,6 +3507,21 @@ suite "cli — gene pipe":
     check runGeneInput(["pipe", "--stream", "(fn [rows] ($into rows []))"],
       "a\nb\n") == ("[\"a\" \"b\"]\n", 0)
 
+  test "skip-first and skip N drop the input prefix before the transform":
+    check runGeneInput(["pipe", "--skip-first", "$str/upper"],
+      "header\r\nada\nlin") == ("ADA\nLIN\n", 0)
+    check runGeneInput(["pipe", "--skip", "2", "--skip-blank", "(-> $into [])"],
+      "\nheader\n \nAda\nLin\n") == ("[\"Ada\" \"Lin\"]\n", 0)
+    check runGeneInput(["pipe", "--skip=0"], "Ada") == ("Ada\n", 0)
+    check runGeneInput(["pipe", "--skip", "4"], "Ada\nLin") == ("", 0)
+    check runGeneInput(["pipe", "--gene", "--skip-first"],
+      "# leading comment\n{^header [1\n 2]} nil 3") == ("nil\n3\n", 0)
+    for args in [@["--skip"], @["--skip", "-1"], @["--skip=word"],
+                 @["--skip", "9999999999999999999999999"]]:
+      let invalid = runGeneInput(@["pipe"] & args, "")
+      check invalid.exitCode == 2
+      check "--skip expects a non-negative integer" in invalid.output
+
   test "Gene records are inert and retain their boundaries":
     let input = "{^name \"Ada\"\n ^score 4} {^name \"Lin\" ^score 7}\n(+ 1 2)"
     check runGeneInput(["pipe", "--gene"], input) ==
