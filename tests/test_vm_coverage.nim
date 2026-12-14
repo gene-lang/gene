@@ -1,0 +1,144 @@
+## Opt-in loop coverage counters. Built with `-d:geneVmCoverage`; the same
+## file compiles away in the ordinary test set.
+when defined(geneVmCoverage):
+  import std/[strutils, unittest]
+  import gene/[compiler, coverage, printer, types, vm]
+
+  proc runNamed(name, src: string): string =
+    try:
+      result = run(compileSource(src, name), newGlobalScope()).print()
+    except CatchableError as error:
+      result = "error: " & error.msg
+    except Defect as error:
+      result = "defect: " & error.msg
+
+  proc reportFor(name: string): seq[string] =
+    for line in coverageReport().splitLines:
+      if name in line: result.add line
+
+  proc hasLine(name, fragment: string): bool =
+    for line in reportFor(name):
+      if fragment in line: return true
+    false
+
+  suite "VM loop coverage":
+    setup:
+      configureCoverage({cgLoops, cgCalls, cgScopes})
+      fastLoopEnabled = true
+      fastLoopCallsEnabled = true
+      fastLoopTrustedEnabled = true
+      smallIntClosuresEnabled = true
+      scopeReuseEnabled = true
+
+    teardown:
+      configureCoverage({})
+
+    test "a completed while loop counts one entry and its iterations":
+      discard runNamed("cov-while.gene",
+        "(fn f [] (var t 0) (var i 0) (while (< i 3) (set t (+ t i)) (set i (+ i 1))) t) (f)")
+      check hasLine("cov-while.gene", "verdict=verified")
+      check hasLine("cov-while.gene", "attempts=1 entries=1(plain=0,calls=0,verified=1)")
+      check hasLine("cov-while.gene", "iterations=3 productive=1 exits=1 {erNaturalEnd=1}")
+
+    test "a loop that exits on its first store reports zero iterations":
+      check runNamed("cov-bail.gene",
+        "(fn f [] (var x : F64 0.0) (var i 0) (while (< i 5) (set x 1) (set i (+ i 1))) x) (f)")
+        .startsWith("error: set 'x' expected F64")
+      check hasLine("cov-bail.gene", "verdict=verified")
+      check hasLine("cov-bail.gene", "iterations=0 productive=0 exits=1 {erTypedMismatch=1}")
+      check hasLine("cov-bail.gene", "exitOp=opSetLocalPop")
+
+    test "a loop rejected by the scan names the offending op and location":
+      discard runNamed("cov-reject.gene",
+        "(fn id [x] x) (fn f [] (var i 0) (var t 0) (while (< i 2) (for x in [1 2] (set t (+ t (id x)))) (set i (+ i 1))) t) (f)")
+      check hasLine("cov-reject.gene", "verdict=rejected")
+      check hasLine("cov-reject.gene", "nonfast-op:opMakeList @cov-reject.gene:1")
+      check hasLine("cov-reject.gene", "attempts=1 entries=0(plain=0,calls=0,verified=0)")
+      check hasLine("cov-reject.gene", "rejected=1")
+
+    test "calls inside a loop report the path that ran":
+      discard runNamed("cov-inline.gene",
+        "(fn add1 [x] (+ x 1)) (fn f [n] (var i 0) (var t 0) (while (< i n) (set t (add1 t)) (set i (+ i 1))) t) (f 300)")
+      check hasLine("cov-inline.gene", "callAttempts=300")
+      check hasLine("cov-inline.gene", "callOk(smallInt=0,native=0,inline=300)")
+      check hasLine("cov-inline.gene", "iterations=300")
+      discard runNamed("cov-closure.gene",
+        "(fn make [k] (fn [x] (+ x k))) (fn f [n] (var g (make 3)) (var t 0) (var i 0) (while (< i n) (set t (g t)) (set i (+ i 1))) t) (f 100)")
+      check hasLine("cov-closure.gene", "callOk(smallInt=100,native=0,inline=0)")
+
+    test "a call that cannot be inlined leaves the loop with the call miss":
+      discard runNamed("cov-nocall.gene",
+        "(fn loud [x] (+ x ($size \"abc\"))) (fn f [n] (var t 0) (var i 0) (while (< i n) (set t (loud t)) (set i (+ i 1))) t) (f 3)")
+      check hasLine("cov-nocall.gene", "iterations=0 productive=0 exits=1 {erCallEligibility=1}")
+      check hasLine("cov-nocall.gene", "callAttempts=1")
+      check hasLine("cov-nocall.gene", "callMiss{cmNotEligible=1}")
+
+    test "framed for loops report entries, items and scope reuse":
+      discard runNamed("cov-for.gene",
+        "(fn id [x] x) (fn f [xs] (var t 0) (for x in xs (set t (+ t (id x)))) t) (f [1 2 3])")
+      check hasLine("cov-for.gene", "verdict=for-frame")
+      check hasLine("cov-for.gene", "forEntries=1 forItems=3")
+      check hasLine("cov-for.gene", "reuse(plain=2,reset=0,fresh=1")
+
+    test "inline for loops count iterations in fastLoop":
+      discard runNamed("cov-forrange.gene",
+        "(fn f [n] (var t 0) (for i in ($range 0 n) (set t (+ t i))) t) (f 5)")
+      check hasLine("cov-forrange.gene", "verdict=verified")
+      check hasLine("cov-forrange.gene", "iterations=5 productive=1")
+
+    test "source lines separate loops and carry the owner":
+      discard runNamed("cov-lines.gene",
+        "(fn f []\n  (var i 0)\n  (while (< i 2) (set i (+ i 1)))\n  (while (< i 4) (set i (+ i 1)))\n  i)\n(f)")
+      check hasLine("cov-lines.gene", "cov-lines.gene:3:")
+      check hasLine("cov-lines.gene", "cov-lines.gene:4:")
+      check hasLine("cov-lines.gene", "[f#")
+
+    test "switches change the counters without changing the result":
+      let plain = runNamed("cov-switch-base.gene",
+        "(fn f [n] (var i 0) (var t 0) (while (< i n) (set t (+ t i)) (set i (+ i 1))) t) (f 3)")
+      check plain == "3"
+      fastLoopEnabled = false
+      let disabled = runNamed("cov-switch-off.gene",
+        "(fn f [n] (var i 0) (var t 0) (while (< i n) (set t (+ t i)) (set i (+ i 1))) t) (f 3)")
+      check disabled == plain
+      check hasLine("cov-switch-off.gene", "attempts=1 entries=0(plain=0,calls=0,verified=0)")
+      check hasLine("cov-switch-off.gene", "skipped(disabled=1,budget=0,rejected=0)")
+      fastLoopEnabled = true
+
+      fastLoopCallsEnabled = false
+      discard runNamed("cov-switch-nocalls.gene",
+        "(fn add1 [x] (+ x 1)) (fn f [n] (var i 0) (var t 0) (while (< i n) (set t (add1 t)) (set i (+ i 1))) t) (f 3)")
+      check hasLine("cov-switch-nocalls.gene", "exits=1 {erCallDisabled=1}")
+      check hasLine("cov-switch-nocalls.gene", "callMiss{cmDisabled=1}")
+      fastLoopCallsEnabled = true
+
+      smallIntClosuresEnabled = false
+      discard runNamed("cov-switch-nosmalli.gene",
+        "(fn make [k] (fn [x] (+ x k))) (fn f [n] (var g (make 3)) (var t 0) (var i 0) (while (< i n) (set t (g t)) (set i (+ i 1))) t) (f 3)")
+      check hasLine("cov-switch-nosmalli.gene", "exits=1 {erCallDisabled=1}")
+      check hasLine("cov-switch-nosmalli.gene", "callMiss{cmDisabled=1}")
+      smallIntClosuresEnabled = true
+
+      scopeReuseEnabled = false
+      discard runNamed("cov-switch-noreuse.gene",
+        "(fn id [x] x) (fn f [xs] (var t 0) (for x in xs (set t (+ t (id x)))) t) (f [1 2 3])")
+      check hasLine("cov-switch-noreuse.gene", "disabled=2")
+      check hasLine("cov-switch-noreuse.gene", "fresh=3")
+      scopeReuseEnabled = true
+
+      fastLoopTrustedEnabled = false
+      discard runNamed("cov-switch-notrusted.gene",
+        "(fn f [n] (var i 0) (var t 0) (while (< i n) (set t (+ t i)) (set i (+ i 1))) t) (f 3)")
+      check hasLine("cov-switch-notrusted.gene", "entries=1(plain=1,calls=0,verified=0)")
+      fastLoopTrustedEnabled = true
+
+    test "coverage off records nothing and results do not change":
+      configureCoverage({})
+      let a = runNamed("cov-off.gene",
+        "(fn f [n] (var i 0) (var t 0) (while (< i n) (set t (+ t i)) (set i (+ i 1))) t) (f 5)")
+      check not hasLine("cov-off.gene", "verdict=")
+      configureCoverage({cgLoops})
+      let b = runNamed("cov-on.gene",
+        "(fn f [n] (var i 0) (var t 0) (while (< i n) (set t (+ t i)) (set i (+ i 1))) t) (f 5)")
+      check a == b
+      check hasLine("cov-on.gene", "verdict=verified")

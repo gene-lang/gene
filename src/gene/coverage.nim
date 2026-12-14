@@ -1,0 +1,334 @@
+## Opt-in VM loop coverage counters.
+##
+## The counter code is compiled only in a diagnostic build
+## (`-d:geneVmCoverage`). Enable it at startup with
+## `GENE_VM_COUNTERS=loops,calls,scopes` (or `1`/`all`); the report goes to
+## stderr at exit, or to `GENE_VM_COUNTERS_OUT`. The ordinary release build
+## never compiles these counters. The types are visible in every build so that
+## the labels in the unchecked coverage calls compile without the define; no
+## instance is created there.
+type
+  CoverageGroup* = enum
+    cgLoops, cgCalls, cgScopes
+
+  ExitReason* = enum
+    erNaturalEnd, erControl, erUnsupportedOp, erUnderflow, erShape,
+    erUndefinedSlot, erHeapValue, erTypedMismatch, erNotSmallInt,
+    erNotNumber, erCallArgs, erCallBudget, erCallDisabled,
+    erCallEligibility, erCallResult, erCallNotFunction, erForSource,
+    erBindingState, erOther
+
+  CallMiss* = enum
+    cmNotFunction, cmErrorLease, cmArgs, cmBudget, cmNotEligible,
+    cmNativeResult, cmTypedArgs, cmReturnKind, cmDisabled, cmOther
+
+  CoverageSite* = ref object
+    sourceName*, owner*: string
+    line*, col*, ip*: int
+    # Loop sites (opLoopEnter, or opForEach for framed loops).
+    scanned*: bool
+    verdict*: int8          # 1 plain, 3 calls, 4 verified, 5 rejected, 6 forFrame
+    rejectReason*: string
+    entryAttempts*, entriesPlain*, entriesCalls*, entriesVerified*: int
+    skippedDisabled*, skippedBudget*, skippedRejected*: int
+    iterations*, productiveEntries*: int
+    exits*: int
+    exitReasons*: array[ExitReason, int]
+    exitOp*: string
+    forEntries*, forItems*: int
+    # For-loop iteration scope reuse.
+    reusePlain*, reuseReset*, reuseFresh*: int
+    reuseNotReusable*, reuseClosureHeld*, reuseNotOwned*, reuseDisabled*: int
+    # Call sites inside a fast loop.
+    callAttempts*, callSmallInt*, callNative*, callInline*: int
+    callMisses*: array[CallMiss, int]
+
+when defined(geneVmCoverage):
+  import std/[algorithm, exitprocs, locks, os, strutils]
+  import ./types
+  import ./gir
+
+  var
+    gGroups: set[CoverageGroup] = {}
+    gInited = false
+    gOutPath = ""
+    gSites: seq[CoverageSite] = @[nil]
+    gLock: Lock
+    gLockReady = false
+
+  proc coverageLoopsOn*(): bool {.inline.} = cgLoops in gGroups
+  proc coverageCallsOn*(): bool {.inline.} = cgCalls in gGroups
+  proc coverageScopesOn*(): bool {.inline.} = cgScopes in gGroups
+  proc coverageAnyOn*(): bool {.inline.} = gGroups != {}
+
+  proc ensureLock() {.inline.} =
+    if not gLockReady:
+      initLock(gLock)
+      gLockReady = true
+
+  proc newSite(chunk: Chunk, ip: int): CoverageSite =
+    var loc = SourceLoc()
+    if ip >= 0 and ip < chunk.instructionLocs.len:
+      loc = chunk.instructionLocs[ip]
+    result = CoverageSite(ip: ip,
+      sourceName: (if loc.sourceName.len > 0: loc.sourceName else: chunk.sourceName),
+      line: loc.line, col: loc.col)
+    if chunk.owner != nil:
+      result.owner = chunk.owner.name
+
+  proc coverageSiteFor*(chunk: Chunk, ip: int): CoverageSite =
+    ## The site id is stored per instruction in the chunk, so a hot site is an
+    ## index, not a hash. A site is created the first time it is needed. The
+    ## lookup takes no lock once the id exists; counter runs are single-worker
+    ## diagnostics (registration still holds the lock).
+    if chunk == nil or ip < 0 or ip >= chunk.instructions.len:
+      return nil
+    if ip < chunk.coverageSites.len:
+      let id = chunk.coverageSites[ip]
+      if id != 0: return gSites[int(id)]
+    ensureLock()
+    acquire(gLock)
+    try:
+      if chunk.coverageSites.len != chunk.instructions.len:
+        let old = chunk.coverageSites.len
+        chunk.coverageSites.setLen(chunk.instructions.len)
+        for i in old ..< chunk.coverageSites.len:
+          chunk.coverageSites[i] = 0
+      var id = chunk.coverageSites[ip]
+      if id == 0:
+        gSites.add newSite(chunk, ip)
+        id = int32(gSites.len - 1)
+        chunk.coverageSites[ip] = id
+      result = gSites[int(id)]
+    finally:
+      release(gLock)
+
+  proc coverageLoopScanned*(site: CoverageSite, verdict: int8, reason: string) =
+    if site == nil: return
+    site.scanned = true
+    site.verdict = verdict
+    if reason.len > 0: site.rejectReason = reason
+
+  proc coverageNoteEntry*(site: CoverageSite, disabled, budget: bool) =
+    if site == nil: return
+    inc site.entryAttempts
+    if disabled: inc site.skippedDisabled
+    elif budget: inc site.skippedBudget
+
+  proc coverageNoteSkippedRejected*(site: CoverageSite) =
+    if site != nil: inc site.skippedRejected
+
+  proc coverageNoteEntered*(site: CoverageSite, mode: int) =
+    if site == nil: return
+    case mode
+    of 3: inc site.entriesCalls
+    of 4: inc site.entriesVerified
+    else: inc site.entriesPlain
+
+  proc coverageNoteExit*(loopSite, exitSite: CoverageSite,
+                         reason: ExitReason, opName: string) =
+    if loopSite != nil:
+      inc loopSite.exits
+      inc loopSite.exitReasons[reason]
+      if loopSite.exitOp.len == 0: loopSite.exitOp = opName
+    if exitSite != nil and exitSite != loopSite and
+        (exitSite.sourceName != loopSite.sourceName or
+         exitSite.line != loopSite.line or exitSite.col != loopSite.col):
+      # A separate row only when the exit is at a different source location;
+      # an opLoopLeave shares the loop's location and stays rolled up there.
+      inc exitSite.exits
+      inc exitSite.exitReasons[reason]
+      if exitSite.exitOp.len == 0: exitSite.exitOp = opName
+
+  proc coverageNoteCallMiss*(site: CoverageSite, miss: CallMiss) =
+    if site != nil: inc site.callMisses[miss]
+
+  # -- configuration ---------------------------------------------------------
+
+  proc coverageExitHook() {.nimcall.}
+
+  proc configureCoverage*(groups: set[CoverageGroup], outPath = "") =
+    ensureLock()
+    gGroups = groups
+    gOutPath = outPath
+
+  proc initCoverageEnv*() =
+    if gInited: return
+    gInited = true
+    let spec = getEnv("GENE_VM_COUNTERS", "").strip().toLowerAscii
+    gOutPath = getEnv("GENE_VM_COUNTERS_OUT", "")
+    if spec.len == 0 or spec in ["0", "off", "none", "false"]:
+      return
+    var groups: set[CoverageGroup] = {}
+    if spec in ["1", "on", "all", "true"]:
+      groups = {cgLoops, cgCalls, cgScopes}
+    else:
+      for part in spec.split({',', ' ', ';'}):
+        case part.strip().toLowerAscii
+        of "loops", "loop": groups.incl cgLoops
+        of "calls", "call": groups.incl cgCalls
+        of "scopes", "scope", "reuse": groups.incl cgScopes
+        of "all": groups = {cgLoops, cgCalls, cgScopes}
+        else: discard
+    gGroups = groups
+    if gGroups != {}:
+      addExitProc(coverageExitHook)
+
+  # -- report ----------------------------------------------------------------
+
+  proc siteKey(site: CoverageSite): string =
+    let file = if site.sourceName.len > 0: site.sourceName else: "<unknown>"
+    $file & ":" & $site.line & ":" & $site.col
+
+  proc active(site: CoverageSite): bool =
+    site != nil and (site.scanned or site.entryAttempts > 0 or site.exits > 0 or
+      site.iterations > 0 or site.productiveEntries > 0 or site.callAttempts > 0 or
+      site.callSmallInt + site.callNative + site.callInline > 0 or
+      site.reusePlain + site.reuseReset + site.reuseFresh +
+        site.reuseNotReusable + site.reuseClosureHeld + site.reuseNotOwned > 0 or
+      site.forEntries + site.forItems > 0)
+
+  proc exitSummary(site: CoverageSite): string =
+    for r in ExitReason:
+      if site.exitReasons[r] > 0:
+        if result.len > 0: result.add ","
+        result.add $r & "=" & $site.exitReasons[r]
+
+  proc missSummary(site: CoverageSite): string =
+    for m in CallMiss:
+      if site.callMisses[m] > 0:
+        if result.len > 0: result.add ","
+        result.add $m & "=" & $site.callMisses[m]
+
+  proc coverageReport*(): string =
+    var rows: seq[CoverageSite]
+    for i in 1 ..< gSites.len:
+      if active(gSites[i]): rows.add gSites[i]
+    rows.sort(proc (a, b: CoverageSite): int =
+      result = cmp(a.sourceName, b.sourceName)
+      if result == 0: result = cmp(a.line, b.line)
+      if result == 0: result = cmp(a.col, b.col)
+      if result == 0: result = cmp(a.owner, b.owner)
+      if result == 0: result = cmp(a.ip, b.ip))
+    var totalEntries, totalIterations, totalExits, totalCalls: int
+    var totalForEntries, totalForItems: int
+    var enteredLoops, verifiedLoops, rejectedLoops: int
+    var callsSmall, callsNative, callsInline: int
+    for site in rows:
+      if site.verdict > 0 or site.entryAttempts > 0 or site.forEntries > 0:
+        totalEntries += site.entriesPlain + site.entriesCalls + site.entriesVerified
+        totalIterations += site.iterations
+        totalExits += site.exits
+        totalForEntries += site.forEntries
+        totalForItems += site.forItems
+        if site.verdict == 5: inc rejectedLoops
+        if site.entriesPlain + site.entriesCalls + site.entriesVerified > 0:
+          inc enteredLoops
+        if site.entriesVerified > 0: inc verifiedLoops
+      totalCalls += site.callAttempts
+      callsSmall += site.callSmallInt
+      callsNative += site.callNative
+      callsInline += site.callInline
+    result = "VM loop coverage\n"
+    result.add "  fast loops entries=" & $totalEntries & " iterations=" &
+      $totalIterations & " exits=" & $totalExits &
+      "  for loops entries=" & $totalForEntries & " items=" & $totalForItems &
+      "  callAttempts=" & $totalCalls & "\n"
+    result.add "  specialization: loops entered=" & $enteredLoops &
+      " verified=" & $verifiedLoops & " rejected=" & $rejectedLoops &
+      " calls smallInt=" & $callsSmall & " native=" & $callsNative &
+      " inline=" & $callsInline & "\n"
+    for site in rows:
+      var line = "  " & siteKey(site) & " [" & site.owner & "#" & $site.ip & "]"
+      if site.verdict > 0:
+        let verdict = case site.verdict
+          of 1: "plain"
+          of 3: "calls"
+          of 4: "verified"
+          of 5: "rejected"
+          of 6: "for-frame"
+          else: "unknown"
+        line.add " verdict=" & verdict
+        if site.rejectReason.len > 0: line.add " (" & site.rejectReason & ")"
+      if site.entryAttempts > 0 or site.skippedDisabled + site.skippedBudget +
+          site.skippedRejected > 0:
+        line.add " attempts=" & $site.entryAttempts &
+          " entries=" & $(site.entriesPlain + site.entriesCalls + site.entriesVerified) &
+          "(" & "plain=" & $site.entriesPlain &
+          ",calls=" & $site.entriesCalls &
+          ",verified=" & $site.entriesVerified & ")" &
+          " skipped(disabled=" & $site.skippedDisabled &
+          ",budget=" & $site.skippedBudget &
+          ",rejected=" & $site.skippedRejected & ")"
+      if site.iterations > 0 or site.exits > 0:
+        line.add " iterations=" & $site.iterations &
+          " productive=" & $site.productiveEntries &
+          " exits=" & $site.exits & " {" & exitSummary(site) & "}"
+      if site.exitOp.len > 0:
+        line.add " exitOp=" & site.exitOp
+      if site.forEntries > 0 or site.forItems > 0:
+        line.add " forEntries=" & $site.forEntries & " forItems=" & $site.forItems
+      if site.callAttempts > 0 or site.callSmallInt + site.callNative +
+          site.callInline > 0:
+        line.add " callAttempts=" & $site.callAttempts &
+          " callOk(smallInt=" & $site.callSmallInt &
+          ",native=" & $site.callNative &
+          ",inline=" & $site.callInline & ")" &
+          " callMiss{" & missSummary(site) & "}"
+      if site.reusePlain + site.reuseReset + site.reuseFresh + site.reuseNotReusable +
+          site.reuseClosureHeld + site.reuseNotOwned + site.reuseDisabled > 0:
+        line.add " reuse(plain=" & $site.reusePlain &
+          ",reset=" & $site.reuseReset &
+          ",fresh=" & $site.reuseFresh &
+          ",notReusable=" & $site.reuseNotReusable &
+          ",closureHeld=" & $site.reuseClosureHeld &
+          ",notOwned=" & $site.reuseNotOwned &
+          ",disabled=" & $site.reuseDisabled & ")"
+      result.add line & "\n"
+
+  proc coverageTsv*(): string =
+    result = "kind\tfile\tline\tcol\towner\tip\tverdict\treason\tattempts\tentries\t" &
+      "skippedDisabled\tskippedBudget\tskippedRejected\titerations\tproductive\t" &
+      "exits\texitReasons\texitOp\tforEntries\tforItems\tcallAttempts\tcallSmallInt\t" &
+      "callNative\tcallInline\tcallMisses\treusePlain\treuseReset\treuseFresh\t" &
+      "reuseNotReusable\treuseClosureHeld\treuseNotOwned\treuseDisabled\n"
+    var rows: seq[CoverageSite]
+    for i in 1 ..< gSites.len:
+      if active(gSites[i]): rows.add gSites[i]
+    rows.sort(proc (a, b: CoverageSite): int =
+      result = cmp(a.sourceName, b.sourceName)
+      if result == 0: result = cmp(a.line, b.line)
+      if result == 0: result = cmp(a.col, b.col)
+      if result == 0: result = cmp(a.owner, b.owner)
+      if result == 0: result = cmp(a.ip, b.ip))
+    for site in rows:
+      var kind = "instruction"
+      if site.verdict == 6: kind = "for-frame"
+      elif site.verdict > 0: kind = "loop"
+      elif site.callAttempts > 0: kind = "call"
+      elif site.exits > 0: kind = "exit"
+      result.add kind & "\t" & site.sourceName & "\t" & $site.line & "\t" &
+        $site.col & "\t" & site.owner & "\t" & $site.ip & "\t" &
+        $site.verdict & "\t" & site.rejectReason & "\t" & $site.entryAttempts &
+        "\t" & $(site.entriesPlain + site.entriesCalls + site.entriesVerified) &
+        "\t" & $site.skippedDisabled & "\t" & $site.skippedBudget & "\t" &
+        $site.skippedRejected & "\t" & $site.iterations & "\t" &
+        $site.productiveEntries & "\t" & $site.exits & "\t" &
+        exitSummary(site) & "\t" & site.exitOp & "\t" & $site.forEntries & "\t" &
+        $site.forItems & "\t" & $site.callAttempts & "\t" & $site.callSmallInt &
+        "\t" & $site.callNative & "\t" & $site.callInline & "\t" &
+        missSummary(site) & "\t" & $site.reusePlain & "\t" & $site.reuseReset &
+        "\t" & $site.reuseFresh & "\t" & $site.reuseNotReusable & "\t" &
+        $site.reuseClosureHeld & "\t" & $site.reuseNotOwned & "\t" &
+        $site.reuseDisabled & "\n"
+
+  proc coverageExitHook() {.nimcall.} =
+    if gGroups == {}: return
+    try:
+      let text = if gOutPath.len > 0: coverageTsv() else: coverageReport()
+      if gOutPath.len > 0:
+        writeFile(gOutPath, text)
+      else:
+        stderr.write(text)
+    except CatchableError:
+      discard

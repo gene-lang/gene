@@ -34,6 +34,12 @@ task speedy, "Optimized build for maximum performance":
   exec "mkdir -p bin"
   exec "nim c -d:release --mm:orc --opt:speed --passC:\"-march=native -O3\" -o:bin/gene src/gene.nim"
 
+task vmcoverage, "Build the diagnostic CLI with VM loop coverage counters":
+  exec "mkdir -p bin"
+  exec "nim c -d:release --mm:orc --opt:speed -d:geneVmCoverage" &
+       " --path:src --nimcache:build/nimcache/gene-coverage" &
+       " -o:bin/gene-coverage src/gene.nim"
+
 task speedy_pgo, "speedy, profile-guided: instrument, train (tools/pgo), rebuild":
   ## Needs clang and llvm-profdata (on macOS, the Xcode command line
   ## tools). The instrumented binary, raw counters and merged profile stay in
@@ -105,7 +111,7 @@ task sort_imports, "Build the import-selector sorting tool":
   exec "nim c --path:src --hints:off -o:bin/sort_imports tools/sort_imports.nim"
 
 task test, "Run the test suite":
-  exec "nim c -r -d:geneScopeReuseTests -d:geneInertStampTests -d:geneFastLoopTests -d:geneCheckPlanTests --path:src --hints:off tests/test_all.nim"
+  exec "nim c -r -d:geneScopeReuseTests -d:geneInertStampTests -d:geneFastLoopTests -d:geneCheckPlanTests -d:geneVmCoverage --path:src --hints:off tests/test_all.nim"
   exec "nim c -r -d:genePollWindowTests --path:src --hints:off tests/test_poll_window.nim"
   exec "nim c -r --path:src --hints:off tests/test_migrate_flat_syntax.nim"
   exec "nim c -r --path:src --hints:off tests/test_native_integer.nim"

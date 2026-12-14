@@ -1878,6 +1878,7 @@ proc cmdPkg() =
 proc main() =
   resetLogging()
   defer: shutdownLogging()
+  loadVmSwitches()
   if paramCount() == 0:
     usage()
     quit(0)

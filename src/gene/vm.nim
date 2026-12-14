@@ -9,10 +9,38 @@ import ./[callable_reflection, embedded_source, error_analysis, gir_codec,
 import ./[import_spec, module_resolver]
 import ./io_lifecycle
 import ./pending_exception
+import ./coverage
 when defined(geneAtomicGenerationRetirementProbe):
   import ./retirement_native_gate
 import ./ext/logging
 export type_contracts
+
+# Opt-in coverage switches. The normal build keeps these so the same binary
+# can be run with one optimization disabled for a causal comparison; the
+# counters themselves are compiled only with `-d:geneVmCoverage`.
+var
+  fastLoopEnabled* = true
+  fastLoopCallsEnabled* = true
+  fastLoopTrustedEnabled* = true
+  smallIntClosuresEnabled* = true
+  scopeReuseEnabled* = true
+
+proc envSwitch(name: string, default: bool): bool =
+  let raw = getEnv(name, "").strip().toLowerAscii
+  if raw.len == 0: return default
+  raw notin ["0", "off", "false", "no"]
+
+proc loadVmSwitches*() =
+  ## Read the diagnostic switches once at process start. Tests may still toggle
+  ## the globals directly. The coverage environment is parsed only in the
+  ## diagnostic build.
+  fastLoopEnabled = envSwitch("GENE_VM_FASTLOOP", true)
+  fastLoopCallsEnabled = envSwitch("GENE_VM_FASTLOOP_CALLS", true)
+  fastLoopTrustedEnabled = envSwitch("GENE_VM_FASTLOOP_TRUSTED", true)
+  smallIntClosuresEnabled = envSwitch("GENE_VM_SMALLINT_CLOSURES", true)
+  scopeReuseEnabled = envSwitch("GENE_VM_SCOPE_REUSE", true)
+  when defined(geneVmCoverage):
+    initCoverageEnv()
 
 proc builtinNativeFn(name: string, impl: NativeProc, acceptsNamed = false,
                      acceptsOnePositional = false): Value =
@@ -14160,6 +14188,8 @@ proc reuseForScope(previous, parent: Scope, body: Chunk, reusable: bool,
   ## Answers whether `previous` is now the next iteration's scope. It is not
   ## returned: handing the same reference back through a result would count it
   ## twice more per iteration, each time registering an ORC cycle candidate.
+  if not scopeReuseEnabled:
+    return false
   if reusable and not previous.closureHeld and previous.scopeIsUniquelyOwned:
     previous.clearDefinedCallSlots()
     if plain and not previous.nativeTouched and previous.vars.len == 0 and
@@ -19363,6 +19393,7 @@ when defined(geneFastLoopTests):
 proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value {.noinline.} =
   # deriveSmallIntLeaf checked the instructions and stack shape. A dynamic
   # operand or arithmetic miss returns nil with the ordinary call untouched.
+  if not smallIntClosuresEnabled: return NIL
   when defined(geneFastLoopTests): inc smallIntClosureAttempts
   let body {.cursor.} = proto.chunk
   var values: array[MaxSmallIntLeafInstructions, int64]
@@ -19403,9 +19434,8 @@ proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value
     of opReturn:
       return smallIntOf(values[0])
     else: return NIL
-  NIL
+  return NIL
 
-var fastLoopEnabled* = true
   ## Whether `runLoop` hands loop bodies to `fastLoop`. Tests turn it off to
   ## run the same programs through `runLoop` alone and compare.
 
@@ -19535,12 +19565,14 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
     chunk.fastLoopJumps.setLen(chunk.instructions.len)
   var only = first >= 0 and first < last and last <= chunk.instructions.len and
     at >= 0 and at < chunk.instructions.len
+  var calls = false
+  var firstBad = -1
   if only:
-    var calls = false
     for i in first ..< last:
       let op = chunk.instructions[i].op
       if op notin fastLoopOps:
         only = false
+        firstBad = i
         break
       if op in fastLoopCallOps: calls = true
     # 1: plain, 3: holds a call, 4: plain and verified (`fastLoopVerified`).
@@ -19549,6 +19581,24 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
       elif calls: 3'u8
       elif fastLoopVerified(chunk, first, last): 4'u8
       else: 1'u8
+  when defined(geneVmCoverage):
+    if coverageLoopsOn() and at >= 0 and at < chunk.instructions.len:
+      let site = coverageSiteFor(chunk, at)
+      if site != nil:
+        if not only:
+          var reason = "shape"
+          if firstBad >= 0:
+            reason = "nonfast-op:" & $chunk.instructions[firstBad].op
+            if firstBad < chunk.instructionLocs.len:
+              let loc = chunk.instructionLocs[firstBad]
+              if loc.sourceName.len > 0:
+                reason.add " @" & loc.sourceName & ":" & $loc.line
+          coverageLoopScanned(site, 5'i8, reason)
+        elif calls:
+          coverageLoopScanned(site, 3'i8, "")
+        else:
+          coverageLoopScanned(site,
+            (if chunk.fastLoopJumps[at] == 4'u8: 4'i8 else: 1'i8), "")
   only
 
 proc fastLoopBody(chunk: Chunk, first, last, at: int): bool {.inline.} =
@@ -19582,6 +19632,36 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     inc fastLoopRuns
   var ip = startIp
   var sp = startSp
+  when defined(geneVmCoverage):
+    let covLoop =
+      if coverageLoopsOn() and startIp >= 1:
+        coverageSiteFor(loopChunk, startIp - 1)
+      else: nil
+    var covDidWork = false
+    var covCallSite: CoverageSite = nil
+    template covIteration(target: int) =
+      if covLoop != nil and chunk == loopChunk and target == startIp:
+        inc covLoop.iterations
+        if not covDidWork:
+          covDidWork = true
+          inc covLoop.productiveEntries
+    template covMiss(reason: untyped) =
+      if coverageCallsOn() and covCallSite != nil:
+        case reason
+        of erCallArgs: inc covCallSite.callMisses[cmArgs]
+        of erCallBudget: inc covCallSite.callMisses[cmBudget]
+        of erCallDisabled: inc covCallSite.callMisses[cmDisabled]
+        of erCallEligibility: inc covCallSite.callMisses[cmNotEligible]
+        of erCallResult: inc covCallSite.callMisses[cmNativeResult]
+        of erCallNotFunction: inc covCallSite.callMisses[cmNotFunction]
+        else: discard
+      if covLoop != nil:
+        let exitSite = coverageSiteFor(chunk, ip)
+        coverageNoteExit(covLoop, exitSite, reason, $inst[].op)
+      break
+  else:
+    template covIteration(target: int) = discard
+    template covMiss(reason: untyped) = break
   # `chunk` is the loop's, or, inside a call run in place, the callee's
   # scopeless body. Such a body keeps its arguments on the operand stack at
   # `inlineBase`, calls nothing, and writes only cells after its arguments, so
@@ -19684,10 +19764,10 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             outer = outer.parent
         if outer == nil or slot < 0 or slot >= outer.slots.len or
             not outer.slotDefined(slot):
-          break
+          covMiss(erUndefinedSlot)
         if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0 and
             outer.slots[slot].isPendingModuleRef:
-          break
+          covMiss(erUndefinedSlot)
         push outer.slots[slot]
         inc ip
         continue
@@ -19700,8 +19780,14 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         # would push. Anything else, and any miss, is left to runLoop
         # untouched; a loop whose first call misses is demoted. The callee is
         # in a slot or on the stack below its arguments.
+        when defined(geneVmCoverage):
+          if coverageCallsOn():
+            covCallSite = coverageSiteFor(chunk, ip)
+            if covCallSite != nil: inc covCallSite.callAttempts
+        if not fastLoopCallsEnabled:
+          covMiss(erCallDisabled)
         if inlineDepth != 0 or inst[].tail:
-          break
+          covMiss(erCallEligibility)
         let argc =
           case op
           of opCallLocal0, opCallParentLocal0, opCallOuterLocal0, opCall0: 0
@@ -19717,7 +19803,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           if sp < argc + 1 or argc < 0 or
               (op == opCall and (inst[].names.len != 0 or argc > 64)):
             if callsRun == 0: demote = true
-            break
+            covMiss(erCallArgs)
           calleeAt = addr stack[sp - argc - 1]
         else:
           var holder {.cursor.} = scope
@@ -19736,21 +19822,21 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           if argc < 0 or sp < argc or holder == nil or slot < 0 or
               slot >= holder.slots.len or not holder.slotDefined(slot):
             if callsRun == 0: demote = true
-            break
+            covMiss(erCallArgs)
           calleeAt = addr holder.slots[slot]
         let callee {.cursor.} = calleeAt[]
         if callee.kind != vkFunction or callee.fnHasErrorLease:
           if callsRun == 0: demote = true
-          break
+          covMiss(erCallNotFunction)
         let code {.cursor.} = cast[FunctionCode](callee.fnCodeAddr)
         let calleeScope {.cursor.} = cast[Scope](callee.fnScopeAddr)
         if code == nil or not (code of FunctionProto):
           if callsRun == 0: demote = true
-          break
+          covMiss(erCallNotFunction)
         let proto {.cursor.} = FunctionProto(code)
         if not proto.canBypassCallBudget(calleeScope, scope):
           if callsRun == 0: demote = true
-          break
+          covMiss(erCallBudget)
         if proto.smallIntLeafEligible and argc == 1 and
             stack[sp - 1].isSmallInt:
           let number = trySmallIntClosure(proto, calleeScope, stack[sp - 1])
@@ -19761,11 +19847,15 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
               dec sp
               discard move stack[sp]
             push number
+            when defined(geneVmCoverage):
+              if coverageCallsOn() and covCallSite != nil:
+                inc covCallSite.callSmallInt
+                covCallSite = nil
             inc callsRun
             inc ip
             continue
           if callsRun == 0: demote = true
-          break
+          covMiss((if smallIntClosuresEnabled: erCallEligibility else: erCallDisabled))
         if proto.nativeOp != ncoNone:
           # A typed_native arithmetic function (`native=int_add`), which
           # runLoop answers with applyNativeCompiled. That proc can raise, so
@@ -19801,12 +19891,16 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
               dec sp
               discard move stack[sp]
             push nativeResult
+            when defined(geneVmCoverage):
+              if coverageCallsOn() and covCallSite != nil:
+                inc covCallSite.callNative
+                covCallSite = nil
             when defined(geneFastLoopTests): inc fastLoopInlineCalls
             inc callsRun
             inc ip
             continue
           if callsRun == 0: demote = true
-          break
+          covMiss(erCallResult)
         var inlineOk = proto.nativeOp == ncoNone and
           proto.scopelessChunk != nil and argc == proto.params.len and
           not proto.scopelessReadsFields and not proto.scopelessInDefining and
@@ -19820,7 +19914,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             if not stack[sp - argc + i].isSmallInt: inlineOk = false
         if not inlineOk:
           if callsRun == 0: demote = true
-          break
+          covMiss(erCallEligibility)
         inlineDepth = 1
         inlineBase = sp - argc
         inlineArgc = argc
@@ -19834,37 +19928,41 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       of opLoadArg:
         if inlineDepth == 0 or inst[].intArg < 0 or
             inlineBase + inst[].intArg >= sp:
-          break
+          covMiss(erShape)
         push stack[inlineBase + inst[].intArg]
         inc ip
         continue
       of opStoreArg:
         let at = inlineBase + inst[].intArg
         if inlineDepth == 0 or sp == 0 or inst[].intArg < inlineArgc or at >= sp - 1:
-          break
+          covMiss(erShape)
         stack[at] = stack[sp - 1]
         inc ip
         continue
       of opReturn, opReturnBareInt, opReturnIntAdd2:
         if inlineDepth == 0 or sp <= inlineBase:
-          break
+          covMiss(erShape)
         var returned: Value
         if op == opReturnIntAdd2:
           if sp < inlineBase + 2 or not stack[sp - 1].isSmallInt or
               not stack[sp - 2].isSmallInt:
-            break
+            covMiss(erNotSmallInt)
           let sum = stack[sp - 2].smallIntVal +% stack[sp - 1].smallIntVal
           if not fitsSmallInt(sum):
-            break
+            covMiss(erNotSmallInt)
           returned = smallIntOf(sum)
         else:
           if op == opReturnBareInt and stack[sp - 1].kind != vkInt:
-            break
+            covMiss(erCallResult)
           returned = move stack[sp - 1]
         while sp > inlineBase - inlineDrop:
           dec sp
           discard move stack[sp]
         push returned
+        when defined(geneVmCoverage):
+          if coverageCallsOn() and covCallSite != nil:
+            inc covCallSite.callInline
+            covCallSite = nil
         when defined(geneFastLoopTests): inc fastLoopInlineCalls
         chunk = loopChunk
         count = chunk.instructions.len
@@ -19879,76 +19977,86 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       let index = inst[].intArg
       when not trusted:
         if index < 0 or index >= constantCount:
-          break
+          covMiss(erShape)
       push chunk.constants[index]
       inc ip
     of opLoadLocal:
       let slot = inst[].intArg
       if not slotReady(slot):
-        break
+        covMiss(erUndefinedSlot)
       if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0 and
           scope.slots[slot].isPendingModuleRef:
-        break
+        covMiss(erUndefinedSlot)
       push scope.slots[slot]
       inc ip
     of opLoadLocalFast:
       let slot = inst[].intArg
       if slot < 0 or slot >= scope.slots.len:
-        break
+        covMiss(erShape)
       push scope.slots[slot]
       inc ip
     of opPop:
       if sp == 0:
-        break
+        covMiss(erUnderflow)
       dec sp
       discard move stack[sp]
       inc ip
     of opNot:
       if sp == 0:
-        break
+        covMiss(erUnderflow)
       stack[sp - 1] = (if truthy(stack[sp - 1]): FALSE else: TRUE)
       inc ip
     of opJump:
-      ip = inst[].intArg
+      let target = inst[].intArg
+      ip = target
+      covIteration(target)
     of opJumpIfFalse:
       if sp == 0:
-        break
+        covMiss(erUnderflow)
       dec sp
       let cond = move stack[sp]
-      ip = (if truthy(cond): ip + 1 else: inst[].intArg)
+      let target = inst[].intArg
+      if truthy(cond):
+        ip += 1
+      else:
+        ip = target
+        covIteration(target)
     of opJumpIfFalseOrPop, opJumpIfTrueOrPop:
       if sp == 0:
-        break
+        covMiss(erUnderflow)
       let holds = truthy(stack[sp - 1])
       if holds == (op == opJumpIfTrueOrPop):
-        ip = inst[].intArg
+        let target = inst[].intArg
+        ip = target
+        covIteration(target)
       else:
         dec sp
         discard move stack[sp]
         inc ip
     of opSetLocal, opSetLocalPop:
       if sp == 0:
-        break
+        covMiss(erUnderflow)
       let slot = inst[].intArg
       # assignSlot's own fast case, in which it cannot raise. A typed
       # destination still takes it when the value already satisfies the
       # binding; any other typed or uncertain store leaves the loop for
       # runLoop, which runs storeSlot and its checks.
-      if not slotReady(slot) or
-          stack[sp - 1].isHeapBacked or scope.managedBindingPins.len != 0 or
+      if not slotReady(slot): covMiss(erUndefinedSlot)
+      if stack[sp - 1].isHeapBacked: covMiss(erHeapValue)
+      if scope.managedBindingPins.len != 0 or
           atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
-        break
+        covMiss(erBindingState)
       let typedSlot = slot < scope.slotTypes.len and
           scope.slotTypes[slot].hasTypeBinding
       if typedSlot and
           not bareScalarSatisfied(scope.slotTypes[slot].expr, stack[sp - 1]):
-        break
+        covMiss(erTypedMismatch)
       when defined(geneFastLoopTests):
         if typedSlot: inc fastLoopTypedStores
       when not trusted:
         if op == opSetLocalPop and
             (ip + 1 >= count or chunk.instructions[ip + 1].op != opPop):
-          break
+          covMiss(erShape)
       scope.slots[slot] = stack[sp - 1]
       when mirrored:
         # This is assignSlot's immediate store with typing, pins, and strict
@@ -19965,7 +20073,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     of opNativeFast2, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
        opIntLe2, opIntGe2:
       if sp < 2:
-        break
+        covMiss(erUnderflow)
       let b {.cursor.} = stack[sp - 1]
       let a {.cursor.} = stack[sp - 2]
       var value: Value
@@ -19979,10 +20087,10 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       # which cannot raise for these kinds. The typed ones go elsewhere.
       let kind = NativeFastKind(inst[].intArg)
       if op != opNativeFast2 or kind notin fastLoopNumberKinds:
-        break
+        covMiss(erNotSmallInt)
       let other = tryFastNativeKind2(kind, a, b)
       if not other.handled:
-        break
+        covMiss(erNotNumber)
       dec sp
       discard move stack[sp]
       stack[sp - 1] = other.value
@@ -19992,11 +20100,10 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
        opCompareConstJumpIfFalse:
       let index = inst[].depth
       when trusted:
-        if sp < 1:
-          break
+        if sp < 1: covMiss(erUnderflow)
       else:
-        if sp < 1 or index < 0 or index >= constantCount:
-          break
+        if sp < 1: covMiss(erUnderflow)
+        if index < 0 or index >= constantCount: covMiss(erShape)
       let a {.cursor.} = stack[sp - 1]
       let b {.cursor.} = chunk.constants[index]
       let kind = binaryKind(op, inst)
@@ -20004,11 +20111,11 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         if op == opCompareConstJumpIfFalse:
           when trusted:
             if kind notin {nfkLt, nfkGt, nfkLe, nfkGe, nfkEq, nfkNe}:
-              break
+              covMiss(erShape)
           else:
-            if kind notin {nfkLt, nfkGt, nfkLe, nfkGe, nfkEq, nfkNe} or
-                ip + 1 >= count:
-              break
+            if kind notin {nfkLt, nfkGt, nfkLe, nfkGe, nfkEq, nfkNe}:
+              covMiss(erShape)
+            if ip + 1 >= count: covMiss(erShape)
           let x = a.smallIntVal
           let y = b.smallIntVal
           let holds =
@@ -20020,7 +20127,9 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             of nfkEq: x == y
             else: x != y
           dec sp                    # a small Int needs no release
-          ip = (if holds: ip + 2 else: chunk.instructions[ip + 1].intArg)
+          let target = (if holds: ip + 2 else: chunk.instructions[ip + 1].intArg)
+          ip = target
+          covIteration(target)
           continue
         var value: Value
         if intResult(kind, a, b, value):
@@ -20032,23 +20141,24 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       # comparison then pushes its Bool for the opJumpIfFalse after it.
       if op notin {opNativeFastConst, opCompareConstJumpIfFalse} or
           kind notin fastLoopNumberKinds:
-        break
+        covMiss(erNotSmallInt)
       let other = tryFastNativeKind2(kind, a, b)
       if not other.handled:
-        break
+        covMiss(erNotNumber)
       stack[sp - 1] = other.value
       inc ip
     of opForInlineNext:
       # The regular handler already made the iteration snapshot. Only plain
       # scalar bindings in unmirrored slots can bypass its scope-storage path.
-      if sp < 2 or inst[].names.len != 0 or not stack[sp - 1].isSmallInt:
-        break
+      if sp < 2: covMiss(erUnderflow)
+      if inst[].names.len != 0: covMiss(erForSource)
+      if not stack[sp - 1].isSmallInt: covMiss(erNotSmallInt)
       let source {.cursor.} = stack[sp - 2]
       let slot = inst[].intArg
-      if slot < 0 or slot >= scope.slots.len or
-          scope.managedBindingPins.len != 0 or
+      if slot < 0 or slot >= scope.slots.len: covMiss(erShape)
+      if scope.managedBindingPins.len != 0 or
           atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
-        break
+        covMiss(erBindingState)
       template storeIterationValue(value: Value) =
         when mirrored:
           scope.redefineSlot(slot, inst[].name, value)
@@ -20059,13 +20169,13 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       let current = stack[sp - 1].smallIntVal
       if source.kind == vkList:
         if current < 0:
-          break
+          covMiss(erForSource)
         if current >= source.listItems.len:
           ip = inst[].depth
           continue
         let item {.cursor.} = source.listItems[int(current)]
         if not item.isSmallInt:
-          break
+          covMiss(erNotSmallInt)
         storeIterationValue(item)
         stack[sp - 1] = newInt(current + 1)
       elif source.kind == vkRange:
@@ -20076,12 +20186,11 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         storeIterationValue(stack[sp - 1])
         stack[sp - 1] = newInt(current + step)
       else:
-        break
+        covMiss(erForSource)
       inc ip
     of opCompareLocalsJumpIfFalse:
       when not trusted:
-        if ip + 3 >= count:
-          break
+        if ip + 3 >= count: covMiss(erShape)
       let left = inst[].intArg
       let right = chunk.instructions[ip + 1].intArg
       if not slotReady(left) or not slotReady(right) or
@@ -20091,7 +20200,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         if not slotReady(left) or (scope.moduleRefs != nil and
             scope.moduleRefs.pendingStructural != 0 and
             scope.slots[left].isPendingModuleRef):
-          break
+          covMiss(erUndefinedSlot)
         push scope.slots[left]
         inc ip
         continue
@@ -20105,12 +20214,25 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       of nfkGe: holds = x >= y
       of nfkEq: holds = x == y
       of nfkNe: holds = x != y
-      else: break
-      ip = (if holds: ip + 4 else: chunk.instructions[ip + 3].intArg)
+      else: covMiss(erNotNumber)
+      let target = (if holds: ip + 4 else: chunk.instructions[ip + 3].intArg)
+      ip = target
+      covIteration(target)
     else:
-      break
+      when defined(geneVmCoverage):
+        var reason = erUnsupportedOp
+        if chunk == loopChunk and op == opLoopLeave:
+          reason = erNaturalEnd
+        elif op == opLoopBreak or op == opLoopContinue:
+          reason = erControl
+        covMiss(reason)
+      else:
+        break
   when calls:
     if inlineDepth != 0:
+      when defined(geneVmCoverage):
+        if coverageCallsOn() and covCallSite != nil:
+          inc covCallSite.callMisses[cmOther]
       # Stopped inside a call run in place. Cut back to its arguments and leave
       # the call instruction to runLoop.
       while sp > inlineBase + inlineArgc:
@@ -20133,13 +20255,19 @@ proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
     if startIp >= 1 and startIp - 1 < chunk.fastLoopJumps.len:
       chunk.fastLoopJumps[startIp - 1]
     else: 0'u8
+  let trusted = mode == 4 and fastLoopTrustedEnabled
+  when defined(geneVmCoverage):
+    if coverageLoopsOn() and startIp >= 1:
+      let site = coverageSiteFor(chunk, startIp - 1)
+      if site != nil:
+        coverageNoteEntered(site, (if mode == 3: 3 elif trusted: 4 else: 1))
   if scope.slotMirror:
     if mode == 3: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, true, false)
-    elif mode == 4: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, false, true)
+    elif trusted: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, false, true)
     else: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, false, false)
   else:
     if mode == 3: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, true, false)
-    elif mode == 4: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, false, true)
+    elif trusted: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, false, true)
     else: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, false, false)
 
 proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
@@ -20851,11 +20979,39 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
     ## reference to a cyclic type, once per iteration, for nothing.
     let ownerScope {.cursor.} = frames[^1].scope
     let ownerChunk {.cursor.} = frames[^1].chunk
-    let loopIndex = ownerChunk.instructions[frames[^1].ip - 1].intArg
-    if reuseForScope(scope, ownerScope, curForBody,
-                     ownerChunk.forLoops[loopIndex].reuseScope,
-                     ownerChunk.forLoops[loopIndex].reuseScope and
-                       loopBodyIsPlain(ownerChunk.forLoops[loopIndex])):
+    let loopInstruction = frames[^1].ip - 1
+    let loopIndex = ownerChunk.instructions[loopInstruction].intArg
+    let reusable = ownerChunk.forLoops[loopIndex].reuseScope
+    let plain = reusable and loopBodyIsPlain(ownerChunk.forLoops[loopIndex])
+    when defined(geneVmCoverage):
+      var covScopeSite: CoverageSite = nil
+      var covPlainQuick = false
+      if coverageScopesOn():
+        covScopeSite = coverageSiteFor(ownerChunk, loopInstruction)
+        if covScopeSite != nil:
+          inc covScopeSite.forItems
+          if not scopeReuseEnabled:
+            inc covScopeSite.reuseDisabled
+          elif not reusable:
+            inc covScopeSite.reuseNotReusable
+          elif scope.closureHeld:
+            inc covScopeSite.reuseClosureHeld
+          elif not scope.scopeIsUniquelyOwned:
+            inc covScopeSite.reuseNotOwned
+          else:
+            covPlainQuick = plain and not scope.nativeTouched and
+              scope.vars.len == 0 and scope.varTypes.len == 0 and
+              scope.slotTypes.len == 0 and scope.impls.len == 0 and
+              scope.wildcardFallbacks.len == 0 and scope.ownedTasks.len == 0
+    let covReused = reuseForScope(scope, ownerScope, curForBody, reusable, plain)
+    when defined(geneVmCoverage):
+      if covScopeSite != nil:
+        if covReused:
+          if covPlainQuick: inc covScopeSite.reusePlain
+          else: inc covScopeSite.reuseReset
+        else:
+          inc covScopeSite.reuseFresh
+    if covReused:
       if not bindForItem(scope, curForPattern, item):
         onMismatch
         raiseMatchError(scope, "for pattern did not match an item")
@@ -24717,6 +24873,13 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
         of opForEach:
           var coll = spop()
           let fp = chunk.forLoops[inst[].intArg]
+          when defined(geneVmCoverage):
+            var covForSite: CoverageSite = nil
+            if coverageScopesOn():
+              covForSite = coverageSiteFor(chunk, ip - 1)
+              if covForSite != nil:
+                coverageLoopScanned(covForSite, 6'i8, "")
+                inc covForSite.forEntries
           if coll.kind == vkRange:
             coll = rangeStream(coll)
           if fp.mapFamily and coll.kind == vkStream:
@@ -24738,6 +24901,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             if not bindForItem(loopScope, fp.pattern, item):
               coll.closeStream()
               raiseMatchError(loopScope, "for pattern did not match an item")
+            when defined(geneVmCoverage):
+              if covForSite != nil:
+                inc covForSite.forItems
+                inc covForSite.reuseFresh
             pushFrame()
             enterFrame(fp.body, loopScope, true, fkForBody)
             curForStream = coll
@@ -24754,6 +24921,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             loopScope.prepareChunkScope(fp.body)
             if not bindForItem(loopScope, fp.pattern, item):
               raiseMatchError(loopScope, "for pattern did not match an item")
+            when defined(geneVmCoverage):
+              if covForSite != nil:
+                inc covForSite.forItems
+                inc covForSite.reuseFresh
             pushFrame()
             enterFrame(fp.body, loopScope, true, fkForBody)
             curForItems = items
@@ -24813,11 +24984,23 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           # A loop made only of fastLoop's instructions runs there, up to its
           # opLoopLeave, for as long as fastLoop can run it. Entering here, once
           # per loop, keeps the call out of opJump, which every iteration runs.
-          if fastLoopEnabled and evalBudget == nil and instructionBudget <= 0 and
-              fastLoopBody(chunk, ip, inst[].intArg, ip - 1):
+          let loopRunnable = fastLoopEnabled and evalBudget == nil and
+            instructionBudget <= 0
+          when defined(geneVmCoverage):
+            var loopSite: CoverageSite = nil
+            if coverageLoopsOn():
+              loopSite = coverageSiteFor(chunk, ip - 1)
+              if loopSite != nil:
+                coverageNoteEntry(loopSite, not fastLoopEnabled,
+                  evalBudget != nil or instructionBudget > 0)
+          if loopRunnable and fastLoopBody(chunk, ip, inst[].intArg, ip - 1):
             let ran = fastLoop(chunk, scope, stack, ip, sp)
             ip = ran.ip
             sp = ran.sp
+          else:
+            when defined(geneVmCoverage):
+              if loopSite != nil and loopRunnable:
+                coverageNoteSkippedRejected(loopSite)
         of opLoopLeave:
           if inlineLoops.len == 0 or inlineLoops[^1].frameDepth != frames.len:
             raise newException(GeneError, "inline loop target is missing")

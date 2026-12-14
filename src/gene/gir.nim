@@ -991,6 +991,9 @@ type
     fastLoopJumps*: seq[uint8] # runtime state, like dispatchCache: per
                                # opLoopEnter, 1 when its loop is all fastLoop
                                # instructions, 2 when not, 0 not yet looked at
+    when defined(geneVmCoverage):
+      coverageSites*: seq[int32] # runtime state: per instruction, its coverage
+                                 # site id, 0 when none was created yet
     stdlibCacheSlots*: int # compiler-owned extra slots after instruction cache entries
     ## Runtime state, like dispatchCache: set once a spawn's publication walk
     ## has covered this chunk and found nothing below it that can change, so
