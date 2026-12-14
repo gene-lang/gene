@@ -79,15 +79,6 @@
   # Listing rows keep one sentence; page summaries keep the whole paragraph.
   (word_cut (first_sentence text) 100))
 
-(fn format_size [size]
-  (if (< size 1024)
-    $"${size} B"
-    else
-    (let rounded (+ (* size 10) 512))
-    (let tenths ($to_int (/ rounded 1024)))
-    (let whole ($to_int (/ tenths 10)))
-    $"${whole}.${(- tenths (* whole 10))} KB"))
-
 (fn slug [text]
   # A section id segment: lower case, words joined by `_`, punctuation
   # dropped. `## The standard library` is `the_standard_library`.

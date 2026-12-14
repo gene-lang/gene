@@ -6,7 +6,7 @@
 (import $fs/[exists? make_dir remove_dir remove read_text write_text walk])
 (import $order/[sort sort_by])
 (import $db/sqlite/[Db open])
-(import fail_pipeline corpus_dir storage_id in? format_size short_summary first_sentence word_cut str_or_empty ^from "./util")
+(import fail_pipeline corpus_dir storage_id in? short_summary first_sentence word_cut str_or_empty ^from "./util")
 (import exemptions ^from "./exemptions")
 (import load_index load_coverage load_modules load_heads load_macros load_content load_package load_packages read_one ^from "./data")
 (import read_book ^from "./book")
@@ -93,11 +93,9 @@
 (fn row_text [page, base]
   (if (&& ($present? page/summary) (not (== page/summary "")))
     ($str/join ["- [" page/title "](" base page/id ".md) — "
-                (index_summary page/summary)
-                " (" (format_size page/size) ")"] "")
+                (index_summary page/summary)] "")
     else
-    ($str/join ["- [" page/title "](" base page/id ".md) ("
-                (format_size page/size) ")"] "")))
+    ($str/join ["- [" page/title "](" base page/id ".md)"] "")))
 
 (fn book_lines [index by_id]
   (var out [])

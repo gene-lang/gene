@@ -3,7 +3,7 @@
 (import $str/[join split trim lower upper starts_with? ends_with? contains? byte_size
               slice_bytes])
 (import $order/[sort_by])
-(import fail_pipeline in? first_paragraph anchor format_size str_or_empty short_summary ^from "./util")
+(import fail_pipeline in? first_paragraph anchor str_or_empty short_summary ^from "./util")
 (import gene_tail entry_local ^from "./names")
 
 (fn code [text]
@@ -231,11 +231,11 @@
   (let parts ($str/split chapter_id "/"))
   (if (> ($size parts) 1) (parts .get 1) else ""))
 
-(fn link_row [title target summary size source]
+(fn link_row [title target summary source]
   (let text (if (&& ($present? summary) (not (== summary "")))
-    ($str/join ["- [" title "](" (relative_md target source) ") — " (short_summary summary) " (" (format_size size) ")"] "")
+    ($str/join ["- [" title "](" (relative_md target source) ") — " (short_summary summary)] "")
     else
-    ($str/join ["- [" title "](" (relative_md target source) ") (" (format_size size) ")"] "")))
+    ($str/join ["- [" title "](" (relative_md target source) ")"] "")))
   text)
 
 (fn kind_heading [kind]
@@ -494,7 +494,7 @@
       (lines .push $"## ${(kind_heading kind)}")
       (lines .push "")
       (for page in group
-        (lines .push (link_row page/title page/id page/summary page/size page_id)))
+        (lines .push (link_row page/title page/id page/summary page_id)))
       (lines .push ""))
     (out .push
       {^id page_id ^kind "namespace" ^title page_title ^summary summary
@@ -595,7 +595,7 @@
       (lines .push "## Sections")
       (lines .push "")
       (for page in section_pages
-        (lines .push (link_row page/title page/id page/summary page/size chapter/id)))))
+        (lines .push (link_row page/title page/id page/summary chapter/id)))))
   (if (== chapter/chapter "overview")
     (do
       (lines .push "")
@@ -664,7 +664,7 @@
               (extra .push "")
               (for child in children
                 (extra .push (link_row child/title child/id child/summary
-                  child/size page/id)))
+                  page/id)))
               (page .put "content"
                 ($str/join [page/content "" ($str/join extra "\n")] "\n"))
               (page .put "size" ($str/byte_size page/content)))))))

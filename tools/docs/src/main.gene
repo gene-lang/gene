@@ -6,7 +6,7 @@
 # the pages, the index, the manifest, the name table, and the search database.
 
 (import run ^from "./emit")
-(import format_size set_corpus_dir ^from "./util")
+(import set_corpus_dir ^from "./util")
 
 (fn argument_value [args flag]
   (var out "")
