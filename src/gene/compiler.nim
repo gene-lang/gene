@@ -8793,10 +8793,13 @@ proc inlineForName(name: Value): bool =
   name.kind == vkSymbol and name.symVal.len > 0 and '/' notin name.symVal and
     name.symVal[0] notin {'$', '.', '~', '^', '@'} and name.symVal != "_"
 
-proc inlineForPath(path: Value): bool =
+proc inlineForForm(c: Compiler, form: Value): bool
+
+proc inlineForPath(c: Compiler, path: Value): bool =
   ## `(path name field...)`, as `row/amount` reads: a plain name, then field
-  ## names or indexes. Reading one is a static lookup; a send, computed key or
-  ## call segment could run code that is handed the current scope.
+  ## names, indexes, or a computed index whose expression is itself inline-safe.
+  ## A computed index cannot reach the iteration's bindings; the lookup may call
+  ## ordinary witness code, which cannot read its caller's scope.
   if path.props.len != 0 or path.body.len < 2 or
       not inlineForName(path.body[0]):
     return false
@@ -8810,6 +8813,11 @@ proc inlineForPath(path: Value): bool =
       for ch in segment.symVal:
         if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_'}:
           return false
+    of vkNode:
+      if segment.head.kind != vkSymbol or segment.head.symVal != "unquote" or
+          segment.props.len != 0 or segment.body.len != 1 or
+          not c.inlineForForm(segment.body[0]):
+        return false
     else:
       return false
   true
@@ -8832,7 +8840,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
     if c.hasMacros and c.macros.hasKey(head):
       return false
     if head == "path":
-      return inlineForPath(form)
+      return c.inlineForPath(form)
     var first = 0
     case head
     of "set", "let", "var":
@@ -8852,8 +8860,22 @@ proc inlineForForm(c: Compiler, form: Value): bool =
         return false
       first = 2
     else:
-      if head notin inlineForOperators or c.hasLexicalBinding(head):
+      if head in inlineForOperators:
+        if c.hasLexicalBinding(head): return false
+      elif head in CoreSpecialFormNames or head in repeatNameForms or
+          head.endsWith("!") or
+          (c.hasMacros and c.macros.hasKey(head)) or
+          c.importedMacroForHead(form.head).found:
         return false
+      else:
+        # An ordinary call cannot read the iteration's bindings by name: the
+        # macro, fexpr and name-reaching heads are excluded above, and `fn`
+        # (a core form) still cannot create a closure over them. Values may
+        # escape through the call; the bindings cannot.
+        let path = form.head.pathSymbolSegments
+        if path.len > 1 and builtinNamespaceMacros(
+            path.toOpenArray(0, path.high - 1)).hasKey(path[^1]):
+          return false
     for i in first ..< form.body.len:
       if not c.inlineForForm(form.body[i]):
         return false
@@ -8863,7 +8885,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
 
 const inlineForOps = {
   opNoop, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
-  opApplySelectorTop,
+  opApplySelectorTop, opMakeSelector,
   opLoadOuterLocal, opDefineLocal, opRedefineLocal, opSetLocal, opSetName,
   opSetOuterLocal, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
   opIntLe2, opIntGe2, opIntAddConst, opIntSubConst, opIntMulConst,
@@ -8871,7 +8893,10 @@ const inlineForOps = {
   opIntFastConst, opNativeFast2, opNativeFastConst, opLoopBreak,
   opLoopContinue, opLoopEnter, opLoopLeave, opJump, opJumpIfFalse,
   opJumpIfFalseOrPop, opJumpIfTrueOrPop, opJumpIfPresentOrPop,
-  opForInlineBegin, opForInlineNext}
+  opForInlineBegin, opForInlineNext,
+  opCall0, opCall1, opCall2, opCall, opCallSplice, opCallName0, opCallName1,
+  opCallNameN, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
+  opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1}
 
 proc compileForProto(c: var Compiler, body: openArray[Value],
                      mapFamily = false): ForProto =

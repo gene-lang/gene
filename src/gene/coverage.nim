@@ -16,7 +16,7 @@ type
     erUndefinedSlot, erHeapValue, erTypedMismatch, erNotSmallInt,
     erNotNumber, erCallArgs, erCallBudget, erCallDisabled,
     erCallEligibility, erCallResult, erCallNotFunction, erForSource,
-    erBindingState, erOther
+    erBindingState, erFieldRead, erSelector, erOther
 
   CallMiss* = enum
     cmNotFunction, cmErrorLease, cmArgs, cmBudget, cmNotEligible,
@@ -48,13 +48,27 @@ when defined(geneVmCoverage):
   import ./types
   import ./gir
 
+  type
+    CoverageKeeper = ref object
+      ## The state the exit hook needs. `std/exitprocs` runs after Nim has
+      ## destroyed managed globals, so the keeper is pinned with `GC_ref` and
+      ## the site strings stay alive until the report is written.
+      sites: seq[CoverageSite]
+      outPath: string
+
   var
     gGroups: set[CoverageGroup] = {}
     gInited = false
-    gOutPath = ""
-    gSites: seq[CoverageSite] = @[nil]
+    gKeeper: pointer
     gLock: Lock
     gLockReady = false
+
+  proc ensureKeeper(): CoverageKeeper {.inline.} =
+    if gKeeper == nil:
+      let keeper = CoverageKeeper(sites: @[nil])
+      GC_ref(keeper)
+      gKeeper = cast[pointer](keeper)
+    cast[CoverageKeeper](gKeeper)
 
   proc coverageLoopsOn*(): bool {.inline.} = cgLoops in gGroups
   proc coverageCallsOn*(): bool {.inline.} = cgCalls in gGroups
@@ -83,10 +97,11 @@ when defined(geneVmCoverage):
     ## diagnostics (registration still holds the lock).
     if chunk == nil or ip < 0 or ip >= chunk.instructions.len:
       return nil
-    if ip < chunk.coverageSites.len:
+    if gKeeper != nil and ip < chunk.coverageSites.len:
       let id = chunk.coverageSites[ip]
-      if id != 0: return gSites[int(id)]
+      if id != 0: return cast[CoverageKeeper](gKeeper).sites[int(id)]
     ensureLock()
+    let keeper = ensureKeeper()
     acquire(gLock)
     try:
       if chunk.coverageSites.len != chunk.instructions.len:
@@ -96,10 +111,10 @@ when defined(geneVmCoverage):
           chunk.coverageSites[i] = 0
       var id = chunk.coverageSites[ip]
       if id == 0:
-        gSites.add newSite(chunk, ip)
-        id = int32(gSites.len - 1)
+        keeper.sites.add newSite(chunk, ip)
+        id = int32(keeper.sites.len - 1)
         chunk.coverageSites[ip] = id
-      result = gSites[int(id)]
+      result = keeper.sites[int(id)]
     finally:
       release(gLock)
 
@@ -150,13 +165,13 @@ when defined(geneVmCoverage):
   proc configureCoverage*(groups: set[CoverageGroup], outPath = "") =
     ensureLock()
     gGroups = groups
-    gOutPath = outPath
+    ensureKeeper().outPath = outPath
 
   proc initCoverageEnv*() =
     if gInited: return
     gInited = true
     let spec = getEnv("GENE_VM_COUNTERS", "").strip().toLowerAscii
-    gOutPath = getEnv("GENE_VM_COUNTERS_OUT", "")
+    let outPath = getEnv("GENE_VM_COUNTERS_OUT", "")
     if spec.len == 0 or spec in ["0", "off", "none", "false"]:
       return
     var groups: set[CoverageGroup] = {}
@@ -172,6 +187,7 @@ when defined(geneVmCoverage):
         else: discard
     gGroups = groups
     if gGroups != {}:
+      ensureKeeper().outPath = outPath
       addExitProc(coverageExitHook)
 
   # -- report ----------------------------------------------------------------
@@ -201,9 +217,10 @@ when defined(geneVmCoverage):
         result.add $m & "=" & $site.callMisses[m]
 
   proc coverageReport*(): string =
+    let keeper = ensureKeeper()
     var rows: seq[CoverageSite]
-    for i in 1 ..< gSites.len:
-      if active(gSites[i]): rows.add gSites[i]
+    for i in 1 ..< keeper.sites.len:
+      if active(keeper.sites[i]): rows.add keeper.sites[i]
     rows.sort(proc (a, b: CoverageSite): int =
       result = cmp(a.sourceName, b.sourceName)
       if result == 0: result = cmp(a.line, b.line)
@@ -292,9 +309,10 @@ when defined(geneVmCoverage):
       "exits\texitReasons\texitOp\tforEntries\tforItems\tcallAttempts\tcallSmallInt\t" &
       "callNative\tcallInline\tcallMisses\treusePlain\treuseReset\treuseFresh\t" &
       "reuseNotReusable\treuseClosureHeld\treuseNotOwned\treuseDisabled\n"
+    let keeper = ensureKeeper()
     var rows: seq[CoverageSite]
-    for i in 1 ..< gSites.len:
-      if active(gSites[i]): rows.add gSites[i]
+    for i in 1 ..< keeper.sites.len:
+      if active(keeper.sites[i]): rows.add keeper.sites[i]
     rows.sort(proc (a, b: CoverageSite): int =
       result = cmp(a.sourceName, b.sourceName)
       if result == 0: result = cmp(a.line, b.line)
@@ -323,11 +341,12 @@ when defined(geneVmCoverage):
         $site.reuseDisabled & "\n"
 
   proc coverageExitHook() {.nimcall.} =
-    if gGroups == {}: return
+    if gGroups == {} or gKeeper == nil: return
     try:
-      let text = if gOutPath.len > 0: coverageTsv() else: coverageReport()
-      if gOutPath.len > 0:
-        writeFile(gOutPath, text)
+      let keeper = ensureKeeper()
+      let text = if keeper.outPath.len > 0: coverageTsv() else: coverageReport()
+      if keeper.outPath.len > 0:
+        writeFile(keeper.outPath, text)
       else:
         stderr.write(text)
     except CatchableError:

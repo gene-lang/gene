@@ -75,10 +75,16 @@ when defined(geneVmCoverage):
 
     test "framed for loops report entries, items and scope reuse":
       discard runNamed("cov-for.gene",
-        "(fn id [x] x) (fn f [xs] (var t 0) (for x in xs (set t (+ t (id x)))) t) (f [1 2 3])")
+        "(fn f [xs] (var t []) (for x in xs (t .push x)) t) (f [1 2 3])")
       check hasLine("cov-for.gene", "verdict=for-frame")
       check hasLine("cov-for.gene", "forEntries=1 forItems=3")
       check hasLine("cov-for.gene", "reuse(plain=2,reset=0,fresh=1")
+
+    test "a for loop with a plain call runs inline":
+      discard runNamed("cov-for-inline.gene",
+        "(fn f [xs] (let id (fn [x] x)) (var t 0) (for x in xs (set t (+ t (id x)))) t) (f [1 2 3])")
+      check hasLine("cov-for-inline.gene", "verdict=calls")
+      check hasLine("cov-for-inline.gene", "iterations=3")
 
     test "inline for loops count iterations in fastLoop":
       discard runNamed("cov-forrange.gene",
@@ -121,7 +127,7 @@ when defined(geneVmCoverage):
 
       scopeReuseEnabled = false
       discard runNamed("cov-switch-noreuse.gene",
-        "(fn id [x] x) (fn f [xs] (var t 0) (for x in xs (set t (+ t (id x)))) t) (f [1 2 3])")
+        "(fn id [x] x) (fn f [xs] (var t []) (for x in xs (t .push (id x))) t) (f [1 2 3])")
       check hasLine("cov-switch-noreuse.gene", "disabled=2")
       check hasLine("cov-switch-noreuse.gene", "fresh=3")
       scopeReuseEnabled = true

@@ -13,6 +13,45 @@ proc fastLoopOutcome(source: string, enabled: bool): string =
   finally:
     fastLoopEnabled = saved
 
+const fieldReadLoop = """(fn f [n]
+  (let box {^start 7})
+  (var total 0)
+  (repeat i in n
+    (if (== i 0) (set total box/start))
+    (set total (+ total i)))
+  total)
+[(f 0) (f 10)]"""
+
+const indexLoop = """(fn f [xs n] (var t 0)
+  (repeat i in n (set t (+ t xs/%i))) t)
+[(f [10 20 30] 1) (f [10 20 30] 3)]"""
+
+const managedForLoop = """(fn f [rows] (var t 0)
+  (for row in rows (set t (+ t row/v))) t)
+[(f []) (f [{^v 1} {^v 2}]) (f [{^v 1} {^v 2.5}])]"""
+
+const inlineCallLoop = """(fn make [k] (fn [x] (+ x k)))
+(fn f [n]
+  (let handlers [])
+  (repeat i in 8 (handlers .push (make i)))
+  (var total 0)
+  (var index 0)
+  (for number in [0 1 2 3 4]
+    (let handler_index (// index 8))
+    (let handler handlers/%handler_index)
+    (set total (+ total (handler number)))
+    (set index (+ index 1)))
+  total)
+(f 0)"""
+
+const closureBodyLoop = """(fn f []
+  (var total 0)
+  (for x in [1 2 3]
+    (let g (fn [] x))
+    (set total (+ total (g))))
+  total)
+(f)"""
+
 const fastLoopPrograms = [
   # The while and repeat kernels.
   """(fn f [n] (var i 0) (var total 0)
@@ -234,6 +273,11 @@ const fastLoopPrograms = [
   """(fn make [k] (fn [x] (+ x k)))
      (fn f [n] (var g (make 3)) (var t 0) (repeat i in n (set t (g t))) t)
      (f 100)""",
+  fieldReadLoop,
+  indexLoop,
+  managedForLoop,
+  inlineCallLoop,
+  closureBodyLoop,
 ]
 
 const forRangeKernel = """(fn f [n] (var total 0)
@@ -327,6 +371,40 @@ suite "fastLoop":
         check fastLoopOutcome(source, true) == "4950"
         check fastLoopMirroredWrites >= before + 100
         check fastLoopOutcome(source, false) == "4950"
+
+    test "field reads, list indexes and managed items complete in fastLoop":
+      var before = fastLoopIterations
+      check fastLoopOutcome(fieldReadLoop, true) ==
+        fastLoopOutcome(fieldReadLoop, false)
+      check fastLoopIterations >= before + 10
+      before = fastLoopIterations
+      check fastLoopOutcome(indexLoop, true) ==
+        fastLoopOutcome(indexLoop, false)
+      check fastLoopIterations >= before + 4
+      before = fastLoopIterations
+      check fastLoopOutcome(managedForLoop, true) ==
+        fastLoopOutcome(managedForLoop, false)
+      check fastLoopIterations >= before + 4
+
+    test "a loop with calls and body locals completes in fastLoop":
+      let before = fastLoopIterations
+      check fastLoopOutcome(inlineCallLoop, true) ==
+        fastLoopOutcome(inlineCallLoop, false)
+      check fastLoopIterations >= before + 5
+
+    test "field reads and list index misses keep runLoop's behavior":
+      let undeclared = """(type P ^props {^x Int})
+        (fn f [p] (var t 0) (repeat i in 2 (set t p/y)) t) (f (P ^x 1))"""
+      check fastLoopOutcome(undeclared, true) ==
+        fastLoopOutcome(undeclared, false)
+      let zeroTrip = """(type P ^props {^x Int})
+        (fn f [p] (var t 0) (repeat i in 0 (set t p/y)) t) (f (P ^x 1))"""
+      check fastLoopOutcome(zeroTrip, true) == "0"
+      check fastLoopOutcome(zeroTrip, false) == "0"
+      let indexMiss = """(fn f [xs] (var t 0)
+        (repeat i in 2 (set t (+ t xs/%i))) t) (f [1])"""
+      check fastLoopOutcome(indexMiss, true) ==
+        fastLoopOutcome(indexMiss, false)
 
   test "a verified loop is trusted, and a malformed one keeps its guards":
     # fastLoopJumps holds one verdict per opLoopEnter: 3 for a loop with a call,

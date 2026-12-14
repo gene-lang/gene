@@ -19451,16 +19451,20 @@ when defined(geneFastLoopTests):
     ## Scopeless leaf calls `fastLoop` ran without a frame.
   var fastLoopTypedStores*: int
     ## Matching stores to a typed scalar slot completed within `fastLoop`.
+  var fastLoopIterations*: int
+    ## Completed loop iterations (back-edge jumps to the loop head).
 
 const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
   opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop, opSetLocal,
-  opSetLocalPop, opNativeFast2, opIntAdd2, opIntSub2, opIntMul2, opIntLt2,
+  opSetLocalPop, opDefineLocal, opRedefineLocal, opNativeFast2, opIntAdd2,
+  opIntSub2, opIntMul2, opIntLt2,
   opIntGt2, opIntLe2, opIntGe2, opNativeFastConst, opIntAddConst,
   opIntSubConst, opIntMulConst, opIntLtConst, opIntGtConst, opIntLeConst,
   opIntGeConst, opCompareConstJumpIfFalse, opCompareLocalsJumpIfFalse,
   opForInlineNext, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
   opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1, opCall0, opCall1,
-  opCall2, opCall, opLoadOuterLocal}
+  opCall2, opCall, opLoadOuterLocal, opLoadLocalField, opMakeSelector,
+  opApplySelectorTop}
   ## The instructions `fastLoop` runs. The calls run only a callee that
   ## `trySmallIntClosure` evaluates, or a scopeless leaf `inlineLeafOps` covers
   ## (see their handler below).
@@ -19522,6 +19526,23 @@ const fastLoopConstOps = {opNativeFastConst, opIntAddConst, opIntSubConst,
   opIntMulConst, opIntLtConst, opIntGtConst, opIntLeConst, opIntGeConst,
   opCompareConstJumpIfFalse}
 
+proc fusedFieldReadAt(chunk: Chunk, at, last: int): bool {.inline.} =
+  ## `opLoadLocalField` with the path constant and selector apply the compiler
+  ## fuses into it, all inside the loop `first ..< last`.
+  at >= 0 and at + 2 < last and
+    chunk.instructions[at].op == opLoadLocalField and
+    chunk.instructions[at + 1].op == opPushConst and
+    chunk.instructions[at + 2].op == opApplySelectorTop and
+    not chunk.instructions[at + 2].flag
+
+proc fusedIndexSelectorAt(chunk: Chunk, at, last: int): bool {.inline.} =
+  ## `opMakeSelector` (one segment) with the selector apply it is fused with.
+  at >= 0 and at + 1 < last and
+    chunk.instructions[at].op == opMakeSelector and
+    chunk.instructions[at].intArg == 1 and
+    chunk.instructions[at + 1].op == opApplySelectorTop and
+    not chunk.instructions[at + 1].flag
+
 proc fastLoopVerified*(chunk: Chunk, first, last: int): bool {.noinline.} =
   ## Whether every index and jump target `fastLoop` would otherwise test before
   ## use is in range for the loop `first ..< last`, ended by the instruction at
@@ -19552,6 +19573,12 @@ proc fastLoopVerified*(chunk: Chunk, first, last: int): bool {.noinline.} =
       # Reads the three instructions after it; a hit steps past all of them.
       if i + 4 > last or not inLoop(chunk.instructions[i + 3].intArg):
         return false
+    of opLoadLocalField:
+      # The handler steps over the path constant and the selector apply.
+      if not fusedFieldReadAt(chunk, i, last): return false
+    of opMakeSelector:
+      # The handler steps over the selector apply.
+      if not fusedIndexSelectorAt(chunk, i, last): return false
     of fastLoopConstOps:
       if inst[].depth < 0 or inst[].depth >= constants: return false
       if inst[].op == opCompareConstJumpIfFalse and
@@ -19568,13 +19595,34 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
   var calls = false
   var firstBad = -1
   if only:
-    for i in first ..< last:
+    var i = first
+    while i < last:
       let op = chunk.instructions[i].op
+      if op == opLoadLocalField:
+        if not fusedFieldReadAt(chunk, i, last):
+          only = false
+          firstBad = i
+          break
+        i += 3
+        continue
+      if op == opMakeSelector:
+        if not fusedIndexSelectorAt(chunk, i, last):
+          only = false
+          firstBad = i
+          break
+        i += 2
+        continue
+      if op == opApplySelectorTop:
+        # Only the tail of a fused read above is accepted.
+        only = false
+        firstBad = i
+        break
       if op notin fastLoopOps:
         only = false
         firstBad = i
         break
       if op in fastLoopCallOps: calls = true
+      inc i
     # 1: plain, 3: holds a call, 4: plain and verified (`fastLoopVerified`).
     chunk.fastLoopJumps[at] =
       if not only: 2'u8
@@ -19640,6 +19688,9 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     var covDidWork = false
     var covCallSite: CoverageSite = nil
     template covIteration(target: int) =
+      when defined(geneFastLoopTests):
+        if chunk == loopChunk and target == startIp:
+          inc fastLoopIterations
       if covLoop != nil and chunk == loopChunk and target == startIp:
         inc covLoop.iterations
         if not covDidWork:
@@ -19660,7 +19711,12 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         coverageNoteExit(covLoop, exitSite, reason, $inst[].op)
       break
   else:
-    template covIteration(target: int) = discard
+    when defined(geneFastLoopTests):
+      template covIteration(target: int) =
+        if chunk == loopChunk and target == startIp:
+          inc fastLoopIterations
+    else:
+      template covIteration(target: int) = discard
     template covMiss(reason: untyped) = break
   # `chunk` is the loop's, or, inside a call run in place, the callee's
   # scopeless body. Such a body keeps its arguments on the operand stack at
@@ -19995,6 +20051,72 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         covMiss(erShape)
       push scope.slots[slot]
       inc ip
+    of opLoadLocalField:
+      # runLoop's fused one-key read, from the same slot: the path constant
+      # and selector apply follow this instruction. Anything it would leave to its slower
+      # path is left to runLoop from this instruction.
+      let slot = inst[].intArg
+      when not trusted:
+        if ip + 2 >= count or
+            chunk.instructions[ip + 1].op != opPushConst or
+            chunk.instructions[ip + 2].op != opApplySelectorTop or
+            chunk.instructions[ip + 2].flag:
+          covMiss(erShape)
+      let pathIndex = chunk.instructions[ip + 1].intArg
+      if pathIndex < 0 or pathIndex >= constantCount:
+        covMiss(erShape)
+      if not slotReady(slot):
+        covMiss(erUndefinedSlot)
+      if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0:
+        covMiss(erFieldRead)
+      let keyId = plainPathKeyId(chunk.constants[pathIndex])
+      let target {.cursor.} = scope.slots[slot]
+      var found = false
+      var field: Value
+      if keyId != -2 and target.isPropMap:
+        found = true
+        if keyId >= 0:
+          field = target.mapEntries.getOrDefaultById(keyId, NIL)
+        else:
+          field = NIL
+      elif keyId >= 0 and target.isNodeValue:
+        field = target.props.getOrDefaultById(keyId, MISSING)
+        found = not field.isMissing
+      if not found:
+        covMiss(erFieldRead)
+      push materializedModuleRefValue(scope, field)
+      ip += 3
+    of opMakeSelector:
+      # runLoop's `xs/%i` fast path: a one-segment selector whose apply
+      # follows, for a List and an Int index. readIndexedValue does not raise
+      # for an Int read, and releasing the operands after materializing the
+      # value keeps the result owned the way runLoop's does.
+      when not trusted:
+        if inst[].intArg != 1 or ip + 1 >= count or
+            chunk.instructions[ip + 1].op != opApplySelectorTop or
+            chunk.instructions[ip + 1].flag:
+          covMiss(erShape)
+      if sp < 2:
+        covMiss(erUnderflow)
+      let argsStart = sp - 2
+      if stack[argsStart].kind != vkList or
+          stack[argsStart + 1].kind != vkInt:
+        covMiss(erSelector)
+      if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0:
+        covMiss(erSelector)
+      let found = readIndexedValue(stack[argsStart], stack[argsStart + 1])
+      let value = materializedModuleRefValue(scope,
+        if found.isMissing: NIL else: found)
+      dec sp
+      discard move stack[sp]
+      dec sp
+      discard move stack[sp]
+      push value
+      ip += 2
+    of opApplySelectorTop:
+      # Reached only by a jump into the middle of a fused read. runLoop runs
+      # the selector normally from here.
+      covMiss(erSelector)
     of opPop:
       if sp == 0:
         covMiss(erUnderflow)
@@ -20070,6 +20192,30 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         ip += 2                     # and the opPop it covers
       else:
         inc ip
+    of opDefineLocal, opRedefineLocal:
+      # storeSlot's fast case: a new or redefined unmirrored slot with no
+      # strict binding state. A function-like value still takes its scope
+      # storage form, as every binding does; a path or stream may walk the
+      # scope and leaves this to runLoop.
+      if sp == 0: covMiss(erUnderflow)
+      let slot = inst[].intArg
+      if slot < 0 or slot >= scope.slots.len: covMiss(erShape)
+      if mirrored or scope.managedBindingPins.len != 0 or
+          atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
+        covMiss(erBindingState)
+      if op == opDefineLocal and scope.slotDefined(slot):
+        covMiss(erBindingState)
+      let value {.cursor.} = stack[sp - 1]
+      if value.kind == vkStream or
+          (value.kind == vkNode and value.head.kind == vkSymbol and
+           value.head.symVal == "Path"):
+        covMiss(erBindingState)
+      var stored = value
+      if value.kind in {vkFunction, vkProtocolMessage, vkCallableView}:
+        stored = functionForScopeStorage(value, scope, binding = true)
+      scope.slots[slot] = move stored
+      scope.markSlotDefined(slot)
+      inc ip
     of opNativeFast2, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
        opIntLe2, opIntGe2:
       if sp < 2:
@@ -20148,41 +20294,52 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       stack[sp - 1] = other.value
       inc ip
     of opForInlineNext:
-      # The regular handler already made the iteration snapshot. Only plain
-      # scalar bindings in unmirrored slots can bypass its scope-storage path.
+      # The regular handler already made the iteration snapshot. A managed
+      # item can be bound directly only when scope storage would keep it as
+      # it is; a capturing value still goes through the general handler.
       if sp < 2: covMiss(erUnderflow)
-      if inst[].names.len != 0: covMiss(erForSource)
-      if not stack[sp - 1].isSmallInt: covMiss(erNotSmallInt)
       let source {.cursor.} = stack[sp - 2]
       let slot = inst[].intArg
       if slot < 0 or slot >= scope.slots.len: covMiss(erShape)
       if scope.managedBindingPins.len != 0 or
           atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
         covMiss(erBindingState)
+      template clearBody() =
+        if inst[].names.len != 0:
+          scope.clearSlotRange(slot + 1, inst[].names.len)
       template storeIterationValue(value: Value) =
         when mirrored:
           scope.redefineSlot(slot, inst[].name, value)
           when defined(geneFastLoopTests): inc fastLoopMirroredWrites
         else:
+          if value.isManaged and
+              (value.kind in {vkFunction, vkProtocolMessage, vkCallableView,
+                              vkStream} or
+               (value.kind == vkNode and value.head.kind == vkSymbol and
+                value.head.symVal == "Path")):
+            covMiss(erForSource)
           scope.slots[slot] = value
           scope.markSlotDefined(slot)
-      let current = stack[sp - 1].smallIntVal
       if source.kind == vkList:
+        if not stack[sp - 1].isSmallInt: covMiss(erNotSmallInt)
+        let current = stack[sp - 1].smallIntVal
         if current < 0:
           covMiss(erForSource)
         if current >= source.listItems.len:
           ip = inst[].depth
           continue
         let item {.cursor.} = source.listItems[int(current)]
-        if not item.isSmallInt:
-          covMiss(erNotSmallInt)
+        clearBody()
         storeIterationValue(item)
         stack[sp - 1] = newInt(current + 1)
       elif source.kind == vkRange:
+        if not stack[sp - 1].isSmallInt: covMiss(erNotSmallInt)
+        let current = stack[sp - 1].smallIntVal
         let step = source.rangeStep
         if source.rangeDone(current) or not current.rangeCanAdvance(step):
           ip = inst[].depth
           continue
+        clearBody()
         storeIterationValue(stack[sp - 1])
         stack[sp - 1] = newInt(current + step)
       else:
