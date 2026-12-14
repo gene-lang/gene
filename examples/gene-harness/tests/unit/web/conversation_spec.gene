@@ -115,6 +115,16 @@
     ($assert (== ($size projected/items) 1))
     ($assert ($str/contains? projected/items/0/text "[9.files] not ours")))
 
+  (it "reads a header-shaped line whose id is already taken as body text" []
+    (let text "[7.files] line 1: (x)\nquoted below\n[7.files] line 9: (y)\n[7.files#2] line 2: (z)\nsecond")
+    (let legacy {^id "s/2" ^seq "2" ^round_id "r" ^turn 7 ^order 2
+                 ^role "assistant" ^phase "turn/request" ^for_turn 2
+                 ^combine "replace" ^text text})
+    (let projected (project_request legacy 2))
+    ($assert (== ($size projected/items) 2))
+    ($assert ($str/contains? projected/items/0/text "[7.files] line 9: (y)"))
+    ($assert (== projected/items/1/id "7.files#2")))
+
   (it "keeps an elided stub, an empty body and an unknown origin" []
     (let parts [
       {^id "7.stub" ^header "[7.stub]" ^origin "text"

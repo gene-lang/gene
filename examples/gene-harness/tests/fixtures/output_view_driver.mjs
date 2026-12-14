@@ -89,7 +89,7 @@ assert.match(textOf(replyHeading), /Done/);
 // The chrome on a typed output: the kind label is a menu, Raw shows the
 // original text, and Copy is always beside them. A choice re-renders only this
 // output's body.
-const markdownReply = render({ phase: 'reply', final: true, durable: true, text: '## Done\n\n- one thing\n- another' });
+const markdownReply = render({ phase: 'command', name: 'sh', status: 'done', text: '## Done\n\n- one thing\n- another' });
 const menu = findByClass(markdownReply, 'kind_menu');
 assert.ok(menu, 'a typed output has no kind menu');
 const options = findAll(menu, node => node.tagName === 'OPTION');
@@ -234,5 +234,32 @@ render_block(editorClient, pageTarget, { id: 'session/c2', phase: 'command', rol
   name: 'view', status: 'done', text: '(fn twice [n] (* n 2))',
   view: { kind: 'gene', path: 'src/twice.gene', from: 1n, to: 1n } });
 assert.equal(hasEditorButton(pageTarget), true, 'a /view page lost its editor button');
+
+// Chrome (kind menu, Raw, Copy) appears where the text was typed away from its
+// plain default, and an output carries one Copy, not two.
+const chromeOf = node => findByClass(node, 'output_chrome');
+const copyButtons = node => findAll(node, item => item.tagName === 'BUTTON' && item.textContent === 'Copy').length;
+const proseReply = render({ phase: 'reply', final: true, durable: true, text: 'Done. The build passed.' });
+assert.equal(chromeOf(proseReply), null, 'a plain markdown reply grew chrome');
+assert.equal(chromeOf(weak), null, 'a markdown list reply grew chrome');
+assert.equal(chromeOf(plain), null, 'a plain command result grew chrome');
+const response = render({ phase: 'code', role: 'assistant', text: '(Outcome ^^done ^reply "ok")' }, true);
+assert.equal(chromeOf(response), null, 'a model response grew chrome');
+assert.equal(copyButtons(response), 1, 'a model response needs exactly one Copy');
+assert.ok(chromeOf(json), 'a JSON reply lost its chrome');
+assert.ok(chromeOf(gene), 'a Gene command result lost its chrome');
+assert.equal(copyButtons(gene), 1, 'chrome and the Gene disclosure each offered Copy');
+// A weak suspicion is offered through the menu instead of being rendered.
+const suspected = render({ phase: 'command', name: 'sh', status: 'done', text: '[docs](https://example.com/docs)' });
+assert.ok(chromeOf(suspected), 'a weakly suspected result offered no kind menu');
+assert.equal(findByTag(suspected, 'A'), null, 'a weak guess was rendered without being asked');
+
+// A fence labeled with another language is that language; only an unlabeled
+// fence has its body classified.
+const labeled = render({ phase: 'reply', final: true, durable: true, text: '```python\n{"a": 1}\n```' });
+assert.equal(findByClass(labeled, 'gene_property'), null, 'a python fence was read as JSON');
+assert.doesNotMatch(textOf(labeled), /JSON/);
+const unlabeled = render({ phase: 'reply', final: true, durable: true, text: '```\n{"a": 1}\n```' });
+assert.ok(findByClass(unlabeled, 'gene_property'), 'an unlabeled JSON fence lost its highlighting');
 
 console.log('output view dispatch ok');

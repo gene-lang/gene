@@ -75,10 +75,13 @@
   out)
 
 # --- Header-parsing fallback ------------------------------------------------
-# Events written before the item index (and the initial request writter) have
+# Events written before the item index (and the initial request writer) have
 # only the joined text. Split it on headers of the producing turn and the
-# known unnumbered ids. The result is accepted only when re-rendering it
-# reproduces the text, so a body that merely looks like a header is harmless.
+# known unnumbered ids. The split is lossless: it is accepted only when
+# re-rendering it reproduces the text. That does not prove each header is
+# real, so a repeated id is read as body text, and a body line that is
+# header-shaped with a fresh id can still split an item. Stored events with
+# the item index never take this path.
 
 (fn request_header [line] : Any
   (var found (#"^\[([0-9]+\.[A-Za-z0-9_#.-]+|card\.[A-Za-z0-9_.-]+|harness_budget|repair)\]" .match line))
@@ -100,6 +103,7 @@
 (fn parse_request_items [text : Str, turn : Int] : Any
   (let entries [])
   (var current nil)
+  (var seen {})
   (for line in ($str/split text "\n")
     (var id (request_header line))
     (var boundary
@@ -109,9 +113,13 @@
         (|| ($str/starts_with? id $"${turn}.")
             (|| (== id "harness_budget") (== id "repair")
                 ($str/starts_with? id "card.")))))
+    # An id names one item: the loop numbers a repeated label `#2`, so a line
+    # shaped like a header whose id was already taken is body text.
+    (if (&& boundary (?? seen/%id false)) (set boundary false))
     (if boundary
       (do
         (if ($present? current) (entries .push current))
+        (set seen/%id true)
         (var prefix $"[${id}]")
         (var rest ($str/slice_bytes line ($str/byte_size prefix) 1000000))
         # The one inline item the loop writes is a patch's `[id] body`.

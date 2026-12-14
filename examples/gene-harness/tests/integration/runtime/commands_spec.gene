@@ -234,6 +234,26 @@ three""")
           ($println "operator recall: kept bodies, unknown ids and registered sources through /run")
         ensure (close_runtime runtime))))))
 
+(describe "Harness operator result kind"
+  (it "marks a list or map result as Gene data and leaves other results unhinted" []
+    (isolated this_mod/.path "marks a list or map result as Gene data and leaves other results unhinted"
+      (fn [workspace]
+        (let runtime (open_runtime workspace "default" (baseline_profile)))
+        (try
+          (let map (command runtime "/run {^status \"ok\" ^count 3}"))
+          ($assert (== map/view/kind "gene") $"a map result was not hinted: ${map}")
+          (let list (command runtime "/run [\"a.txt\" \"src\"]"))
+          ($assert (== list/view/kind "gene") $"a list result was not hinted: ${list}")
+          (let text (command runtime "/run \"plain words\""))
+          ($assert ($absent? text/view) $"a string result was hinted: ${text}")
+          (let number (command runtime "/run (+ 1 2)"))
+          ($assert ($absent? number/view) $"a number result was hinted: ${number}")
+          # Appended request items go in front of the value, so it is not bare.
+          (let mixed (command runtime "/run (append_prompt \"files\" 1) [1 2]"))
+          ($assert ($absent? mixed/view) $"a result with appended items was hinted: ${mixed}")
+          ($println "operator result kind: data results hinted, others left to detection")
+        ensure (close_runtime runtime))))))
+
 (describe "Harness plugin commands"
   (it "shares context and result identity and delivers raw input, output and attachments" []
     (isolated this_mod/.path "shares context and result identity and delivers raw input, output and attachments"

@@ -942,7 +942,7 @@
     else "text"))
 
 (fn kind_for_fence [language : Str] : Str
-  @doc "Maps a fenced block's language to a kind, or returns an empty Str for a language it does not know, which leaves the body to `code_kind`."
+  @doc "Maps a fenced block's language to a kind, or returns an empty Str for a language it does not know. It does not classify the body: a caller reads `code_kind` only for a fence with no label at all, so a block labeled `python` stays that language."
   (match ($str/lower ($str/trim language))
     when "json" "json"
     when "jsonc" "json"
@@ -994,7 +994,9 @@
   (var may_markdown (|| word_start (digit_byte? first)
                         (== first 35) (== first 45) (== first 42)
                         (== first 43) (== first 61) (== first 62)
-                        (== first 96) (== first 124) (== first 126)))
+                        (== first 96) (== first 124) (== first 126)
+                        # A document may open on a link `[x](y)` or an image `![x](y)`.
+                        (== first 91) (== first 33)))
   (if (! (|| may_json (|| may_gene may_markdown)))
     (return (Detected ^kind "text" ^confidence "high" ^reason "plain")))
   (if may_json

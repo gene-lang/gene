@@ -32,3 +32,12 @@
   (if (== origin "data") (return "gene"))
   (if (== origin "system") (return "text"))
   (rendered_kind text))
+
+# A weak suspicion the detector had but did not act on: the kind it named at
+# low confidence, or "". A plain-looking result offers it through the kind
+# menu instead of rendering it unasked.
+(fn guessed_kind [text : Str] : Str
+  (var detected : Any (detect text))
+  (var confidence : Str detected/confidence)
+  (var kind : Str detected/kind)
+  (if (&& (== confidence "low") (!= kind "text")) kind else ""))

@@ -165,7 +165,14 @@
       (if_not completed/.get (discard_composition_changes ctx/runtime/h/snapshots turn))
       (close_execution_scope scope)))
   # Keep an evaluated nil distinct from an omitted display value.
-  (CommandResult ^display (operator_result turn (displayable_result value)) ^!attached ^status "done"))
+  (let shown (displayable_result value))
+  (let display (operator_result turn shown))
+  # A list or map is printed as Gene data, which has no form for a detector to
+  # recognize, so the producer says so. Only a bare value is hinted: appended
+  # items put request text in front of it.
+  (let data (&& (|| (== ($head shown) List) (== ($head shown) Map)) (== display shown)))
+  (CommandResult ^display display ^!attached ^status "done"
+    ^view (if data {^kind "gene"} else nil)))
 
 (fn view_command [ctx]
   (let specification ($str/trim ctx/raw))

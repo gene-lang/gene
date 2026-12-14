@@ -3,7 +3,7 @@
 (import markdown_view reply_summary ^from "./markdown.gene")
 (import code_view ^from "./highlight.gene")
 (import json_output_view ^from "./json_view.gene")
-(import item_kind rendered_kind ^from "./output_view.gene")
+(import guessed_kind item_kind rendered_kind ^from "./output_view.gene")
 (import chosen_output_kind effective_output_kind output_kind_title remember_output_kind
   ^from "./output_chrome.gene")
 (import string_or ^from "./feature_helpers.gene")
@@ -13,7 +13,8 @@
 
 (fn execution_view [text : Str, summary : Str, is_gene : Bool,
                     expanded : Bool, on_copy : (Fn [Str] Nil),
-                    on_toggle : (Fn [Bool] Nil), ^on_mount on_mount : Any = nil] : EventTarget
+                    on_toggle : (Fn [Bool] Nil), ^on_mount on_mount : Any = nil,
+                    ^copy copy : Bool = true] : EventTarget
   (var pre ($dom/render `(pre)))
   (var colored (&& is_gene expanded))
   ($dom/append pre (code_view text colored))
@@ -27,9 +28,10 @@
            ($dom/append pre (code_view text true))
            (set colored true))
          (on_toggle opened))
-       (summary %summary)
-       (button ^type "button" ^class_name "copy"
-         ^on_click %(fn [event : Any] : Nil (on_copy text)) "Copy"))))
+       (summary %summary))))
+  (if copy
+    ($dom/append details ($dom/render `(button ^type "button" ^class_name "copy"
+      ^on_click %(fn [event : Any] : Nil (on_copy text)) "Copy"))))
   ($dom/append details pre)
   (if ($present? on_mount)
     (var mounted : (Fn [EventTarget] Nil) on_mount) (mounted details))
@@ -154,23 +156,38 @@
   (var phase : Str block/phase)
   (if (== phase "code") (return "Response"))
   (if (== phase "item") (return "Gene"))
-  (if ($present? block/view) (return "Gene file"))
+  (if (&& ($present? block/view) (!= (string_or block/view/path "") "")) (return "Gene file"))
   (if (== phase "command") (return "Gene"))
   "Gene file")
 
+# Chrome earns its place where the text was typed away from its plain default:
+# a reply the detector turned into code, a command result with a kind, or a
+# result the detector only weakly suspects is something, so the menu can offer
+# it. An ordinary markdown reply and a plain command result read as they
+# always did, and a model response is Gene by contract, so its own disclosure
+# is enough.
+(fn chrome_wanted [phase : Str, hinted : Str, text : Str] : Bool
+  (if (== phase "code") (return false))
+  (if (== phase "reply") (return (!= hinted "markdown")))
+  (if (== phase "command")
+    (if (!= hinted "text") (return true))
+    (return (!= (guessed_kind text) "")))
+  false)
+
 # One output body by kind. The chrome menu and the raw toggle both call this,
-# so a choice is a re-render and never a second renderer.
+# so a choice is a re-render and never a second renderer. Inside chrome the
+# chrome's own Copy replaces the disclosure's, so it passes `^copy false`.
 (fn output_content [block : Any, kind : Str, text : Str, on_copy : (Fn [Str] Nil),
                     expanded : Bool, on_toggle : (Fn [Bool] Nil),
-                    ^on_mount on_mount : Any = nil] : EventTarget
+                    ^on_mount on_mount : Any = nil, ^copy copy : Bool = true] : EventTarget
   (var phase : Str block/phase)
   (if (== kind "json") (return (json_output_view text)))
   (if (== kind "markdown") (return (markdown_view text)))
   (if (== kind "gene")
-    (return (execution_view ^on_mount on_mount text (gene_summary block) true
+    (return (execution_view ^on_mount on_mount ^copy copy text (gene_summary block) true
               expanded on_copy on_toggle)))
   (if (== phase "command")
-    (return (execution_view text (command_summary block) false true
+    (return (execution_view ^copy copy text (command_summary block) false true
               on_copy on_toggle)))
   ($dom/render `(div ^class_name "message_text" %text)))
 
@@ -200,7 +217,7 @@
         ($dom/append body (raw_output text))
         else
         ($dom/append body
-          (output_content block (effective_output_kind current hinted) text
+          (output_content ^copy false block (effective_output_kind current hinted) text
             on_copy expanded on_toggle ^on_mount on_mount)))
       ($dom/set_text button (if raw "Rendered" else "Raw")))
     "Raw")))
@@ -212,7 +229,7 @@
       (set raw false)
       ($dom/clear body)
       ($dom/append body
-        (output_content block (effective_output_kind value hinted) text
+        (output_content ^copy false block (effective_output_kind value hinted) text
           on_copy expanded on_toggle ^on_mount on_mount))
       ($dom/set_text raw_button "Raw")))))
   (for option in [["auto" $"Auto · ${(output_kind_title hinted)}"] ["json" "JSON"]
@@ -226,7 +243,7 @@
   ($dom/append toolbar ($dom/render `(button ^type "button" ^class_name "copy output_copy"
     ^on_click %(fn [event : Any] : Nil (on_copy text)) "Copy")))
   ($dom/append root toolbar)
-  ($dom/append body (output_content block kind text on_copy expanded on_toggle ^on_mount on_mount))
+  ($dom/append body (output_content ^copy false block kind text on_copy expanded on_toggle ^on_mount on_mount))
   ($dom/append root body)
   root)
 
@@ -250,9 +267,9 @@
           (request_view block on_copy expanded on_toggle text
             ^is_open is_open ^on_item_toggle on_item_toggle)
           else (execution_view text "Request" false expanded on_copy on_toggle))
-      elif (|| (== phase "command") (|| (== phase "code") (== phase "reply")))
+      elif (chrome_wanted phase hinted text)
         (output_chrome block hinted text on_copy expanded on_toggle ^on_mount on_execution)
-      else (output_content block hinted text on_copy expanded on_toggle)))
+      else (output_content block hinted text on_copy expanded on_toggle ^on_mount on_execution)))
   (var article : EventTarget
     ($dom/render
       `(article ^class_name %cls
