@@ -79,6 +79,47 @@ const fastLoopPrograms = [
        (while (< i n) (set t (+ t (* i 3))) (set i (+ i 1)))
        t)
      (f 100)""",
+  # One annotated slot must not drag the others out of the fast loop, and a
+  # store that already satisfies its scalar slot stays in it.
+  """(fn f [n] (let seed : F64 0.0) (var value seed) (var i 0)
+       (while (< i n) (set value (+ value 1.5)) (set i (+ i 1)))
+       value)
+     (f 1000)""",
+  """(fn f [n] (let seed 0.0) (var value : F64 seed) (var i 0)
+       (while (< i n) (set value (+ value 1.5)) (set i (+ i 1)))
+       value)
+     (f 1000)""",
+  """(fn f [n] (var total : Int 0) (var i 0)
+       (while (< i n) (set total (+ total i)) (set i (+ i 1)))
+       total)
+     (f 100)""",
+  # A typed slot still checks the value it is given.
+  """(fn f [] (var x : F64 0.0) (set x "bad") x) (f)""",
+  """(fn f [] (var x : F64 0.0) (set x 1) x) (f)""",
+  """(fn f [] (var x : Int 0) (set x [1]) x) (f)""",
+  # A closure sees a captured typed local it mutates.
+  """(fn f [] (var total : Int 0) (var add (fn [n] (set total (+ total n))))
+       (add 2) (add 3) total)
+     (f)""",
+  """(fn f [] (var total : Int 0) (var add (fn [n] (set total n)))
+       ($to_str (try (add "bad") catch TypeFault "type fault") " " total))
+     (f)""",
+  # An inner local shadows a typed outer one; the outer contract stays its own.
+  """(fn f [] (let x : Int 1)
+       (fn inner [] (var x 2) (set x (+ x 3)) x)
+       [x (inner)]) (f)""",
+  """(fn f [] (let x : Int 1)
+       (fn inner [] (var x : F64 2.0) (set x (+ x 1.5)) x)
+       [x (inner)]) (f)""",
+  # A typed accumulator that leaves the small-Int range hands back, and a
+  # fixed-width I64 store keeps its overflow rule.
+  """(fn f [] (var t : Int 1) (repeat i in 60 (set t (+ t t))) t) (f)""",
+  """(fn add64 [a : I64 b : I64] : I64 (+ a b))
+     (fn f [] (var x : I64 1) (repeat i in 3 (set x (add64 x 1))) x)
+     (f)""",
+  """(fn add64 [a : I64 b : I64] : I64 (+ a b))
+     (fn f [] (var x : I64 9223372036854775807) (set x (add64 x 1)) x)
+     (f)""",
   # Comparisons with constants, negative remainders, == and !=.
   """(fn f [] (var c 0) (var i -10)
        (while (< i 10)
@@ -214,6 +255,15 @@ suite "fastLoop":
       before = fastLoopRuns
       discard fastLoopOutcome(fastLoopPrograms[0], false)
       check fastLoopRuns == before
+
+    test "matching stores to a typed scalar slot run inside fastLoop":
+      let source = """(fn f [n] (let seed 0.0) (var value : F64 seed) (var i 0)
+        (while (< i n) (set value (+ value 1.5)) (set i (+ i 1))) value)
+        (f 100)"""
+      let before = fastLoopTypedStores
+      check fastLoopOutcome(source, true) == "150.0"
+      check fastLoopTypedStores >= before + 100
+      check fastLoopOutcome(source, false) == "150.0"
 
     test "zero-argument calls through local slots run inside fastLoop":
       let source = """(var step (fn [] 7))

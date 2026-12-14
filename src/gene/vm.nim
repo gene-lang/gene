@@ -808,6 +808,21 @@ var gAnyAnnotationId = -1'i32
   ## Bare Any has no check or adaptation. -1 cannot match an interned symbol
   ## before the built-in surface has initialized the id.
 
+# The scalar annotation ids, kept apart from the list above so the common
+# typed store decides in constant time (the fast loop tests the destination
+# binding on every store). Populated with `gBareScalarAnnotations` in
+# buildBuiltins; -1 until then.
+var gIntAnnotationId = -1'i32
+var gIntegerAnnotationId = -1'i32
+var gFloatAnnotationId = -1'i32
+var gF64AnnotationId = -1'i32
+var gStrAnnotationId = -1'i32
+var gStringAnnotationId = -1'i32
+var gBoolAnnotationId = -1'i32
+var gSymAnnotationId = -1'i32
+var gSymbolAnnotationId = -1'i32
+var gCharAnnotationId = -1'i32
+
 var gListAnnotationId = -1'i32
   ## The interned `List` head, for `bareScalarListSatisfied`. Filled with
   ## `gAnyAnnotationId`.
@@ -2265,17 +2280,30 @@ proc defineFreshCallSlot(scope: Scope, index: int, v: Value) {.inline.} =
   scope.markSlotDefined(index)
 
 proc assignSlot(scope: Scope, index: int, name: string, v: Value) =
-  # Fast path for the common set: defined untyped slot storing an unmanaged
-  # value — skips the duplicate/undefined checks, type adaptation, and
+  # Fast path for the common set: defined slot storing an unmanaged value —
+  # skips the duplicate/undefined checks, type adaptation, and
   # functionForScopeStorage that storeSlot must consider. Kept out of the
   # dispatch loop so the opSetLocal handler stays compact. Mirrored scopes
   # qualify since the mirror write is now a deferred dirty-flag flip.
+  #
+  # An annotation on one slot must not slow stores to the others, and a scalar
+  # slot whose value already satisfies its contract needs no adaptation. Ask
+  # the destination slot, not the scope: no binding table, no entry on this
+  # slot, or a matching bare scalar takes the fast path. Everything else keeps
+  # storeSlot's checks, including refinement, container and alias adaptation.
   if index >= 0 and index < scope.slots.len and scope.slotDefined(index) and
-      scope.slotTypes.len == 0 and not v.isHeapBacked:
+      not v.isHeapBacked and
+      (scope.slotTypes.len == 0 or index >= scope.slotTypes.len or
+       not scope.slotTypes[index].hasTypeBinding or
+       bareScalarSatisfied(scope.slotTypes[index].expr, v)):
     checkStrictBindingUpdate(scope, name, v)
     scope.slots[index] = v
     if scope.slotMirror:
-      if scope.managedBindingPins.hasKey(name) and scope.vars.hasKey(name):
+      # Match storeSlot's mirror rule: a pin or a retained strict-executable
+      # proof lease needs the vars entry kept current, not only the slot.
+      if scope.vars.len > 0 and scope.vars.hasKey(name) and
+          (scope.vars[name].fnErrorLease != nil or
+           scope.managedBindingPins.hasKey(name)):
         scope.writableScopeExtras.vars[name] = v
       scope.varsDirty = true
       scope.touchSlots()
@@ -2651,10 +2679,17 @@ proc bareScalarSatisfied*(typeExpr, value: Value): bool {.inline.} =
   let id = typeExpr.symbolId
   if id == gAnyAnnotationId:
     return true
-  for entry in gBareScalarAnnotations:
-    if entry.id == id:
-      return value.kind == entry.kind
-  false
+  # One comparison per accepted name, selected by the value's kind. This is
+  # the table above read the other way, and it runs on every typed store in
+  # the fast loop: walking the ten-entry list there cost more than the store.
+  case value.kind
+  of vkInt: id == gIntAnnotationId or id == gIntegerAnnotationId
+  of vkFloat: id == gFloatAnnotationId or id == gF64AnnotationId
+  of vkString: id == gStrAnnotationId or id == gStringAnnotationId
+  of vkBool: id == gBoolAnnotationId
+  of vkSymbol: id == gSymAnnotationId or id == gSymbolAnnotationId
+  of vkChar: id == gCharAnnotationId
+  else: false
 
 proc bareScalarKind(typeExpr: Value, kind: var ValueKind): bool =
   ## The value kind that satisfies an exact-kind scalar annotation, the
@@ -11401,7 +11436,21 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
                     ("Bool", vkBool),
                     ("Sym", vkSymbol), ("Symbol", vkSymbol),
                     ("Char", vkChar)]:
-        gBareScalarAnnotations.add (newSym(entry[0]).symbolId, entry[1])
+        let id = newSym(entry[0]).symbolId
+        gBareScalarAnnotations.add (id, entry[1])
+        case entry[0]
+        of "Int": gIntAnnotationId = id
+        of "Integer": gIntegerAnnotationId = id
+        of "Float": gFloatAnnotationId = id
+        of "F64": gF64AnnotationId = id
+        of "Str": gStrAnnotationId = id
+        of "String": gStringAnnotationId = id
+        of "Bool": gBoolAnnotationId = id
+        of "Sym": gSymAnnotationId = id
+        of "Symbol": gSymbolAnnotationId = id
+        of "Char": gCharAnnotationId = id
+        # Every name above has an arm here; a new scalar needs one too.
+        else: discard
       gAnyAnnotationId = newSym("Any").symbolId
       gListAnnotationId = newSym("List").symbolId
   let deviceScope = newScope(result)
@@ -19370,6 +19419,8 @@ when defined(geneFastLoopTests):
     ## Mirrored slot writes completed within `fastLoop`.
   var fastLoopInlineCalls*: int
     ## Scopeless leaf calls `fastLoop` ran without a frame.
+  var fastLoopTypedStores*: int
+    ## Matching stores to a typed scalar slot completed within `fastLoop`.
 
 const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
   opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop, opSetLocal,
@@ -19879,11 +19930,21 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       if sp == 0:
         break
       let slot = inst[].intArg
-      # assignSlot's own fast case, in which it cannot raise.
-      if not slotReady(slot) or scope.slotTypes.len != 0 or
+      # assignSlot's own fast case, in which it cannot raise. A typed
+      # destination still takes it when the value already satisfies the
+      # binding; any other typed or uncertain store leaves the loop for
+      # runLoop, which runs storeSlot and its checks.
+      if not slotReady(slot) or
           stack[sp - 1].isHeapBacked or scope.managedBindingPins.len != 0 or
           atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
         break
+      let typedSlot = slot < scope.slotTypes.len and
+          scope.slotTypes[slot].hasTypeBinding
+      if typedSlot and
+          not bareScalarSatisfied(scope.slotTypes[slot].expr, stack[sp - 1]):
+        break
+      when defined(geneFastLoopTests):
+        if typedSlot: inc fastLoopTypedStores
       when not trusted:
         if op == opSetLocalPop and
             (ip + 1 >= count or chunk.instructions[ip + 1].op != opPop):
