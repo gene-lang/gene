@@ -52,6 +52,123 @@ const closureBodyLoop = """(fn f []
   total)
 (f)"""
 
+const builtinSendLoop = """(fn f [rows]
+  (let selected [])
+  (let groups {})
+  (for row in rows
+    (if row/active
+      (selected .push row)
+      (groups .put row/group (+ (?? (groups .get row/group) 0) row/amount))))
+  [($size selected) (?? (groups .get "a") 0)])
+(f [{^active true ^group "a" ^amount 1}
+    {^active false ^group "a" ^amount 2}
+    {^active true ^group "b" ^amount 3}
+    {^active false ^group "a" ^amount 4}])"""
+
+const nestedSendLoop = """(fn f [lines]
+  (let counts {})
+  (var total 0)
+  (for line in lines
+    (for word in ($str/split line " ")
+      (counts .put word (+ (?? (counts .get word) 0) 1))
+      (set total (+ total 1))))
+  total)
+(f ["a b" "a c"])"""
+
+const mapLiteralLoop = """(fn f [xs]
+  (let ms [])
+  (for x in xs (ms .push {^v x}))
+  (var t 0)
+  (for m in ms (set t (+ t m/v)))
+  t)
+(f [1 2 3])"""
+
+const absentCallLoop = """(fn f [xs]
+  (var count 0)
+  (var warm 0)
+  (for x in xs
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (if ($absent? x)
+      (set count (+ count 1))))
+  count)
+(f [1 nil 2])"""
+
+const partialContinueLoop = """(fn f [xs]
+  (var t 0)
+  (var warm 0)
+  (for x in xs
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (if (== ($size x) 2) (continue))
+    (set t (+ t ($size x))))
+  t)
+(f [[1 2] [3]])"""
+
+const partialBreakLoop = """(fn f [xs]
+  (var t 0)
+  (var warm 0)
+  (for x in xs
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (if (== ($size x) 3) (break))
+    (set t (+ t ($size x))))
+  t)
+(f [[1] [2 3] [4 5 6]])"""
+
+const partialFrameLoop = """(fn helper [x]
+  (let box {^v x})
+  (box .get "v"))
+(fn f [xs]
+  (let h helper)
+  (var t 0)
+  (var warm 0)
+  (for x in xs
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set warm (+ warm 1))
+    (set t (+ t (h x)))
+    (set t (+ t ($size xs))))
+  t)
+(f [1 2 3])"""
+
+const partialMathLoop = """(fn f [xs]
+  (var t 0)
+  (for x in xs
+    (set t (+ t 1))
+    (set t (+ t 1))
+    (set t (+ t 1))
+    (set t (+ t 1))
+    (set t (+ t 1))
+    (set t (+ t 1))
+    (let m {^v x})
+    (set t (+ t m/v)))
+  t)
+(f [1 2 3])"""
+
 const fastLoopPrograms = [
   # The while and repeat kernels.
   """(fn f [n] (var i 0) (var total 0)
@@ -278,6 +395,14 @@ const fastLoopPrograms = [
   managedForLoop,
   inlineCallLoop,
   closureBodyLoop,
+  builtinSendLoop,
+  nestedSendLoop,
+  mapLiteralLoop,
+  absentCallLoop,
+  partialContinueLoop,
+  partialBreakLoop,
+  partialFrameLoop,
+  partialMathLoop,
 ]
 
 const forRangeKernel = """(fn f [n] (var total 0)
@@ -391,6 +516,43 @@ suite "fastLoop":
       check fastLoopOutcome(inlineCallLoop, true) ==
         fastLoopOutcome(inlineCallLoop, false)
       check fastLoopIterations >= before + 5
+
+    test "builtin List and Map sends finish inside fastLoop":
+      var before = fastLoopNativeCalls
+      check fastLoopOutcome(builtinSendLoop, true) ==
+        fastLoopOutcome(builtinSendLoop, false)
+      check fastLoopNativeCalls >= before + 6
+      before = fastLoopNativeCalls
+      check fastLoopOutcome(nestedSendLoop, true) ==
+        fastLoopOutcome(nestedSendLoop, false)
+      check fastLoopNativeCalls >= before + 8
+
+    test "ineligible sends and immutable stores keep runLoop's errors":
+      for source in [
+        """(fn f [] (let xs #[1 2]) (for x in [3 4] (xs .push x)) xs) (f)""",
+        """(fn f [] (let m {}) (var t 0) (for x in [1] (set t (m .get 100))) t) (f)""",
+        """(fn f [] (let m #{^a 1}) (for x in [2] (m .put "a" x)) m) (f)"""
+      ]:
+        check fastLoopOutcome(source, true) == fastLoopOutcome(source, false)
+
+    test "inlined map literals and path calls keep their values":
+      check fastLoopOutcome(mapLiteralLoop, true) == "6"
+      check fastLoopOutcome(absentCallLoop, true) == "1"
+
+    test "partial regions keep loop control, values and the switch":
+      let before = fastLoopIterations
+      check fastLoopOutcome(absentCallLoop, true) == "1"
+      check fastLoopIterations >= before + 3
+      check fastLoopOutcome(partialContinueLoop, true) == "1"
+      check fastLoopOutcome(partialBreakLoop, true) == "3"
+      check fastLoopOutcome(partialFrameLoop, true) == "15"
+      check fastLoopOutcome(partialMathLoop, true) == "24"
+      let saved = fastLoopResumeEnabled
+      fastLoopResumeEnabled = false
+      try:
+        check fastLoopOutcome(absentCallLoop, true) == "1"
+      finally:
+        fastLoopResumeEnabled = saved
 
     test "field reads and list index misses keep runLoop's behavior":
       let undeclared = """(type P ^props {^x Int})

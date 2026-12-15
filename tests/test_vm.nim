@@ -1680,9 +1680,14 @@ suite "gir — disassembly":
       "(fn total [xs] (var t 0) (for x in xs (set t (+ t x))) t)").disassemble()
     check dump.contains("opForInlineBegin")
     check dump.contains("opForInlineNext")
-    # A call keeps the frame loop: it could hold the iteration's activation.
+    # An ordinary send is a call whose result cannot hold the iteration's
+    # activation, so it now inlines like any other call.
+    check compileSource(
+      "(fn total [xs] (var t []) (for x in xs (t .push x)) t)"
+    ).disassemble().contains("opForInlineBegin")
+    # A closure can hold the iteration's activation and keeps the frame loop.
     let framed = compileSource(
-      "(fn total [xs] (var t []) (for x in xs (t .push x)) t)").disassemble()
+      "(fn total [xs] (for x in xs (let f (fn [] x))) nil)").disassemble()
     check not framed.contains("opForInlineBegin")
     check framed.contains("opForEach")
     # A plain field read is a static lookup; a send segment is a call.
@@ -3595,7 +3600,9 @@ suite "vm — fused sends":
     # an outer local read from a loop body.
     check borrowed("(fn f [n] (let xs []) (var k 1) (set k 2) " &
                    "(xs .push k) (xs .push n) (xs .push \"a\") xs)") == 3
-    check borrowed("(fn f [xs] (for x in [1 2] (xs .push x)) xs)") == 1
+    # The loop is inline now, so its send exists once in the inline body and
+    # once in the stream fallback; both are borrowed.
+    check borrowed("(fn f [xs] (for x in [1 2] (xs .push x)) xs)") == 2
     # A closure, a task or a loop body that assigns the receiver or an
     # argument, a by-name reach into the scope, and a module-level receiver.
     check borrowed("(fn f [] (var xs []) (let g (fn [] (set xs []))) " &
@@ -3733,9 +3740,9 @@ suite "vm — fused sends":
                    "(yield (fn [s] (s .into xs))) (set xs []) (yield 2))") == 0
     # Their own slots, read from their own loop bodies, are borrowed.
     check borrowed("(fn f [] (fn [] (let xs []) " &
-                   "(for x in [1 2] (xs .push x)) xs))") == 1
+                   "(for x in [1 2] (xs .push x)) xs))") == 2
     check borrowed("(fn f [] (spawn (do (let xs []) " &
-                   "(for x in [1 2] (xs .push x)) xs)))") == 1
+                   "(for x in [1 2] (xs .push x)) xs)))") == 2
 
   test "the capture walkers read a fused outer-local receiver":
     # opSendOuterLocal reads the slot its opLoadOuterLocal did. The compiler

@@ -8793,9 +8793,16 @@ proc inlineForName(name: Value): bool =
   name.kind == vkSymbol and name.symVal.len > 0 and '/' notin name.symVal and
     name.symVal[0] notin {'$', '.', '~', '^', '@'} and name.symVal != "_"
 
+proc inlineForMessage(name: string): bool =
+  ## A plain unqualified message name, not a dynamic or syntax message.
+  if name.len == 0 or name[^1] == '!': return false
+  for ch in name:
+    if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_', '?'}: return false
+  true
+
 proc inlineForForm(c: Compiler, form: Value): bool
 
-proc inlineForPath(c: Compiler, path: Value): bool =
+proc inlineForPath(c: Compiler, path: Value, callable = false): bool =
   ## `(path name field...)`, as `row/amount` reads: a plain name, then field
   ## names, indexes, or a computed index whose expression is itself inline-safe.
   ## A computed index cannot reach the iteration's bindings; the lookup may call
@@ -8811,7 +8818,8 @@ proc inlineForPath(c: Compiler, path: Value): bool =
     of vkSymbol:
       if segment.symVal.len == 0: return false
       for ch in segment.symVal:
-        if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_'}:
+        if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_'} and
+            not (callable and ch == '?'):
           return false
     of vkNode:
       if segment.head.kind != vkSymbol or segment.head.symVal != "unquote" or
@@ -8831,11 +8839,40 @@ proc inlineForForm(c: Compiler, form: Value): bool =
   case form.kind
   of vkNil, vkBool, vkInt, vkFloat, vkChar, vkString:
     true
+  of vkList:
+    for item in form.listItems:
+      if not c.inlineForForm(item): return false
+    true
+  of vkMap:
+    for _, item in form.mapEntries:
+      if not c.inlineForForm(item): return false
+    true
   of vkSymbol:
     inlineForName(form) or form.symVal in ["in", "else", "elif"]
   of vkNode:
-    if form.props.len != 0 or form.isMacroResult or form.head.kind != vkSymbol:
+    if form.props.len != 0 or form.isMacroResult:
       return false
+    if form.head.kind != vkSymbol:
+      # A call whose callee is a static path, such as `($str/split line " ")`.
+      # The path read is inline-safe, and the macro/fexpr forms that could
+      # inspect the iteration's bindings are excluded before the call runs.
+      if form.head.kind != vkNode or form.head.isMacroResult or
+          form.head.head.kind != vkSymbol or form.head.head.symVal != "path":
+        return false
+      if form.body.len > 0 and form.body[0].kind == vkSymbol and
+          (form.body[0].symVal == "~" or form.body[0].symVal == "?~"):
+        return false
+      if not c.inlineForPath(form.head, callable = true) or
+          c.importedMacroForHead(form.head).found:
+        return false
+      let path = form.head.pathSymbolSegments
+      if path.len > 1 and builtinNamespaceMacros(
+          path.toOpenArray(0, path.high - 1)).hasKey(path[^1]):
+        return false
+      for i in 0 ..< form.body.len:
+        if not c.inlineForForm(form.body[i]):
+          return false
+      return true
     let head = form.head.symVal
     if c.hasMacros and c.macros.hasKey(head):
       return false
@@ -8860,6 +8897,21 @@ proc inlineForForm(c: Compiler, form: Value): bool =
         return false
       first = 2
     else:
+      # `(receiver .message args...)` arrives as `receiver ~ .message args`.
+      # The send is an ordinary call of a resolved message: it cannot create a
+      # closure over the iteration or read its bindings by name. Keep the
+      # receiver a plain name until wider receiver expressions have their own
+      # proof. An optional or qualified/dynamic message stays on the frame path.
+      if form.body.len > 1 and form.body[0].kind == vkSymbol and
+          (form.body[0].symVal == "~" or form.body[0].symVal == "?~"):
+        if form.body[0].symVal != "~" or form.body[1].kind != vkSymbol or
+            not inlineForMessage(form.body[1].symVal) or
+            not inlineForName(form.head):
+          return false
+        for i in 2 ..< form.body.len:
+          if not c.inlineForForm(form.body[i]):
+            return false
+        return true
       if head in inlineForOperators:
         if c.hasLexicalBinding(head): return false
       elif head in CoreSpecialFormNames or head in repeatNameForms or
@@ -8893,7 +8945,9 @@ const inlineForOps = {
   opIntFastConst, opNativeFast2, opNativeFastConst, opLoopBreak,
   opLoopContinue, opLoopEnter, opLoopLeave, opJump, opJumpIfFalse,
   opJumpIfFalseOrPop, opJumpIfTrueOrPop, opJumpIfPresentOrPop,
-  opForInlineBegin, opForInlineNext,
+  opForInlineBegin, opForInlineNext, opForEach, opLoadStdlibPath,
+  opMakeList, opMakeMap,
+  opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
   opCall0, opCall1, opCall2, opCall, opCallSplice, opCallName0, opCallName1,
   opCallNameN, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
   opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1}

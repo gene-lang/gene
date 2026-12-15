@@ -22,6 +22,7 @@ var
   fastLoopEnabled* = true
   fastLoopCallsEnabled* = true
   fastLoopTrustedEnabled* = true
+  fastLoopResumeEnabled* = true
   smallIntClosuresEnabled* = true
   scopeReuseEnabled* = true
 
@@ -37,6 +38,7 @@ proc loadVmSwitches*() =
   fastLoopEnabled = envSwitch("GENE_VM_FASTLOOP", true)
   fastLoopCallsEnabled = envSwitch("GENE_VM_FASTLOOP_CALLS", true)
   fastLoopTrustedEnabled = envSwitch("GENE_VM_FASTLOOP_TRUSTED", true)
+  fastLoopResumeEnabled = envSwitch("GENE_VM_FASTLOOP_RESUME", true)
   smallIntClosuresEnabled = envSwitch("GENE_VM_SMALLINT_CLOSURES", true)
   scopeReuseEnabled = envSwitch("GENE_VM_SCOPE_REUSE", true)
   when defined(geneVmCoverage):
@@ -18591,6 +18593,30 @@ when dispatchCacheEnabled:
       scope.lookupThroughModuleRoot("gene", chunk, site))
     selectStdlibMember(chunk, extra, target, selector, scope)
 
+  proc tryLoadStdlibMemberFast(chunk: Chunk, site, offset: int,
+                               selector: Value, scope: Scope,
+                               value: var Value): bool {.noinline.} =
+    ## The cache-hit half of `loadStdlibMember`, kept out of line so the
+    ## ordinary fast-loop code stays small; the partial variant runs it only
+    ## for a path instruction it owns.
+    let extra = chunk.instructions.len + offset
+    var root {.cursor.} = scope
+    while root != nil and not root.moduleRoot:
+      if root.vars.len != 0 or root.wildcardFallbacks.len != 0 or
+          root.slotIndex("gene") >= 0:
+        break
+      root = root.parent
+    if root != nil and root.moduleRoot and site >= 0 and
+        site < chunk.dispatchCache.len:
+      let entry = addr chunk.dispatchCache[site]
+      if entry.recvTypeBits == cast[uint64](cast[pointer](root)) and
+          entry.msgBits == root.namesGen and entry.msgBits != 0:
+        let outer {.cursor.} = root.parent
+        if entry.epoch == 0 or (outer != nil and outer.namesGen == entry.epoch):
+          if stdlibPathHit(chunk, extra, entry.calleeBits, selector, value):
+            return true
+    false
+
 proc appendSplicedBody(target: var seq[Value], value: Value) =
   case value.kind
   of vkList:
@@ -19442,6 +19468,18 @@ proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value
 type FastRun = object
   ip, sp: int
 
+type FastResumeState = object
+  active: bool
+  chunk: Chunk
+  depth: int
+  head: int
+  loopStart: int
+  loopEnd: int
+
+type FastResumeOutcome = object
+  ran: bool
+  ip, sp: int
+
 when defined(geneFastLoopTests):
   var fastLoopRuns*: int
     ## How many times `fastLoop` was entered, for the tests that check it runs.
@@ -19453,9 +19491,77 @@ when defined(geneFastLoopTests):
     ## Matching stores to a typed scalar slot completed within `fastLoop`.
   var fastLoopIterations*: int
     ## Completed loop iterations (back-edge jumps to the loop head).
+  var fastLoopNativeCalls*: int
+    ## Allowlisted builtin sends `fastLoop` ran without a frame.
+
+type
+  FastSendKind = enum
+    fskNone, fskListPush, fskMapGet, fskMapPut
+
+proc fastSendKind(callee: Value): FastSendKind {.inline.} =
+  ## The native sends the fast loop can run itself. The implementation address
+  ## identifies the builtin; the message name alone can belong to a user native.
+  if callee.kind == vkNativeFn and callee.nativeImpl != nil:
+    if callee.nativeImpl == biListPushBang: return fskListPush
+    if callee.nativeImpl == biMapGet: return fskMapGet
+    if callee.nativeImpl == biMapPutBang: return fskMapPut
+  fskNone
+
+proc fastSendCallee(receiver: Value, name: string): Value {.inline.} =
+  ## The builtin message of a List or Map that `fastLoop` can resolve without
+  ## the dispatch cache. Builtin type message tables are fixed after startup,
+  ## so no epoch or contract change can alter this answer. Anything else is
+  ## left to runLoop's send handler.
+  var typ = NIL
+  case receiver.kind
+  of vkList: typ = gScalarTypes[vkList]
+  of vkMap: typ = gScalarTypes[vkMap]
+  else: return NIL
+  if typeContractPending(typ): return NIL
+  let callee = typeDirectMessage(typ, name)
+  case fastSendKind(callee)
+  of fskListPush:
+    if receiver.kind != vkList: return NIL
+  of fskMapGet, fskMapPut:
+    if receiver.kind != vkMap: return NIL
+  of fskNone:
+    return NIL
+  callee
+
+proc fastSendCall(kind: FastSendKind,
+                  args: openArray[Value]): tuple[ok: bool, value: Value] {.inline.} =
+  ## Run a resolved builtin send after checking every condition that would make
+  ## its native raise. A false answer leaves the instruction to runLoop before
+  ## any side effect. The allowlisted natives do not suspend or request a frame.
+  case kind
+  of fskListPush:
+    if args.len != 2 or args[0].kind != vkList or args[0].listImmutable:
+      return (false, NIL)
+    if anyCallerEnvCreated() and args[1].carriesCallerEnv:
+      return (false, NIL)
+    if activeConstructionDepth > 0 and args[1].carriesConstruction:
+      return (false, NIL)
+    (true, biListPushBang(args))
+  of fskMapGet:
+    if args.len != 2 or args[0].kind != vkMap or
+        args[1].kind notin {vkSymbol, vkString}:
+      return (false, NIL)
+    (true, biMapGet(args))
+  of fskMapPut:
+    if args.len != 3 or args[0].kind != vkMap or args[0].mapImmutable or
+        args[1].kind notin {vkSymbol, vkString}:
+      return (false, NIL)
+    if anyCallerEnvCreated() and args[2].carriesCallerEnv:
+      return (false, NIL)
+    if activeConstructionDepth > 0 and args[2].carriesConstruction:
+      return (false, NIL)
+    (true, biMapPutBang(args))
+  of fskNone:
+    (false, NIL)
 
 const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
-  opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop, opSetLocal,
+  opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop,
+  opJumpIfPresentOrPop, opSetLocal,
   opSetLocalPop, opDefineLocal, opRedefineLocal, opNativeFast2, opIntAdd2,
   opIntSub2, opIntMul2, opIntLt2,
   opIntGt2, opIntLe2, opIntGe2, opNativeFastConst, opIntAddConst,
@@ -19464,7 +19570,8 @@ const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
   opForInlineNext, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
   opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1, opCall0, opCall1,
   opCall2, opCall, opLoadOuterLocal, opLoadLocalField, opMakeSelector,
-  opApplySelectorTop}
+  opApplySelectorTop, opSetOuterLocal, opSendLocal, opSendOuterLocal,
+  opResolveMessage, opSend}
   ## The instructions `fastLoop` runs. The calls run only a callee that
   ## `trySmallIntClosure` evaluates, or a scopeless leaf `inlineLeafOps` covers
   ## (see their handler below).
@@ -19562,7 +19669,8 @@ proc fastLoopVerified*(chunk: Chunk, first, last: int): bool {.noinline.} =
     case inst[].op
     of opPushConst:
       if inst[].intArg < 0 or inst[].intArg >= constants: return false
-    of opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop:
+    of opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop,
+       opJumpIfPresentOrPop:
       if not inLoop(inst[].intArg): return false
     of opForInlineNext:
       if not inLoop(inst[].depth): return false
@@ -19587,53 +19695,112 @@ proc fastLoopVerified*(chunk: Chunk, first, last: int): bool {.noinline.} =
     else: discard
   true
 
+const fastLoopRegionUnsafeOps = {opLoopEnter, opLoopLeave, opForInlineBegin,
+  opForInlineNext, opForEach, opMakeIterator, opIteratorHasNext,
+  opIteratorNext, opIteratorClose, opReturn, opReturnBareInt,
+  opReturnIntAdd2, opExplicitReturn, opFail, opPanic}
+const fastLoopResumeOps = {opLoadStdlibPath, opMakeMap, opMakeList,
+  opLoopBreak, opLoopContinue}
+  ## Unsupported instructions whose interpreter handlers re-enter a partial
+  ## region once they finish.
+const fastLoopPartialMaxSends = 3
+  ## A message-heavy body already runs through runLoop's borrowed-send path;
+  ## measured partial regions over those bodies spend more on re-entry than
+  ## they save, so they stay out of the partial mode.
+const fastLoopPartialMinRun = 16
+  ## A partial segment needs a long enough fast sequence to pay for handing it
+  ## to the interpreter; the 8-14 instruction short loops measured no better
+  ## than running entirely in runLoop, while a long arithmetic body gained 27%.
+
 proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
   if chunk.fastLoopJumps.len != chunk.instructions.len:
     chunk.fastLoopJumps.setLen(chunk.instructions.len)
-  var only = first >= 0 and first < last and last <= chunk.instructions.len and
-    at >= 0 and at < chunk.instructions.len
+  let valid = first >= 0 and first < last and
+    last <= chunk.instructions.len and at >= 0 and at < chunk.instructions.len
+  var mode = 0'u8
   var calls = false
   var firstBad = -1
-  if only:
+  var partialOk = valid
+  var hasFast = false
+  var fastRun = 0
+  var maxFastRun = 0
+  var nested = false
+  var resumeOk = true
+  var sendOps = 0
+  if valid:
+    var only = true
     var i = first
     while i < last:
       let op = chunk.instructions[i].op
+      if op == opSend or op == opResolveMessage: inc sendOps
       if op == opLoadLocalField:
         if not fusedFieldReadAt(chunk, i, last):
           only = false
-          firstBad = i
+          partialOk = false
+          if firstBad < 0: firstBad = i
           break
+        hasFast = true
+        inc fastRun
+        if fastRun > maxFastRun: maxFastRun = fastRun
         i += 3
         continue
       if op == opMakeSelector:
         if not fusedIndexSelectorAt(chunk, i, last):
           only = false
-          firstBad = i
+          partialOk = false
+          if firstBad < 0: firstBad = i
           break
+        hasFast = true
+        inc fastRun
+        if fastRun > maxFastRun: maxFastRun = fastRun
         i += 2
         continue
       if op == opApplySelectorTop:
         # Only the tail of a fused read above is accepted.
         only = false
-        firstBad = i
-        break
+        resumeOk = false
+        if firstBad < 0: firstBad = i
+        fastRun = 0
+        inc i
+        continue
       if op notin fastLoopOps:
         only = false
-        firstBad = i
-        break
+        if firstBad < 0: firstBad = i
+        if op in fastLoopRegionUnsafeOps: nested = true
+        elif op notin fastLoopResumeOps: resumeOk = false
+        fastRun = 0
+        inc i
+        continue
       if op in fastLoopCallOps: calls = true
+      hasFast = true
+      inc fastRun
+      if fastRun > maxFastRun: maxFastRun = fastRun
       inc i
-    # 1: plain, 3: holds a call, 4: plain and verified (`fastLoopVerified`).
-    chunk.fastLoopJumps[at] =
-      if not only: 2'u8
-      elif calls: 3'u8
-      elif fastLoopVerified(chunk, first, last): 4'u8
-      else: 1'u8
+    if only:
+      # 1: plain, 3: holds a call, 4: plain and verified.
+      mode = if calls: 3'u8
+        elif fastLoopVerified(chunk, first, last): 4'u8
+        else: 1'u8
+    elif partialOk and resumeOk and not nested and hasFast and
+        sendOps <= fastLoopPartialMaxSends and
+        maxFastRun >= fastLoopPartialMinRun and
+        fastLoopResumeEnabled:
+      # 7: partial plain, 8: partial with the call-capable variant.
+      mode = if calls: 8'u8 else: 7'u8
+    else:
+      mode = 2'u8
+  else:
+    mode = 2'u8
+  if at >= 0 and at < chunk.fastLoopJumps.len:
+    chunk.fastLoopJumps[at] = mode
   when defined(geneVmCoverage):
     if coverageLoopsOn() and at >= 0 and at < chunk.instructions.len:
       let site = coverageSiteFor(chunk, at)
       if site != nil:
-        if not only:
+        if mode in {1'u8, 3'u8, 4'u8}:
+          coverageLoopScanned(site,
+            (if mode == 3: 3'i8 elif mode == 4: 4'i8 else: 1'i8), "")
+        else:
           var reason = "shape"
           if firstBad >= 0:
             reason = "nonfast-op:" & $chunk.instructions[firstBad].op
@@ -19641,29 +19808,30 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
               let loc = chunk.instructionLocs[firstBad]
               if loc.sourceName.len > 0:
                 reason.add " @" & loc.sourceName & ":" & $loc.line
-          coverageLoopScanned(site, 5'i8, reason)
-        elif calls:
-          coverageLoopScanned(site, 3'i8, "")
-        else:
-          coverageLoopScanned(site,
-            (if chunk.fastLoopJumps[at] == 4'u8: 4'i8 else: 1'i8), "")
-  only
+          if mode in {7'u8, 8'u8}:
+            coverageLoopScanned(site,
+              (if mode == 8: 8'i8 else: 7'i8), reason)
+          else:
+            coverageLoopScanned(site, 5'i8, reason)
+  mode in {1'u8, 3'u8, 4'u8, 7'u8, 8'u8}
 
 proc fastLoopBody(chunk: Chunk, first, last, at: int): bool {.inline.} =
-  ## Whether the loop whose instructions are `first ..< last`, entered by the
-  ## opLoopEnter at `at`, is made only of instructions `fastLoop` runs.
-  ## Entering `fastLoop` for a loop that also calls or constructs costs more
-  ## than it saves, since `fastLoop` returns at that instruction every
-  ## iteration. Worked out once per loop.
+  ## Whether `fastLoop` may run part or all of the loop whose instructions are
+  ## `first ..< last`, entered by the opLoopEnter at `at`. A loop with dynamic
+  ## operations but a safe run of fast instructions is admitted as a partial
+  ## region; its misses resume in the interpreter. Worked out once per loop.
   if at < chunk.fastLoopJumps.len and chunk.fastLoopJumps[at] != 0:
     chunk.fastLoopJumps[at] != 2
   else:
-    scanFastLoopBody(chunk, first, last, at)
+    discard scanFastLoopBody(chunk, first, last, at)
+    at >= 0 and at < chunk.fastLoopJumps.len and
+      chunk.fastLoopJumps[at] != 0 and chunk.fastLoopJumps[at] != 2
 
 {.push boundChecks: off, overflowChecks: off.}
 proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
-                      startIp, startSp: int, mirrored: static bool,
-                      calls: static bool, trusted: static bool): FastRun {.noinline.} =
+                      startIp, startSp, loopHead: int, mirrored: static bool,
+                      calls: static bool, trusted: static bool,
+                      partial: static bool): FastRun {.noinline.} =
   ## Runs the instructions from `startIp` for as long as each is one of a few
   ## simple ones whose fast path applies, exactly as `runLoop`'s handler for it
   ## would, and stops at the first other one, leaving it for `runLoop`. It never
@@ -19682,16 +19850,16 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
   var sp = startSp
   when defined(geneVmCoverage):
     let covLoop =
-      if coverageLoopsOn() and startIp >= 1:
-        coverageSiteFor(loopChunk, startIp - 1)
+      if coverageLoopsOn() and loopHead >= 1:
+        coverageSiteFor(loopChunk, loopHead - 1)
       else: nil
     var covDidWork = false
     var covCallSite: CoverageSite = nil
     template covIteration(target: int) =
       when defined(geneFastLoopTests):
-        if chunk == loopChunk and target == startIp:
+        if chunk == loopChunk and target == loopHead:
           inc fastLoopIterations
-      if covLoop != nil and chunk == loopChunk and target == startIp:
+      if covLoop != nil and chunk == loopChunk and target == loopHead:
         inc covLoop.iterations
         if not covDidWork:
           covDidWork = true
@@ -19713,7 +19881,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
   else:
     when defined(geneFastLoopTests):
       template covIteration(target: int) =
-        if chunk == loopChunk and target == startIp:
+        if chunk == loopChunk and target == loopHead:
           inc fastLoopIterations
     else:
       template covIteration(target: int) = discard
@@ -19881,6 +20049,27 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             covMiss(erCallArgs)
           calleeAt = addr holder.slots[slot]
         let callee {.cursor.} = calleeAt[]
+        if callee.kind == vkNativeFn and onStack == 1:
+          let sendKind = fastSendKind(callee)
+          if sendKind != fskNone and argc >= 2:
+            let base = sp - argc - 1
+            let sent = fastSendCall(sendKind,
+              stack.toOpenArray(base + 1, sp - 1))
+            if sent.ok:
+              while sp > base:
+                dec sp
+                discard move stack[sp]
+              push sent.value
+              when defined(geneFastLoopTests): inc fastLoopNativeCalls
+              when defined(geneVmCoverage):
+                if coverageCallsOn() and covCallSite != nil:
+                  inc covCallSite.callNative
+                  covCallSite = nil
+              inc callsRun
+              inc ip
+              continue
+            if callsRun == 0: demote = true
+            covMiss(erCallResult)
         if callee.kind != vkFunction or callee.fnHasErrorLease:
           if callsRun == 0: demote = true
           covMiss(erCallNotFunction)
@@ -20028,6 +20217,23 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         inc callsRun
         continue
       else: discard
+    when partial:
+      # A partial region owns a few dynamic operations that are not part of the
+      # ordinary fast loop. Keeping this block out of the full variants avoids
+      # changing the code layout of the loops that already run entirely here.
+      if op == opLoadStdlibPath:
+        let index = inst[].intArg
+        when not trusted:
+          if index < 0 or index >= constantCount:
+            covMiss(erShape)
+        let selector {.cursor.} = chunk.constants[index]
+        var value: Value
+        if not tryLoadStdlibMemberFast(chunk, ip, inst[].depth, selector,
+            scope, value):
+          covMiss(erUnsupportedOp)
+        push value
+        inc ip
+        continue
     case op
     of opPushConst:
       let index = inst[].intArg
@@ -20036,7 +20242,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           covMiss(erShape)
       push chunk.constants[index]
       inc ip
-    of opLoadLocal:
+    of opLoadLocal, opSendLocal:
       let slot = inst[].intArg
       if not slotReady(slot):
         covMiss(erUndefinedSlot)
@@ -20050,6 +20256,179 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       if slot < 0 or slot >= scope.slots.len:
         covMiss(erShape)
       push scope.slots[slot]
+      inc ip
+    of opSendOuterLocal:
+      # runLoop may handle the whole borrowed send here; the plain receiver
+      # load is what remains when its fast path does not apply.
+      let slot = inst[].intArg
+      var outer {.cursor.} = scope.parent
+      if inst[].depth != 1:
+        outer = scope
+        for _ in 0 ..< inst[].depth:
+          if outer == nil: break
+          outer = outer.parent
+      if outer == nil or slot < 0 or slot >= outer.slots.len or
+          not outer.slotDefined(slot):
+        covMiss(erUndefinedSlot)
+      if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0 and
+          outer.slots[slot].isPendingModuleRef:
+        covMiss(erUndefinedSlot)
+      push outer.slots[slot]
+      inc ip
+    of opResolveMessage, opSend:
+      # Resolve only the builtin sends this fast loop can run. Pushing the
+      # callee and receiver leaves the argument loads and the call in place;
+      # the call handler runs the native after its own guards. A miss here
+      # leaves the send, its arguments and the call to runLoop.
+      if sp < 1: covMiss(erUnderflow)
+      if inst[].intArg != 0:
+        when calls:
+          if callsRun == 0: demote = true
+        covMiss(erUnsupportedOp)
+      let receiver {.cursor.} = stack[sp - 1]
+      var callee = NIL
+      when dispatchCacheEnabled:
+        var recvType = NIL
+        case receiver.kind
+        of vkList: recvType = gScalarTypes[vkList]
+        of vkMap: recvType = gScalarTypes[vkMap]
+        else: discard
+        if recvType.kind == vkNil or typeContractPending(recvType):
+          when calls:
+            if callsRun == 0: demote = true
+          covMiss(erUnsupportedOp)
+        let epoch = scope.scopeDispatchEpoch()
+        callee = dispatchCacheLookup(chunk, ip, recvType, 0'u64, epoch)
+        if callee.kind != vkNil and fastSendKind(callee) == fskNone:
+          callee = NIL
+        if callee.kind == vkNil:
+          callee = fastSendCallee(receiver, inst[].name)
+          if callee.kind != vkNil:
+            dispatchCacheFill(chunk, ip, recvType, 0'u64, epoch, callee)
+      else:
+        callee = fastSendCallee(receiver, inst[].name)
+      if callee.kind == vkNil:
+        when calls:
+          if callsRun == 0: demote = true
+        covMiss(erUnsupportedOp)
+      # A send whose arguments are plain loads can skip the argument
+      # instructions and their call, as runLoop's fused send does, but without
+      # its dispatch cache guard: the resolved native is one of the three this
+      # loop checks itself. The receiver stays on the stack while the borrowed
+      # arguments are read; the native sees exactly those values.
+      let sendKind = fastSendKind(callee)
+      if sendKind != fskNone and
+          (scope.moduleRefs == nil or scope.moduleRefs.pendingStructural == 0):
+        let callAt = fusedSendCall(chunk.instructions, ip)
+        if callAt > ip and callAt < count and
+            not chunk.instructions[callAt].tail:
+          var argBits: array[MaxFusedSendArgs + 1, uint64]
+          argBits[0] = stack[sp - 1].bits
+          var argCount = 0
+          var at = ip + 1
+          var fusedOk = true
+          while at < callAt:
+            let argInst = addr chunk.instructions[at]
+            if argCount >= MaxFusedSendArgs:
+              fusedOk = false
+              break
+            case argInst[].op
+            of opPushConst:
+              let index = argInst[].intArg
+              if index < 0 or index >= constantCount:
+                fusedOk = false
+                break
+              inc argCount
+              argBits[argCount] = chunk.constants[index].bits
+              inc at
+            of opLoadLocal, opLoadLocalFast:
+              let slot = argInst[].intArg
+              if not slotReady(slot):
+                fusedOk = false
+                break
+              inc argCount
+              argBits[argCount] = scope.slots[slot].bits
+              inc at
+            of opLoadOuterLocal:
+              let slot = argInst[].intArg
+              var outer {.cursor.} = scope.parent
+              if argInst[].depth != 1:
+                outer = scope
+                for _ in 0 ..< argInst[].depth:
+                  if outer == nil: break
+                  outer = outer.parent
+              if outer == nil or slot < 0 or slot >= outer.slots.len or
+                  not outer.slotDefined(slot):
+                fusedOk = false
+                break
+              inc argCount
+              argBits[argCount] = outer.slots[slot].bits
+              inc at
+            of opLoadLocalField:
+              if at + 2 >= callAt or
+                  chunk.instructions[at + 1].op != opPushConst or
+                  chunk.instructions[at + 2].op != opApplySelectorTop or
+                  chunk.instructions[at + 2].flag:
+                fusedOk = false
+                break
+              let slot = argInst[].intArg
+              if not slotReady(slot):
+                fusedOk = false
+                break
+              let pathIndex = chunk.instructions[at + 1].intArg
+              if pathIndex < 0 or pathIndex >= constantCount:
+                fusedOk = false
+                break
+              let keyId = plainPathKeyId(chunk.constants[pathIndex])
+              let target {.cursor.} = scope.slots[slot]
+              var valueBits = 0'u64
+              var found = false
+              if keyId != -2 and target.isPropMap:
+                found = true
+                valueBits = if keyId >= 0:
+                  target.mapEntries.valueBitsById(keyId, NIL.bits)
+                else: NIL.bits
+              elif keyId >= 0 and target.isNodeValue:
+                valueBits = target.props.valueBitsById(keyId, MISSING.bits)
+                found = valueBits != MISSING.bits
+              if not found:
+                fusedOk = false
+                break
+              inc argCount
+              argBits[argCount] = valueBits
+              at += 3
+            else:
+              fusedOk = false
+              break
+          if fusedOk:
+            # Borrow the bits for the native call. The sources (the receiver
+            # on the stack, slots, constants, and the field owners) stay alive
+            # for the whole call; the array is cleared before its destructors.
+            var borrowed: array[MaxFusedSendArgs + 1, Value]
+            for i in 0 .. argCount:
+              borrowed[i].bits = argBits[i]
+            let sent = fastSendCall(sendKind,
+              borrowed.toOpenArray(0, argCount))
+            for i in 0 .. argCount:
+              borrowed[i].bits = 0
+            if sent.ok:
+              dec sp
+              discard move stack[sp]
+              push sent.value
+              when defined(geneFastLoopTests): inc fastLoopNativeCalls
+              when calls: inc callsRun
+              when defined(geneVmCoverage):
+                if coverageCallsOn():
+                  let site = coverageSiteFor(chunk, callAt)
+                  if site != nil:
+                    inc site.callAttempts
+                    inc site.callNative
+              ip = callAt + 1
+              continue
+      dec sp
+      var receiverValue = move stack[sp]
+      push callee
+      push receiverValue
       inc ip
     of opLoadLocalField:
       # runLoop's fused one-key read, from the same slot: the path constant
@@ -20155,6 +20534,43 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         dec sp
         discard move stack[sp]
         inc ip
+    of opJumpIfPresentOrPop:
+      if sp == 0:
+        covMiss(erUnderflow)
+      if not stack[sp - 1].isAbsent:
+        let target = inst[].intArg
+        ip = target
+        covIteration(target)
+      else:
+        dec sp
+        discard move stack[sp]
+        inc ip
+    of opSetOuterLocal:
+      # The scalar store `assignSlotAt` would make without adaptation. A heap
+      # value (which may carry CallerEnv authority), a mirrored outer scope or
+      # a typed mismatch is left to runLoop.
+      if sp == 0:
+        covMiss(erUnderflow)
+      var target {.cursor.} = scope
+      for _ in 0 ..< inst[].depth:
+        if target == nil: break
+        target = target.parent
+      if target == nil: covMiss(erUndefinedSlot)
+      let slot = inst[].intArg
+      if slot < 0 or slot >= target.slots.len or
+          not target.slotDefined(slot):
+        covMiss(erUndefinedSlot)
+      if stack[sp - 1].isHeapBacked: covMiss(erHeapValue)
+      if target.managedBindingPins.len != 0 or target.slotMirror or
+          atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
+        covMiss(erBindingState)
+      let typedSlot = slot < target.slotTypes.len and
+          target.slotTypes[slot].hasTypeBinding
+      if typedSlot and
+          not bareScalarSatisfied(target.slotTypes[slot].expr, stack[sp - 1]):
+        covMiss(erTypedMismatch)
+      target.slots[slot] = stack[sp - 1]
+      inc ip
     of opSetLocal, opSetLocalPop:
       if sp == 0:
         covMiss(erUnderflow)
@@ -20397,35 +20813,87 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         discard move stack[sp]
       ip = inlineCallIp
       if callsRun == 0: demote = true
-    if demote and startIp >= 1 and startIp - 1 < loopChunk.fastLoopJumps.len:
+    if demote and loopHead >= 1 and
+        loopHead - 1 < loopChunk.fastLoopJumps.len and
+        loopChunk.fastLoopJumps[loopHead - 1] notin {7'u8, 8'u8}:
       # Entered at the opLoopEnter just before `startIp`. Later entries then
       # take runLoop from the start, as loops with a call always did.
-      loopChunk.fastLoopJumps[startIp - 1] = 2
+      loopChunk.fastLoopJumps[loopHead - 1] = 2
   FastRun(ip: ip, sp: sp)
 {.pop.}
 
 proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
-              startIp, startSp: int): FastRun {.noinline.} =
+              startIp, startSp, loopHead: int): FastRun {.noinline.} =
   # Mirroring stays fixed for the whole activation. Specialize once here so
   # every scalar store in a function loop can skip the mirror-mode branch.
   let mode =
-    if startIp >= 1 and startIp - 1 < chunk.fastLoopJumps.len:
-      chunk.fastLoopJumps[startIp - 1]
+    if loopHead >= 1 and loopHead - 1 < chunk.fastLoopJumps.len:
+      chunk.fastLoopJumps[loopHead - 1]
     else: 0'u8
   let trusted = mode == 4 and fastLoopTrustedEnabled
   when defined(geneVmCoverage):
-    if coverageLoopsOn() and startIp >= 1:
-      let site = coverageSiteFor(chunk, startIp - 1)
+    if coverageLoopsOn() and loopHead >= 1:
+      let site = coverageSiteFor(chunk, loopHead - 1)
       if site != nil:
-        coverageNoteEntered(site, (if mode == 3: 3 elif trusted: 4 else: 1))
-  if scope.slotMirror:
-    if mode == 3: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, true, false)
-    elif trusted: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, false, true)
-    else: fastLoopForScope(chunk, scope, stack, startIp, startSp, true, false, false)
+        coverageNoteEntered(site,
+          (if mode == 3 or mode == 8: 3 elif trusted: 4 else: 1))
+  let partial = mode == 7'u8 or mode == 8'u8
+  if partial:
+    if scope.slotMirror:
+      if mode == 8:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          true, true, false, true)
+      else:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          true, false, false, true)
+    else:
+      if mode == 8:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          false, true, false, true)
+      else:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          false, false, false, true)
   else:
-    if mode == 3: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, true, false)
-    elif trusted: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, false, true)
-    else: fastLoopForScope(chunk, scope, stack, startIp, startSp, false, false, false)
+    if scope.slotMirror:
+      if mode == 3:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          true, true, false, false)
+      elif trusted:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          true, false, true, false)
+      else:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          true, false, false, false)
+    else:
+      if mode == 3:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          false, true, false, false)
+      elif trusted:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          false, false, true, false)
+      else:
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+          false, false, false, false)
+
+proc resumeFastRegionSlow(state: var FastResumeState, chunk: Chunk,
+                          scope: Scope, stack: var seq[Value], ip, sp: int,
+                          depth: int): FastResumeOutcome {.noinline.} =
+  ## Keep the inactive resume check at each interpreter hook to one branch:
+  ## validation and the `fastLoop` call live here, where they run only after a
+  ## partial region actually handed an instruction to the interpreter.
+  if not state.active: return
+  if depth != state.depth or chunk != state.chunk or ip < state.loopStart or
+      ip >= state.loopEnd:
+    state.active = false
+    return
+  if fastLoopEnabled and fastLoopResumeEnabled and ip >= 0 and
+      ip < chunk.instructions.len and chunk.instructions[ip].op in fastLoopOps:
+    let ran = fastLoop(chunk, scope, stack, ip, sp, state.head)
+    result.ran = true
+    result.ip = ran.ip
+    result.sp = ran.sp
+    if ran.ip < state.loopStart or ran.ip >= state.loopEnd:
+      state.active = false
 
 proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
              ipArg: var int, stopOnYield: bool,
@@ -20596,6 +21064,19 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
     curInitializationLease = strictInitializationLease(chunk, scope)
   var handlers: seq[TryHandler] # active `try` regions, innermost last
   var inlineLoops: seq[InlineLoopTarget]
+  # A partial fast region hands dynamic instructions to the interpreter and
+  # resumes at the next supported instruction, in the same loop activation.
+  var fastResume = FastResumeState()
+  template resumeFastRegion() =
+    ## Called after an instruction a partial region handed to the interpreter.
+    ## The marker is gone once the loop or its frame is left; any dynamic
+    ## instruction that has no hook simply leaves the rest to runLoop.
+    if unlikely(fastResume.active):
+      let outcome = resumeFastRegionSlow(fastResume, chunk, scope, stack,
+        ip, sp, frames.len)
+      if outcome.ran:
+        ip = outcome.ip
+        sp = outcome.sp
   var tailTraceFrames: seq[TailTraceFrame]
   var tailTraceSummaries: seq[TailTraceSummary]
   var reportedTailFallbacks: HashSet[(pointer, int)]
@@ -22039,6 +22520,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           return RunStop(kind: rskSuspend, value: NIL)
         strunc(base)
         spush resultValue
+        resumeFastRegion()
         continue
 
   template tryBorrowedSend(receiverBits: uint64) =
@@ -22236,6 +22718,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 target, selector, scope)
             else:
               spush applySelector(selector, target, scope)
+          resumeFastRegion()
         of opLoadNativeFast:
           spush scope.loadNativeFast(NativeFastKind(inst[].intArg), inst[].name)
         of opLoadLocal:
@@ -22437,6 +22920,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           for item in items:
             rejectCallerEnvEscape("list construction", item)
           spush newList(items, inst[].flag)
+          resumeFastRegion()
         of opMakeListSplice:
           let proto = chunk.listBuilds[inst[].intArg]
           var parts = newSeq[Value](proto.splices.len)
@@ -22462,6 +22946,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             rejectCallerEnvEscape("map construction", values[i])
             entries[key] = values[i]
           spush newMap(entries, inst[].flag)
+          resumeFastRegion()
         of opMakeHashMap:
           var entries = newSeq[HashMapEntry](inst[].intArg)
           if inst[].intArg > 0:
@@ -23353,6 +23838,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             fiber.waitDeadline = se.deadline
             return RunStop(kind: rskSuspend, value: NIL)
           spush value
+          resumeFastRegion()
         of opCallName0, opCallName1, opCallNameN, opCallLocal1, opCallLocalN,
             opCallParentLocal0, opCallParentLocal1, opCallOuterLocal0,
             opCallOuterLocal1:
@@ -23608,6 +24094,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             return RunStop(kind: rskSuspend, value: NIL)
           strunc(argsStart)
           spush value
+          resumeFastRegion()
         of opRecur1:
           if sp < 1:
             raise newException(GeneError, "VM stack underflow in recur call")
@@ -24215,6 +24702,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             return RunStop(kind: rskSuspend, value: NIL)
           strunc(calleeIndex)
           spush value
+          resumeFastRegion()
         of opNew:
           let namedCount = inst[].names.len
           let partCount =
@@ -25151,24 +25639,41 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 coverageNoteEntry(loopSite, not fastLoopEnabled,
                   evalBudget != nil or instructionBudget > 0)
           if loopRunnable and fastLoopBody(chunk, ip, inst[].intArg, ip - 1):
-            let ran = fastLoop(chunk, scope, stack, ip, sp)
-            ip = ran.ip
-            sp = ran.sp
+            let loopHead = ip
+            let loopEnd = inst[].intArg
+            let loopMode = chunk.fastLoopJumps[loopHead - 1]
+            let partial = loopMode == 7'u8 or loopMode == 8'u8
+            fastResume.active = false
+            if not partial or fastLoopResumeEnabled:
+              let ran = fastLoop(chunk, scope, stack, ip, sp, loopHead)
+              ip = ran.ip
+              sp = ran.sp
+              if partial and ip >= loopHead and ip < loopEnd:
+                fastResume = FastResumeState(active: true, chunk: chunk,
+                  depth: frames.len, head: loopHead, loopStart: loopHead,
+                  loopEnd: loopEnd)
+            else:
+              when defined(geneVmCoverage):
+                if loopSite != nil:
+                  coverageNoteSkippedRejected(loopSite)
           else:
             when defined(geneVmCoverage):
               if loopSite != nil and loopRunnable:
                 coverageNoteSkippedRejected(loopSite)
         of opLoopLeave:
+          fastResume.active = false
           if inlineLoops.len == 0 or inlineLoops[^1].frameDepth != frames.len:
             raise newException(GeneError, "inline loop target is missing")
           strunc(inlineLoops[^1].stackBase)
           inlineLoops.setLen(inlineLoops.len - 1)
         of opLoopBreak, opLoopContinue:
           let continuing = inst[].op == opLoopContinue
+          if not continuing: fastResume.active = false
           if inlineLoops.len > 0 and inlineLoops[^1].frameDepth == frames.len:
             let target = inlineLoops[^1]
             strunc(target.stackBase)
             ip = if continuing: target.continueIp else: target.breakIp
+            if continuing: resumeFastRegion()
             continue
           if curFrameKind == fkForBody:
             strunc(curStackBase)

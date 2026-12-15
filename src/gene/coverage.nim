@@ -264,6 +264,8 @@ when defined(geneVmCoverage):
           of 4: "verified"
           of 5: "rejected"
           of 6: "for-frame"
+          of 7: "partial"
+          of 8: "partial-calls"
           else: "unknown"
         line.add " verdict=" & verdict
         if site.rejectReason.len > 0: line.add " (" & site.rejectReason & ")"
