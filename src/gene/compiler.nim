@@ -8945,12 +8945,34 @@ const inlineForOps = {
   opIntFastConst, opNativeFast2, opNativeFastConst, opLoopBreak,
   opLoopContinue, opLoopEnter, opLoopLeave, opJump, opJumpIfFalse,
   opJumpIfFalseOrPop, opJumpIfTrueOrPop, opJumpIfPresentOrPop,
-  opForInlineBegin, opForInlineNext, opForEach, opLoadStdlibPath,
+  opForInlineBegin, opForInlineNext, opLoadStdlibPath,
   opMakeList, opMakeMap,
   opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
   opCall0, opCall1, opCall2, opCall, opCallSplice, opCallName0, opCallName1,
   opCallNameN, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
   opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1}
+  ## `opForEach` is deliberately absent: see `onlyInlineForOps`.
+
+var inlineForEnabled* = true
+  ## Whether `for` loops whose bodies pass `inlineForForm` compile inline.
+  ## Tests turn it off to run the same programs as frame loops and compare.
+
+proc onlyInlineForOps(code: openArray[Instruction], first: int,
+                      extra: set[OpCode] = {}): bool =
+  ## Whether `code[first ..^ 1]` uses only `inlineForOps` (and `extra`). The
+  ## only frame loop allowed is the stream fallback of an inline `for` within
+  ## it, the opForEach its opForInlineBegin jumps to: any other frame loop
+  ## could expose the enclosing frame, which holds the inline loop variable.
+  var fallbacks = initHashSet[int]()
+  for i in first ..< code.len:
+    if code[i].op == opForInlineBegin:
+      fallbacks.incl code[i].depth
+  for i in first ..< code.len:
+    let op = code[i].op
+    if op notin inlineForOps and op notin extra and
+        not (op == opForEach and i in fallbacks):
+      return false
+  true
 
 proc compileForProto(c: var Compiler, body: openArray[Value],
                      mapFamily = false): ForProto =
@@ -9022,26 +9044,18 @@ proc compileInlineFor(c: var Compiler, body: openArray[Value],
   inner.chunk.instructions[begin].depth = inner.chunk.instructions.len
   discard inner.emit(opForEach, loopIndex)  # a stream's frame loop
   inner.patchJump(done)
-  # The only frame loops allowed are these fallbacks: another could expose
-  # the enclosing frame, which now holds the loop variable.
-  var fallbacks = initHashSet[int]()
-  for i in first ..< c.chunk.instructions.len:
-    if c.chunk.instructions[i].op == opForInlineBegin:
-      fallbacks.incl c.chunk.instructions[i].depth
-  for i in first ..< c.chunk.instructions.len:
-    let op = c.chunk.instructions[i].op
-    if op notin inlineForOps and not (op == opForEach and i in fallbacks):
-      # Undo everything keyed by the removed instructions: the indexes are
-      # about to be reused by the frame loop and the code after it.
-      c.chunk.instructions.setLen(first)
-      c.chunk.instructionLocs.setLen(first)
-      c.chunk.privateLocalSlots.setLen(previousPrivateSlots)
-      c.chunk.stdlibCacheSlots = previousStdlibSlots
-      var stale: seq[int]
-      for at in c.chunk.callSites.keys:
-        if at >= first: stale.add at
-      for at in stale: c.chunk.callSites.del(at)
-      return false
+  if not onlyInlineForOps(c.chunk.instructions, first):
+    # Undo everything keyed by the removed instructions: the indexes are
+    # about to be reused by the frame loop and the code after it.
+    c.chunk.instructions.setLen(first)
+    c.chunk.instructionLocs.setLen(first)
+    c.chunk.privateLocalSlots.setLen(previousPrivateSlots)
+    c.chunk.stdlibCacheSlots = previousStdlibSlots
+    var stale: seq[int]
+    for at in c.chunk.callSites.keys:
+      if at >= first: stale.add at
+    for at in stale: c.chunk.callSites.del(at)
+    return false
   c.localNames = inner.localNames
   c.sawValueReturn = c.sawValueReturn or inner.sawValueReturn
   for i in first ..< c.chunk.instructions.len:
@@ -9092,7 +9106,7 @@ proc compileFor(c: var Compiler, node: Value, mapFamily = false) =
     return
 
   compileExpr(c, body[2])                   # iterable on the stack
-  let inlinable = c.useLocalSlots and c.inFunction and
+  let inlinable = inlineForEnabled and c.useLocalSlots and c.inFunction and
     inlineForName(body[0]) and body[0].symVal != "self"
   var bodyOk = inlinable
   if bodyOk:
@@ -9104,10 +9118,8 @@ proc compileFor(c: var Compiler, node: Value, mapFamily = false) =
   if bodyOk:
     # The frame body compiles the same forms. When it needs an instruction
     # the inline form may not use, do not attempt the inline form at all.
-    for inst in fp.body.instructions:
-      if inst.op notin inlineForOps and inst.op != opReturn:
-        bodyOk = false
-        break
+    if not onlyInlineForOps(fp.body.instructions, 0, {opReturn}):
+      bodyOk = false
   let loopIndex = c.chunk.addForLoop(fp)
   if bodyOk and c.compileInlineFor(body, loopIndex, mapFamily):
     return

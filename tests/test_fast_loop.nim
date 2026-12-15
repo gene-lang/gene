@@ -408,11 +408,84 @@ const fastLoopPrograms = [
 const forRangeKernel = """(fn f [n] (var total 0)
   (for i in ($range 0 n) (set total (+ total i))) total) (f 1000)"""
 
+proc resumeOutcome(source: string): string =
+  ## `fastLoopOutcome` with partial fast regions switched on.
+  let saved = fastLoopResumeEnabled
+  fastLoopResumeEnabled = true
+  try:
+    result = fastLoopOutcome(source, true)
+  finally:
+    fastLoopResumeEnabled = saved
+
+proc inlineForOutcome(source: string, inline: bool): string =
+  ## What `source` prints, or the message it fails with, when eligible `for`
+  ## loops compile inline (`inline`) or as one frame per item. The fastLoop
+  ## switches cannot show this difference: both settings compile inline.
+  let saved = inlineForEnabled
+  inlineForEnabled = inline
+  try:
+    result = fastLoopOutcome(source, true)
+  finally:
+    inlineForEnabled = saved
+
+const inlineForPrograms = [
+  # Mutating the iterated List: the loop walks its snapshot.
+  """(fn f [] (let xs [1 2]) (var n 0)
+       (for x in xs (xs .push x) (set n (+ n 1))) [n xs]) (f)""",
+  # A failure inside a call, a send to nil, a typed store, a bad Map key.
+  """(fn boom [x] (fail "boom")) (fn f [xs] (for x in xs (boom x))) (f [1])""",
+  """(fn f [xs] (for x in xs (x .push 1))) (f [[] nil])""",
+  """(fn f [] (var t : Int 0) (for x in [1 2 "a"] (set t x)) t) (f)""",
+  """(fn f [m] (for x in [1 2] (m .put x 1))) (f {})""",
+  # Body locals start each item undefined; closures made by a call keep
+  # their own capture.
+  """(fn f [] (var t 0) (for x in [1 2 3] (var y x) (set y (+ y 1))
+       (set t (+ t y))) t) (f)""",
+  """(fn make [k] (fn [x] (+ x k)))
+     (fn f [] (let fs []) (for x in [1 2 3] (fs .push (make x)))
+       (var t 0) (for g in fs (set t (+ t (g 10)))) t) (f)""",
+  # Ranges, nested inline loops and a destructuring inner frame loop.
+  """(fn f [n] (var t 0) (for i in ($range 0 n) (set t (+ t ($size [i])))) t)
+     (f 5)""",
+  """(fn f [rows] (var t 0)
+       (for r in rows (for [a b] in r (set t (+ t a b)))) t)
+     (f [[[1 2] [3 4]] [[5 6]]])""",
+  """(fn f [rows] (var t 0) (for r in rows (for v in r (set t (+ t v)))) t)
+     (f [[1 2] [3 4]])""",
+  # break and continue from an inline body that calls.
+  """(fn f [xs] (var t 0) (for x in xs (if (== ($size x) 2) (continue))
+       (if (== ($size x) 3) (break)) (set t (+ t ($size x)))) t)
+     (f [[1] [2 3] [4] [5 6 7] [8]])""",
+]
+
 suite "fastLoop":
   test "every program gives the same result with fastLoop on and off":
     for source in fastLoopPrograms:
       checkpoint source
       check fastLoopOutcome(source, true) == fastLoopOutcome(source, false)
+
+  test "every program gives the same result with partial regions on":
+    for source in fastLoopPrograms:
+      checkpoint source
+      check resumeOutcome(source) == fastLoopOutcome(source, false)
+
+  test "inline for loops give the same results as frame loops":
+    for source in fastLoopPrograms:
+      checkpoint source
+      check inlineForOutcome(source, true) == inlineForOutcome(source, false)
+    for source in inlineForPrograms:
+      checkpoint source
+      check inlineForOutcome(source, true) == inlineForOutcome(source, false)
+
+  test "the inline-for switch selects the frame loop":
+    let source = "(fn total [xs] (var t []) (for x in xs (t .push x)) t)"
+    check compileSource(source).disassemble().contains("opForInlineBegin")
+    let saved = inlineForEnabled
+    inlineForEnabled = false
+    try:
+      check not compileSource(source).disassemble().contains("opForInlineBegin")
+    finally:
+      inlineForEnabled = saved
 
   when defined(geneFastLoopTests):
     test "the kernels run in fastLoop when it is on, and not when it is off":
@@ -540,19 +613,25 @@ suite "fastLoop":
       check fastLoopOutcome(absentCallLoop, true) == "1"
 
     test "partial regions keep loop control, values and the switch":
-      let before = fastLoopIterations
-      check fastLoopOutcome(absentCallLoop, true) == "1"
-      check fastLoopIterations >= before + 3
-      check fastLoopOutcome(partialContinueLoop, true) == "1"
-      check fastLoopOutcome(partialBreakLoop, true) == "3"
-      check fastLoopOutcome(partialFrameLoop, true) == "15"
-      check fastLoopOutcome(partialMathLoop, true) == "24"
+      # Partial regions are opt-in; the switch is off by default.
+      check not fastLoopResumeEnabled
       let saved = fastLoopResumeEnabled
-      fastLoopResumeEnabled = false
+      fastLoopResumeEnabled = true
       try:
+        let before = fastLoopIterations
         check fastLoopOutcome(absentCallLoop, true) == "1"
+        check fastLoopIterations >= before + 3
+        check fastLoopOutcome(partialContinueLoop, true) == "1"
+        check fastLoopOutcome(partialBreakLoop, true) == "3"
+        check fastLoopOutcome(partialFrameLoop, true) == "15"
+        check fastLoopOutcome(partialMathLoop, true) == "24"
       finally:
         fastLoopResumeEnabled = saved
+      # Off, the same loops run in runLoop with the same results.
+      let before = fastLoopIterations
+      check fastLoopOutcome(absentCallLoop, true) == "1"
+      check fastLoopIterations == before
+      check fastLoopOutcome(partialMathLoop, true) == "24"
 
     test "field reads and list index misses keep runLoop's behavior":
       let undeclared = """(type P ^props {^x Int})

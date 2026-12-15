@@ -29,9 +29,12 @@ when defined(geneVmCoverage):
       fastLoopTrustedEnabled = true
       smallIntClosuresEnabled = true
       scopeReuseEnabled = true
+      fastLoopResumeEnabled = false
 
     teardown:
       configureCoverage({})
+      fastLoopEnabled = true
+      fastLoopResumeEnabled = false
 
     test "a completed while loop counts one entry and its iterations":
       discard runNamed("cov-while.gene",
@@ -94,6 +97,7 @@ when defined(geneVmCoverage):
       check hasLine("cov-for-send.gene", "callOk(smallInt=0,native=3,inline=0)")
 
     test "path calls, map literals and nested for loops inline without frames":
+      fastLoopResumeEnabled = true
       discard runNamed("cov-for-path.gene",
         "(fn f [xs] (var t 0) (for x in xs " &
         "(set t (+ t 1)) (set t (+ t 1)) (set t (+ t 1)) (set t (+ t 1)) " &
@@ -122,12 +126,14 @@ when defined(geneVmCoverage):
       check not hasLine("cov-for-nested.gene", "verdict=for-frame")
 
     test "short partial candidates stay in runLoop":
+      fastLoopResumeEnabled = true
       discard runNamed("cov-for-short.gene",
         "(fn f [xs] (var t 0) (for x in xs (set t (+ t ($size x)))) t) (f [[1 2] [3]])")
       check hasLine("cov-for-short.gene", "verdict=rejected")
       check not hasLine("cov-for-short.gene", "verdict=partial")
 
     test "message-heavy partial candidates stay out of fast regions":
+      fastLoopResumeEnabled = true
       discard runNamed("cov-for-many-sends.gene",
         "(fn f [xs] (let m {}) (var t 0) " &
         "(for x in xs (m .put \"a\" x) (m .get \"a\") " &
@@ -135,6 +141,36 @@ when defined(geneVmCoverage):
         "(f [[1] [2]])")
       check hasLine("cov-for-many-sends.gene", "verdict=rejected")
       check not hasLine("cov-for-many-sends.gene", "verdict=partial")
+
+    test "partial regions are skipped while off and counted when on":
+      let source = "(fn f [xs] (var t 0) (for x in xs " &
+        "(set t (+ t 1)) (set t (+ t 1)) (set t (+ t 1)) (set t (+ t 1)) " &
+        "(set t (+ t 1)) (set t (+ t 1)) (let m {^v x}) " &
+        "(set t (+ t m/v))) t) (f [1 2 3])"
+      fastLoopResumeEnabled = false
+      check runNamed("cov-partial-off.gene", source) == "24"
+      check hasLine("cov-partial-off.gene", "verdict=partial")
+      check hasLine("cov-partial-off.gene",
+        "skipped(disabled=1,budget=0,rejected=0)")
+      check hasLine("cov-partial-off.gene", "interpreted=3")
+      check not hasLine("cov-partial-off.gene", "resumes=")
+      fastLoopResumeEnabled = true
+      check runNamed("cov-partial-on.gene", source) == "24"
+      check hasLine("cov-partial-on.gene", "partial=1 resumes=3")
+      check hasLine("cov-partial-on.gene", "iterations=3")
+
+    test "iterations runLoop completes are counted per loop":
+      # The call cannot run in place, so fastLoop leaves on the first item and
+      # runLoop completes all three iterations.
+      check runNamed("cov-interp.gene",
+        "(fn loud [x] (+ x ($size [1 2 3]))) (fn f [n] (var t 0) (var i 0) (while (< i n) (set t (loud t)) (set i (+ i 1))) t) (f 3)") == "9"
+      checkpoint reportFor("cov-interp.gene").join("\n")
+      check hasLine("cov-interp.gene", "iterations=0 productive=0 exits=1 {erCallEligibility=1} interpreted=3")
+      fastLoopEnabled = false
+      discard runNamed("cov-interp-off.gene",
+        "(fn f [n] (var i 0) (while (< i n) (set i (+ i 1))) i) (f 4)")
+      check hasLine("cov-interp-off.gene", "interpreted=4")
+      fastLoopEnabled = true
 
     test "inline for loops count iterations in fastLoop":
       discard runNamed("cov-forrange.gene",

@@ -22,7 +22,10 @@ var
   fastLoopEnabled* = true
   fastLoopCallsEnabled* = true
   fastLoopTrustedEnabled* = true
-  fastLoopResumeEnabled* = true
+  fastLoopResumeEnabled* = false
+    ## Partial fast regions (`GENE_VM_FASTLOOP_RESUME=1`) stay opt-in until a
+    ## measured target workload benefits from them; none of the closure,
+    ## records, replay or text kernels admits one yet.
   smallIntClosuresEnabled* = true
   scopeReuseEnabled* = true
 
@@ -38,7 +41,7 @@ proc loadVmSwitches*() =
   fastLoopEnabled = envSwitch("GENE_VM_FASTLOOP", true)
   fastLoopCallsEnabled = envSwitch("GENE_VM_FASTLOOP_CALLS", true)
   fastLoopTrustedEnabled = envSwitch("GENE_VM_FASTLOOP_TRUSTED", true)
-  fastLoopResumeEnabled = envSwitch("GENE_VM_FASTLOOP_RESUME", true)
+  fastLoopResumeEnabled = envSwitch("GENE_VM_FASTLOOP_RESUME", false)
   smallIntClosuresEnabled = envSwitch("GENE_VM_SMALLINT_CLOSURES", true)
   scopeReuseEnabled = envSwitch("GENE_VM_SCOPE_REUSE", true)
   when defined(geneVmCoverage):
@@ -19783,8 +19786,9 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
         else: 1'u8
     elif partialOk and resumeOk and not nested and hasFast and
         sendOps <= fastLoopPartialMaxSends and
-        maxFastRun >= fastLoopPartialMinRun and
-        fastLoopResumeEnabled:
+        maxFastRun >= fastLoopPartialMinRun:
+      # Classified even while partial regions are switched off, so the cached
+      # verdict does not depend on the switch; opLoopEnter checks it.
       # 7: partial plain, 8: partial with the call-capable variant.
       mode = if calls: 8'u8 else: 7'u8
     else:
@@ -20616,7 +20620,10 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       if sp == 0: covMiss(erUnderflow)
       let slot = inst[].intArg
       if slot < 0 or slot >= scope.slots.len: covMiss(erShape)
-      if mirrored or scope.managedBindingPins.len != 0 or
+      # A by-name entry (`vars`) can make defineSlot report a duplicate
+      # binding; leave any scope that has one to runLoop.
+      if mirrored or scope.vars.len != 0 or
+          scope.managedBindingPins.len != 0 or
           atomicLoadN(addr gStrictErrorRegistered, ATOMIC_ACQUIRE):
         covMiss(erBindingState)
       if op == opDefineLocal and scope.slotDefined(slot):
@@ -20823,7 +20830,8 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
 {.pop.}
 
 proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
-              startIp, startSp, loopHead: int): FastRun {.noinline.} =
+              startIp, startSp, loopHead: int,
+              resumed = false): FastRun {.noinline.} =
   # Mirroring stays fixed for the whole activation. Specialize once here so
   # every scalar store in a function loop can skip the mirror-mode branch.
   let mode =
@@ -20835,8 +20843,11 @@ proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
     if coverageLoopsOn() and loopHead >= 1:
       let site = coverageSiteFor(chunk, loopHead - 1)
       if site != nil:
-        coverageNoteEntered(site,
-          (if mode == 3 or mode == 8: 3 elif trusted: 4 else: 1))
+        if resumed: inc site.resumes
+        else:
+          coverageNoteEntered(site,
+            (if mode in {7'u8, 8'u8}: 7 elif mode == 3: 3 elif trusted: 4
+             else: 1))
   let partial = mode == 7'u8 or mode == 8'u8
   if partial:
     if scope.slotMirror:
@@ -20888,7 +20899,8 @@ proc resumeFastRegionSlow(state: var FastResumeState, chunk: Chunk,
     return
   if fastLoopEnabled and fastLoopResumeEnabled and ip >= 0 and
       ip < chunk.instructions.len and chunk.instructions[ip].op in fastLoopOps:
-    let ran = fastLoop(chunk, scope, stack, ip, sp, state.head)
+    let ran = fastLoop(chunk, scope, stack, ip, sp, state.head,
+                       resumed = true)
     result.ran = true
     result.ip = ran.ip
     result.sp = ran.sp
@@ -25654,8 +25666,9 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   loopEnd: loopEnd)
             else:
               when defined(geneVmCoverage):
+                # A partial region while `fastLoopResumeEnabled` is off.
                 if loopSite != nil:
-                  coverageNoteSkippedRejected(loopSite)
+                  inc loopSite.skippedDisabled
           else:
             when defined(geneVmCoverage):
               if loopSite != nil and loopRunnable:
@@ -25673,6 +25686,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             let target = inlineLoops[^1]
             strunc(target.stackBase)
             ip = if continuing: target.continueIp else: target.breakIp
+            when defined(geneVmCoverage):
+              if continuing: coverageInterpretedBackEdge(chunk, ip)
             if continuing: resumeFastRegion()
             continue
           if curFrameKind == fkForBody:
@@ -25966,6 +25981,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           stack[top] = if stack[top].isTruthy: FALSE else: TRUE
         of opJump:
           ip = inst[].intArg
+          when defined(geneVmCoverage):
+            coverageInterpretedBackEdge(chunk, ip)
         of opRuntimePipelineStage:
           let input = spop()
           let proto = chunk.functions[inst[].intArg]

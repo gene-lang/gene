@@ -27,11 +27,15 @@ type
     line*, col*, ip*: int
     # Loop sites (opLoopEnter, or opForEach for framed loops).
     scanned*: bool
-    verdict*: int8          # 1 plain, 3 calls, 4 verified, 5 rejected, 6 forFrame
+    verdict*: int8          # 1 plain, 3 calls, 4 verified, 5 rejected, 6 forFrame,
+                            # 7 partial, 8 partial with calls
     rejectReason*: string
     entryAttempts*, entriesPlain*, entriesCalls*, entriesVerified*: int
+    entriesPartial*: int    # first entries of a partial region
+    resumes*: int           # re-entries of a partial region after a miss
     skippedDisabled*, skippedBudget*, skippedRejected*: int
     iterations*, productiveEntries*: int
+    interpretedIterations*: int  # back edges runLoop took for this loop
     exits*: int
     exitReasons*: array[ExitReason, int]
     exitOp*: string
@@ -92,14 +96,12 @@ when defined(geneVmCoverage):
 
   proc coverageSiteFor*(chunk: Chunk, ip: int): CoverageSite =
     ## The site id is stored per instruction in the chunk, so a hot site is an
-    ## index, not a hash. A site is created the first time it is needed. The
-    ## lookup takes no lock once the id exists; counter runs are single-worker
-    ## diagnostics (registration still holds the lock).
+    ## index, not a hash. A site is created the first time it is needed. Every
+    ## lookup holds the lock: another worker may be growing `coverageSites` or
+    ## the keeper's table, and an unlocked read could see freed storage. This
+    ## is the diagnostic build, so attribution matters more than speed here.
     if chunk == nil or ip < 0 or ip >= chunk.instructions.len:
       return nil
-    if gKeeper != nil and ip < chunk.coverageSites.len:
-      let id = chunk.coverageSites[ip]
-      if id != 0: return cast[CoverageKeeper](gKeeper).sites[int(id)]
     ensureLock()
     let keeper = ensureKeeper()
     acquire(gLock)
@@ -117,6 +119,17 @@ when defined(geneVmCoverage):
       result = keeper.sites[int(id)]
     finally:
       release(gLock)
+
+  proc coverageInterpretedBackEdge*(chunk: Chunk, target: int) =
+    ## A jump runLoop took to the head of a loop: the instruction just after
+    ## its opLoopEnter, where fastLoop counts its own back edges. Together with
+    ## `iterations` this is every iteration the loop completed.
+    if cgLoops notin gGroups or chunk == nil or target < 1 or
+        target > chunk.instructions.len or
+        chunk.instructions[target - 1].op != opLoopEnter:
+      return
+    let site = coverageSiteFor(chunk, target - 1)
+    if site != nil: inc site.interpretedIterations
 
   proc coverageLoopScanned*(site: CoverageSite, verdict: int8, reason: string) =
     if site == nil: return
@@ -138,6 +151,7 @@ when defined(geneVmCoverage):
     case mode
     of 3: inc site.entriesCalls
     of 4: inc site.entriesVerified
+    of 7: inc site.entriesPartial
     else: inc site.entriesPlain
 
   proc coverageNoteExit*(loopSite, exitSite: CoverageSite,
@@ -198,11 +212,34 @@ when defined(geneVmCoverage):
 
   proc active(site: CoverageSite): bool =
     site != nil and (site.scanned or site.entryAttempts > 0 or site.exits > 0 or
-      site.iterations > 0 or site.productiveEntries > 0 or site.callAttempts > 0 or
+      site.iterations > 0 or site.interpretedIterations > 0 or
+      site.productiveEntries > 0 or site.resumes > 0 or site.callAttempts > 0 or
       site.callSmallInt + site.callNative + site.callInline > 0 or
       site.reusePlain + site.reuseReset + site.reuseFresh +
         site.reuseNotReusable + site.reuseClosureHeld + site.reuseNotOwned > 0 or
       site.forEntries + site.forItems > 0)
+
+  proc entries(site: CoverageSite): int =
+    site.entriesPlain + site.entriesCalls + site.entriesVerified +
+      site.entriesPartial
+
+  proc sortedRows(): seq[CoverageSite] =
+    ## The active sites in source order, read under the lock that guards the
+    ## table's growth.
+    ensureLock()
+    let keeper = ensureKeeper()
+    acquire(gLock)
+    try:
+      for i in 1 ..< keeper.sites.len:
+        if active(keeper.sites[i]): result.add keeper.sites[i]
+    finally:
+      release(gLock)
+    result.sort(proc (a, b: CoverageSite): int =
+      result = cmp(a.sourceName, b.sourceName)
+      if result == 0: result = cmp(a.line, b.line)
+      if result == 0: result = cmp(a.col, b.col)
+      if result == 0: result = cmp(a.owner, b.owner)
+      if result == 0: result = cmp(a.ip, b.ip))
 
   proc exitSummary(site: CoverageSite): string =
     for r in ExitReason:
@@ -217,30 +254,24 @@ when defined(geneVmCoverage):
         result.add $m & "=" & $site.callMisses[m]
 
   proc coverageReport*(): string =
-    let keeper = ensureKeeper()
-    var rows: seq[CoverageSite]
-    for i in 1 ..< keeper.sites.len:
-      if active(keeper.sites[i]): rows.add keeper.sites[i]
-    rows.sort(proc (a, b: CoverageSite): int =
-      result = cmp(a.sourceName, b.sourceName)
-      if result == 0: result = cmp(a.line, b.line)
-      if result == 0: result = cmp(a.col, b.col)
-      if result == 0: result = cmp(a.owner, b.owner)
-      if result == 0: result = cmp(a.ip, b.ip))
-    var totalEntries, totalIterations, totalExits, totalCalls: int
-    var totalForEntries, totalForItems: int
-    var enteredLoops, verifiedLoops, rejectedLoops: int
+    let rows = sortedRows()
+    var totalEntries, totalIterations, totalInterpreted, totalExits: int
+    var totalCalls, totalForEntries, totalForItems, totalResumes: int
+    var enteredLoops, verifiedLoops, partialLoops, rejectedLoops: int
     var callsSmall, callsNative, callsInline: int
     for site in rows:
-      if site.verdict > 0 or site.entryAttempts > 0 or site.forEntries > 0:
-        totalEntries += site.entriesPlain + site.entriesCalls + site.entriesVerified
+      if site.verdict > 0 or site.entryAttempts > 0 or site.forEntries > 0 or
+          site.interpretedIterations > 0:
+        totalEntries += site.entries
         totalIterations += site.iterations
+        totalInterpreted += site.interpretedIterations
         totalExits += site.exits
+        totalResumes += site.resumes
         totalForEntries += site.forEntries
         totalForItems += site.forItems
         if site.verdict == 5: inc rejectedLoops
-        if site.entriesPlain + site.entriesCalls + site.entriesVerified > 0:
-          inc enteredLoops
+        if site.verdict in {7'i8, 8'i8}: inc partialLoops
+        if site.entries > 0: inc enteredLoops
         if site.entriesVerified > 0: inc verifiedLoops
       totalCalls += site.callAttempts
       callsSmall += site.callSmallInt
@@ -248,11 +279,13 @@ when defined(geneVmCoverage):
       callsInline += site.callInline
     result = "VM loop coverage\n"
     result.add "  fast loops entries=" & $totalEntries & " iterations=" &
-      $totalIterations & " exits=" & $totalExits &
+      $totalIterations & " exits=" & $totalExits & " resumes=" & $totalResumes &
+      "  interpreted iterations=" & $totalInterpreted &
       "  for loops entries=" & $totalForEntries & " items=" & $totalForItems &
       "  callAttempts=" & $totalCalls & "\n"
     result.add "  specialization: loops entered=" & $enteredLoops &
-      " verified=" & $verifiedLoops & " rejected=" & $rejectedLoops &
+      " verified=" & $verifiedLoops & " partial=" & $partialLoops &
+      " rejected=" & $rejectedLoops &
       " calls smallInt=" & $callsSmall & " native=" & $callsNative &
       " inline=" & $callsInline & "\n"
     for site in rows:
@@ -272,17 +305,21 @@ when defined(geneVmCoverage):
       if site.entryAttempts > 0 or site.skippedDisabled + site.skippedBudget +
           site.skippedRejected > 0:
         line.add " attempts=" & $site.entryAttempts &
-          " entries=" & $(site.entriesPlain + site.entriesCalls + site.entriesVerified) &
+          " entries=" & $site.entries &
           "(" & "plain=" & $site.entriesPlain &
           ",calls=" & $site.entriesCalls &
           ",verified=" & $site.entriesVerified & ")" &
           " skipped(disabled=" & $site.skippedDisabled &
           ",budget=" & $site.skippedBudget &
           ",rejected=" & $site.skippedRejected & ")"
+      if site.entriesPartial > 0 or site.resumes > 0:
+        line.add " partial=" & $site.entriesPartial & " resumes=" & $site.resumes
       if site.iterations > 0 or site.exits > 0:
         line.add " iterations=" & $site.iterations &
           " productive=" & $site.productiveEntries &
           " exits=" & $site.exits & " {" & exitSummary(site) & "}"
+      if site.interpretedIterations > 0:
+        line.add " interpreted=" & $site.interpretedIterations
       if site.exitOp.len > 0:
         line.add " exitOp=" & site.exitOp
       if site.forEntries > 0 or site.forItems > 0:
@@ -306,21 +343,14 @@ when defined(geneVmCoverage):
       result.add line & "\n"
 
   proc coverageTsv*(): string =
+    ## New columns are appended so existing consumers keep their indexes.
     result = "kind\tfile\tline\tcol\towner\tip\tverdict\treason\tattempts\tentries\t" &
       "skippedDisabled\tskippedBudget\tskippedRejected\titerations\tproductive\t" &
       "exits\texitReasons\texitOp\tforEntries\tforItems\tcallAttempts\tcallSmallInt\t" &
       "callNative\tcallInline\tcallMisses\treusePlain\treuseReset\treuseFresh\t" &
-      "reuseNotReusable\treuseClosureHeld\treuseNotOwned\treuseDisabled\n"
-    let keeper = ensureKeeper()
-    var rows: seq[CoverageSite]
-    for i in 1 ..< keeper.sites.len:
-      if active(keeper.sites[i]): rows.add keeper.sites[i]
-    rows.sort(proc (a, b: CoverageSite): int =
-      result = cmp(a.sourceName, b.sourceName)
-      if result == 0: result = cmp(a.line, b.line)
-      if result == 0: result = cmp(a.col, b.col)
-      if result == 0: result = cmp(a.owner, b.owner)
-      if result == 0: result = cmp(a.ip, b.ip))
+      "reuseNotReusable\treuseClosureHeld\treuseNotOwned\treuseDisabled\t" &
+      "entriesPartial\tresumes\tinterpretedIterations\n"
+    let rows = sortedRows()
     for site in rows:
       var kind = "instruction"
       if site.verdict == 6: kind = "for-frame"
@@ -330,7 +360,7 @@ when defined(geneVmCoverage):
       result.add kind & "\t" & site.sourceName & "\t" & $site.line & "\t" &
         $site.col & "\t" & site.owner & "\t" & $site.ip & "\t" &
         $site.verdict & "\t" & site.rejectReason & "\t" & $site.entryAttempts &
-        "\t" & $(site.entriesPlain + site.entriesCalls + site.entriesVerified) &
+        "\t" & $site.entries &
         "\t" & $site.skippedDisabled & "\t" & $site.skippedBudget & "\t" &
         $site.skippedRejected & "\t" & $site.iterations & "\t" &
         $site.productiveEntries & "\t" & $site.exits & "\t" &
@@ -340,7 +370,8 @@ when defined(geneVmCoverage):
         missSummary(site) & "\t" & $site.reusePlain & "\t" & $site.reuseReset &
         "\t" & $site.reuseFresh & "\t" & $site.reuseNotReusable & "\t" &
         $site.reuseClosureHeld & "\t" & $site.reuseNotOwned & "\t" &
-        $site.reuseDisabled & "\n"
+        $site.reuseDisabled & "\t" & $site.entriesPartial & "\t" &
+        $site.resumes & "\t" & $site.interpretedIterations & "\n"
 
   proc coverageExitHook() {.nimcall.} =
     if gGroups == {} or gKeeper == nil: return

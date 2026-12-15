@@ -233,15 +233,23 @@ GENE_VM_COUNTERS=all GENE_VM_COUNTERS_OUT=/tmp/coverage.tsv bin/gene-coverage ru
 
 For each loop the report includes the scan verdict (which fast-loop mode it
 qualifies for, or why it was rejected), entry attempts by mode and why an
-attempt was skipped, completed iterations, productive entries, and dynamic
-exit reasons. Call rows show attempts and which call path ran (small-Int
-closure, typed native op, inlined leaf) or the miss reason; framed `for`
+attempt was skipped, the iterations completed in the fast loop, productive
+entries, and dynamic exit reasons. `interpreted=` counts the iterations the
+ordinary interpreter completed for the same loop, so the two together are
+every iteration the loop ran. A `partial` or `partial-calls` verdict marks a
+loop that can run as a partial fast region; its row shows first entries and
+`resumes=`, the re-entries after the interpreter ran an operation for it.
+Call rows show attempts and which call path ran (small-Int closure, typed
+native op, inlined leaf, built-in send) or the miss reason; framed `for`
 loops show entries, items, and whether the iteration scope was reused.
 Every row is keyed by source location, function owner, and instruction.
 
 The same binary can disable one mechanism at a time to show what the counters
 measure: `GENE_VM_FASTLOOP=0`, `GENE_VM_FASTLOOP_CALLS=0`,
 `GENE_VM_FASTLOOP_TRUSTED=0`, `GENE_VM_SMALLINT_CLOSURES=0`, and
-`GENE_VM_SCOPE_REUSE=0`. Those switches also exist in the ordinary build;
-because they are read once at startup they cost nothing unless set. Measure
-performance on the ordinary build, since the counter build is for attribution.
+`GENE_VM_SCOPE_REUSE=0`. Partial fast regions are off by default and
+`GENE_VM_FASTLOOP_RESUME=1` turns them on. Those switches also exist in the
+ordinary build. They are read once at startup, but the interpreter still
+tests each one where its mechanism runs, which costs a load and a branch.
+Measure performance on the ordinary build, since the counter build is for
+attribution.
