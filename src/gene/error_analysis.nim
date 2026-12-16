@@ -245,7 +245,6 @@ proc builtinError(name: string): ErrorTypeSummary =
   result = ErrorTypeSummary(identity: "builtin:" & name, name: name, expr: newSym(name))
   case name
   of "MessageFault", "CallKindFault": result.ancestors = @["builtin:TypeFault"]
-  of "PathMissing": result.ancestors = @["builtin:MatchFault"]
   of "RuntimeLaneFault", "ValueProtocolPending", "ValueNotHashable",
      "ValueOperationReentry", "OrderFault":
     result.ancestors = @["builtin:RuntimeFault"]
@@ -256,7 +255,7 @@ proc builtinError(name: string): ErrorTypeSummary =
 const BuiltinFaultNames = ["Fault", "Panic", "RuntimeFault", "RuntimeLaneFault",
   "ValueProtocolPending", "ValueNotHashable", "ValueOperationReentry", "OrderFault",
   "TypeFault", "CallKindFault", "MessageFault", "ContractViolation",
-  "MatchFault", "PathMissing", "AssertionFault", "RefFault", "UnknownRef",
+  "MatchFault", "AssertionFault", "RefFault", "UnknownRef",
   "RefNotResolved", "RefAlreadyResolved", "CircularRefResolution",
   "InvalidRefDefinition", "ReplyAlreadySent"]
   ## The Fault branch: defects are never part of an error row, so an operation
@@ -506,7 +505,7 @@ proc newErrorAnalysis*(root: Chunk,
   for name in ["CompileError", "ParseError", "IoError", "IoBusy", "IoClosed",
                "IoBackpressure", "JsonError", "OsError", "DbError", "EndOfStream",
                "DecodeError", "TimeError", "NativeLibraryError", "LimitExceeded",
-               "AdHocError"]:
+               "AdHocError", "PathMissing", "PathExists"]:
     let typ = AnalyzedType(info: builtinError(name), constructorKnown: true, methodsKnown: true,
       throwable: true,
       fields: initTable[string, Value](), methods: initTable[string, AnalyzedFunction]())

@@ -96,9 +96,9 @@
 
 (fn collect_records [store]
   (let retained {})
-  (let directory ($path/join store/backend/root "generations"))
+  (let directory ($fs/path/join store/backend/root "generations"))
   (for generation in ($fs/list_dir directory)
-    (let filename ($path/join directory generation "channel_manifest.gene"))
+    (let filename ($fs/path/join directory generation "channel_manifest.gene"))
     (if_not ($fs/exists? filename) (continue))
     (let manifest ($serde/read_data ($fs/read_text filename)))
     (map_for [name shards] in manifest/tables

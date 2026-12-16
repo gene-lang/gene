@@ -9,7 +9,7 @@
   ($assert (! ($fs/exists? out)) "output directory must be new")
   ($fs/make_dir out)
   ($println $"qualification logs: ${out}")
-  (let root ($path/parent ($path/parent this_mod/.path)))
+  (let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
   (var quanta [1 7 512 4096])
   (var selected false)
   (repeat index in words/.size
@@ -28,7 +28,7 @@
   (let revision ($os/exec "git" "rev-parse" "HEAD" ^dir root))
   (let changes ($os/exec "git" "diff" "--no-ext-diff" ^dir root ^max_bytes 16777216))
   ($assert (&& (== revision/status 0) (== changes/status 0) (! changes/truncated)) "cannot record source provenance")
-  ($fs/write_text ($path/join out "source.diff") changes/stdout)
+  ($fs/write_text ($fs/path/join out "source.diff") changes/stdout)
   (let listed ($os/exec "git" "ls-files" "--cached" "--others" "--exclude-standard" "--"
     "src/gene" "src/gene.nim" "config.nims" "tests/fixtures"
     "examples/cordis" "examples/gene-harness"
@@ -37,11 +37,11 @@
   (let manifest [])
   (for path in ($str/split listed/stdout "\n")
     (if (== path "") (continue))
-    (let absolute ($path/join root path))
+    (let absolute ($fs/path/join root path))
     (manifest .push {^path path ^sha256 (if ($fs/exists? absolute)
       ($crypto/sha256 ($fs/read_bytes absolute)) else nil)}))
-  ($fs/write_text ($path/join out "source-manifest.json") ($json/stringify manifest))
-  ($fs/write_text ($path/join out "metadata.json") ($json/stringify
+  ($fs/write_text ($fs/path/join out "source-manifest.json") ($json/stringify manifest))
+  ($fs/write_text ($fs/path/join out "metadata.json") ($json/stringify
     {^binary binary ^binary_sha256 ($crypto/sha256 ($fs/read_bytes binary))
      ^revision revision/stdout ^source_diff_sha256 ($crypto/sha256 changes/stdout)
      ^arguments words ^quanta quanta}))
@@ -50,7 +50,7 @@
   (for setting in ["0" "-1" "1000001" "nonsense"]
     (let rejected ($os/exec "/usr/bin/env" $"GENE_TEST_SCHEDULER_QUANTUM=${setting}"
       binary "eval" "nil" ^dir root ^timeout_ms 30000))
-    ($fs/write_text ($path/join out $"invalid-${setting}.log") $"${rejected/stdout}\n${rejected/stderr}")
+    ($fs/write_text ($fs/path/join out $"invalid-${setting}.log") $"${rejected/stdout}\n${rejected/stderr}")
     ($assert (&& (!= rejected/status 0) (! rejected/timed_out)
       ($str/contains? rejected/stderr "GENE_TEST_SCHEDULER_QUANTUM")) "invalid quantum was not rejected"))
   (let applications (words .contains? "--applications"))
@@ -61,7 +61,7 @@
     (cases .push {^name "proofs" ^dir root ^args ["test" "tests/fixtures/frozen_graph_proofs.gene"]}))
   (if applications
     (for [name directory] in [["harness" "examples/gene-harness"] ["cordis" "examples/cordis"]]
-      (cases .push {^name name ^dir ($path/join root directory) ^args ["test"]})))
+      (cases .push {^name name ^dir ($fs/path/join root directory) ^args ["test"]})))
   (let results [])
   (for quantum in quanta
     (for entry in cases
@@ -69,14 +69,14 @@
       (let argv [$"GENE_TEST_SCHEDULER_QUANTUM=${quantum}" binary])
       (for arg in entry/args (argv .push arg))
       (let result ($os/exec "/usr/bin/env" argv... ^dir entry/dir ^timeout_ms 3600000 ^max_bytes 16777216))
-      ($fs/write_text ($path/join out $"${entry/name}-${quantum}.log") $"${result/stdout}\n${result/stderr}")
+      ($fs/write_text ($fs/path/join out $"${entry/name}-${quantum}.log") $"${result/stdout}\n${result/stderr}")
       (let passed (&& ($str/contains? result/stdout "[passed]")
         ($str/contains? result/stdout " passed, 0 failed, 0 errors,")
         (! ($str/contains? result/stdout "collection:"))
         (! ($str/contains? result/stderr "collection:"))))
       (results .push {^case entry/name ^quantum quantum ^status result/status ^passed passed ^timed_out result/timed_out
         ^truncated result/truncated ^ms (- ($os/monotonic_ms) started)})
-      ($fs/write_text ($path/join out "results.json") ($json/stringify results))
+      ($fs/write_text ($fs/path/join out "results.json") ($json/stringify results))
       ($println $"${entry/name} quantum=${quantum} status=${result/status}")
       ($io/flush_stdout)
       ($assert (&& (== result/status 0) passed (! result/timed_out) (! result/truncated)) "schedule qualification failed; inspect saved log")))

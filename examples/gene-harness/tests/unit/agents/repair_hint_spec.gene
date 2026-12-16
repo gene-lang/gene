@@ -10,7 +10,7 @@
   (edge_underscores .replace_all (not_word .replace_all ($str/lower text) "_") ""))
 
 (fn book_sections [chapter : Str]
-  (let path ($path/join this_pkg/root "docs" "book" $"${chapter}.md"))
+  (let path ($fs/path/join this_pkg/root "docs" "book" $"${chapter}.md"))
   (let found [])
   (var fenced false)
   (for line in ($str/split ($fs/read_text path) "\n")
@@ -176,8 +176,8 @@
     (for name in ["$push" "push"]
       ($assert ($str/contains? (response_repair_hint $"undefined symbol: ${name}") "(items .push item)") name))
     ($assert ($str/contains? (response_repair_hint "cannot call $len: gene/len is not defined here") "$size"))
-    ($assert ($str/contains? (response_repair_hint "undefined symbol: path") "($path/join dir name)"))
-    ($assert ($str/contains? (response_repair_hint "undefined symbol: path/join") "($path/join dir name)"))
+    ($assert ($str/contains? (response_repair_hint "undefined symbol: path") "($fs/path/join dir name)"))
+    ($assert ($str/contains? (response_repair_hint "undefined symbol: path/join") "($fs/path/join dir name)"))
     ($assert ($str/contains? (response_repair_hint "undefined symbol: _") "(fn [x] (* x 2))")))
 
   (it "explain unbalanced forms, append_prompt labels and missing attachments" []

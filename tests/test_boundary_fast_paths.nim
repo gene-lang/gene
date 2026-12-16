@@ -263,7 +263,7 @@ suite "a range in an inlined for loop":
     fastCk rangePrelude & """
       [(collect ($range 0 5)) (collect ($range 5 5)) (collect ($range 5 0))
        (collect ($range 0 10 3)) (collect ($range 10 0 -3))
-       (collect ($range 1 4 1 true))]""",
+       (collect ($range 1 4 1 ^^include_end))]""",
       "[[0 1 2 3 4] [] [] [0 3 6 9] [10 7 4 1] [1 2 3 4]]"
 
   test "break, continue, return, nesting, and bindings in the body":
@@ -284,8 +284,8 @@ suite "a range in an inlined for loop":
     # The stream closes itself as it produces a value whose successor would
     # overflow, which drops that value. The inlined loop keeps that.
     fastCk rangePrelude & """
-      [(collect ($range 9223372036854775805 9223372036854775807 1 true))
-       (collect ($range -9223372036854775806 -9223372036854775808 -1 true))
+      [(collect ($range 9223372036854775805 9223372036854775807 1 ^^include_end))
+       (collect ($range -9223372036854775806 -9223372036854775808 -1 ^^include_end))
        (collect ($range 0 9223372036854775807 4611686018427387904))]""",
       "[[9223372036854775805 9223372036854775806] " &
       "[-9223372036854775806 -9223372036854775807] [0]]"

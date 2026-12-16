@@ -3,7 +3,7 @@
 (import open InferenceError ^from "../src/torch")
 (import initial step train inputs predict loss ^from "../examples/xor")
 
-(let path ($path/join this_pkg/root "build" "gene_torch.dylib"))
+(let path ($fs/path/join this_pkg/root "build" "gene_torch.dylib"))
 (let device ($os/get_env "GENE_TEST_DEVICE" "cpu"))
 
 (fn start [model]

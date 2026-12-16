@@ -34,4 +34,4 @@
 
 # The sibling a write is staged in before its rename.
 (fn temporary_path [target : Str]
-  ($path/join ($path/parent target) $".${($path/name target)}.gene-harness-tmp"))
+  ($fs/path/join ($fs/path/parent target) $".${($fs/path/name target)}.gene-harness-tmp"))

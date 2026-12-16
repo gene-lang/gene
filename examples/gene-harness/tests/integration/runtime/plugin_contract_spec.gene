@@ -156,7 +156,7 @@
       (fn [root]
         (let profile (Profile ^name "compatibility" ^plugins [(provider_offline)] ^provider "offline"))
         (for mode in ["direct" "plan"]
-          (let workspace ($path/join root mode))
+          (let workspace ($fs/path/join root mode))
           (let first (open_runtime workspace "default" profile))
           (try
             (let entry (stage_plugin_entry first/workspace "compat" (simple_source "compat")))

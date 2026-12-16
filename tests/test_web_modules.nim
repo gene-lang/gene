@@ -181,7 +181,7 @@ suite "web catch types":
          (try (fail (Odd ^_msg "o")) "none" catch RuntimeFault $err/.message)
          (try (fail (MessageFault ^_msg "m" ^where "w" ^expected "x" ^actual "y"))
            "none" catch TypeFault $err/.message)
-         (try (fail (PathMissing ^_msg "p" ^segment "k")) "none" catch MatchFault $err/.message)])
+         (try (fail (PathMissing ^_msg "p" ^segment "k")) "none" catch PathMissing $err/.message)])
       (fn caught_odd [] : Any (try (fail (Odd ^_msg "o" ^name "n" ^stack "s")) nil catch RuntimeFault $err))
       (fn caught_boom [] : Any (try (fail (Boom ^_msg "b" ^code 2)) nil catch Error $err))
       (fn read_stack [e : Any] : Any e/stack)

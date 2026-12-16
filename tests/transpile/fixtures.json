@@ -294,8 +294,8 @@
     },
     {
       "id": "errors.builtin_construction",
-      "source": "[(try (fail (Error ^_msg \"plain\")) \"none\" catch Error $err/.message) (try (fail (Fault ^_msg \"fault\")) \"none\" catch Error \"wrong\" catch Fault $err/.message) (try (fail (RuntimeFault ^_msg \"rt\")) \"none\" catch RuntimeFault $err/.message) (try (fail (PathMissing ^_msg \"p\" ^segment \"k\")) \"none\" catch MatchFault $err/.message)]",
-      "web_source": "(mod errors_builtin_construction ^profile web) (fn run [] : (List Str) [(try (fail (Error ^_msg \"plain\")) \"none\" catch Error $err/.message) (try (fail (Fault ^_msg \"fault\")) \"none\" catch Error \"wrong\" catch Fault $err/.message) (try (fail (RuntimeFault ^_msg \"rt\")) \"none\" catch RuntimeFault $err/.message) (try (fail (PathMissing ^_msg \"p\" ^segment \"k\")) \"none\" catch MatchFault $err/.message)])",
+      "source": "[(try (fail (Error ^_msg \"plain\")) \"none\" catch Error $err/.message) (try (fail (Fault ^_msg \"fault\")) \"none\" catch Error \"wrong\" catch Fault $err/.message) (try (fail (RuntimeFault ^_msg \"rt\")) \"none\" catch RuntimeFault $err/.message) (try (fail (PathMissing ^_msg \"p\" ^segment \"k\")) \"none\" catch PathMissing $err/.message)]",
+      "web_source": "(mod errors_builtin_construction ^profile web) (fn run [] : (List Str) [(try (fail (Error ^_msg \"plain\")) \"none\" catch Error $err/.message) (try (fail (Fault ^_msg \"fault\")) \"none\" catch Error \"wrong\" catch Fault $err/.message) (try (fail (RuntimeFault ^_msg \"rt\")) \"none\" catch RuntimeFault $err/.message) (try (fail (PathMissing ^_msg \"p\" ^segment \"k\")) \"none\" catch PathMissing $err/.message)])",
       "web_export": "run",
       "expected_value": {
         "kind": "list",
@@ -2190,7 +2190,7 @@
     },
     {
       "id": "data.range_iteration",
-      "source": "(var total 0) (for value in ($range 1 5 1 false) (set total (+ total value))) total",
+      "source": "(var total 0) (for value in ($range 1 5 1) (set total (+ total value))) total",
       "web_source": "(mod data_range_iteration ^profile web) (fn run [] : Int (var total : Int 0) (for value in (range 1 5) (set total (+ total value))) total)",
       "web_export": "run",
       "expected_value": {

@@ -42,7 +42,7 @@
         (let runtime (open_runtime root "default" (baseline_profile)))
         (let installed (register_plugin runtime/workspace runtime/h "toy" (source)))
         ($assert (== installed/status "ready") ($to_str installed))
-        (let file ($path/join runtime/state_root "config.gene"))
+        (let file ($fs/path/join runtime/state_root "config.gene"))
         (let config ($serde/read_data ($fs/read_text file)))
         (config .put "turn_limit" 1)
         ($fs/write_text_atomic file ($serde/write_data config))
@@ -78,7 +78,7 @@
       "rejects route hijacking and overlapping policies before they can admit work"
       (fn [root]
         (for collision in [false true]
-          (let runtime (open_runtime ($path/join root (if collision "overlap" else "unowned"))
+          (let runtime (open_runtime ($fs/path/join root (if collision "overlap" else "unowned"))
             "default" (baseline_profile)))
           (try
             (let result (register_plugin runtime/workspace runtime/h "toy"

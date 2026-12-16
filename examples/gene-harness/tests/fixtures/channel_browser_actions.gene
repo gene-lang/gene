@@ -9,7 +9,7 @@
   (let sessions (api client "GET" "/sessions"))
   (let session sessions/sessions/0/id)
   (let send (fn [text : Str, author : Str]
-    (let filename ($path/join root "browser-input-counter"))
+    (let filename ($fs/path/join root "browser-input-counter"))
     (let next (+ (if ($fs/exists? filename) ($parse/parse_int ($fs/read_text filename)) else 10) 1))
     ($fs/write_text filename ($to_str next))
     (api client "POST" "/channels/input" {^route {^id source/id ^owner source/owner} ^workspace root
@@ -24,7 +24,7 @@
     ($println "Two approved authors queued and resumed in one batch.")
     (return 0))
   (if (== action "question")
-    ($fs/write_text ($path/join root "ask-question") "go")
+    ($fs/write_text ($fs/path/join root "ask-question") "go")
     ($println "The next model call will ask a question.")
     (return 0))
   (fail (Error ^_msg "Use batch or question.")))

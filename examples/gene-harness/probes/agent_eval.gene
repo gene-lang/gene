@@ -16,8 +16,8 @@
 # Fitting the Harness to the tasks it is measured on makes the numbers meaningless.
 (mod agent_eval)
 
-(let here ($path/parent this_mod/.path))
-(let tasks_root ($path/join here "agent_eval" "tasks"))
+(let here ($fs/path/parent this_mod/.path))
+(let tasks_root ($fs/path/join here "agent_eval" "tasks"))
 
 (fn option [args, name : Str, fallback]
   (var index 0)
@@ -31,8 +31,8 @@
   (if ($fs/exists? from)
     (for entry in ($fs/walk from)
       (if (== entry/kind "file")
-        ($fs/write_bytes ($path/join to entry/relative_path)
-          ($fs/read_bytes ($path/join from entry/relative_path)))))))
+        ($fs/write_bytes ($fs/path/join to entry/relative_path)
+          ($fs/read_bytes ($fs/path/join from entry/relative_path)))))))
 
 (fn cli [run, args, ^dir dir = nil, ^timeout_ms timeout = 120000]
   ($os/exec run/gene "run" "--package-root" run/harness "harness" "--workspace" run/workspace args...
@@ -47,12 +47,12 @@
 
 (fn event_records [workspace : Str] : List
   # Every durable event envelope the workspace recorded (segments only).
-  (let events ($path/join workspace ".gene-harness" "events"))
+  (let events ($fs/path/join workspace ".gene-harness" "events"))
   (let records [])
   (if ($fs/exists? events)
     (for name in ($fs/list_dir events)
       (if ($str/starts_with? name "segment")
-        (for record in ($serde/read_data ($fs/read_text ($path/join events name)))
+        (for record in ($serde/read_data ($fs/read_text ($fs/path/join events name)))
           (records .push record)))))
   records)
 
@@ -85,10 +85,10 @@
   (if ($absent? newline) "" else ($str/trim ($str/slice rest (+ newline 1) ($size ($chars rest))))))
 
 (fn run_task [settings, task : Str, index : Int]
-  (let task_dir ($path/join tasks_root task))
-  (let workspace ($path/join settings/out "workspaces" $"${task}-${index}"))
+  (let task_dir ($fs/path/join tasks_root task))
+  (let workspace ($fs/path/join settings/out "workspaces" $"${task}-${index}"))
   (if ($fs/exists? workspace) ($os/exec "rm" "-rf" workspace))
-  (copy_tree ($path/join task_dir "seed") workspace)
+  (copy_tree ($fs/path/join task_dir "seed") workspace)
   (let run {^gene settings/gene ^harness settings/harness ^workspace workspace ^env settings/env})
   (let started ($os/monotonic_ms))
   (let host ($os/exec_async settings/gene "run" "--package-root" settings/harness "harness" "web"
@@ -106,7 +106,7 @@
       ^dir task_dir ^timeout_ms 5500000))
     (let output ($to_str sent/stdout))
     (let reply (reply_of output))
-    (let reply_path ($path/join workspace ".eval" "reply.txt"))
+    (let reply_path ($fs/path/join workspace ".eval" "reply.txt"))
     ($fs/write_text reply_path reply)
     (let check ($os/exec settings/gene "run" "check.gene" workspace reply_path
       ^dir task_dir ^env settings/env ^timeout_ms 600000))
@@ -128,9 +128,9 @@
   (let program ($os/executable_path))
   (let settings
     {^out out ^gene program ^label (option args "--label" "harness")
-     ^harness (option args "--harness" ($path/parent here))
+     ^harness (option args "--harness" ($fs/path/parent here))
      ^provider (option args "--provider" "deepseek") ^model (option args "--model" "deepseek-flash")
-     ^env {^PATH ($to_str ($path/parent program) ":" (?? ($os/env? "PATH") "")) ^GENE_BINARY program}})
+     ^env {^PATH ($to_str ($fs/path/parent program) ":" (?? ($os/env? "PATH") "")) ^GENE_BINARY program}})
   (let runs ($parse/parse_int (option args "--runs" "3")))
   (let parallel ($parse/parse_int (option args "--parallel" "3")))
   (let chosen (option args "--tasks" nil))
@@ -161,7 +161,7 @@
               " " (?? result/seconds "?") "s " (?? result/check result/problem)))
             (results .push result)))
         (set batch []))))
-  ($fs/write_text ($path/join out "results.gene") ($serde/write_data results))
+  ($fs/write_text ($fs/path/join out "results.gene") ($serde/write_data results))
   (print_report [out])
   0)
 
@@ -176,7 +176,7 @@
   # kilotokens and mean seconds.
   (let rows [])
   (for dir in dirs
-    (let path ($path/join dir "results.gene"))
+    (let path ($fs/path/join dir "results.gene"))
     (if ($fs/exists? path)
       (for result in ($serde/read_data ($fs/read_text path)) (rows .push result))))
   (let tasks [])

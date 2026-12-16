@@ -21,7 +21,7 @@
   (let harness (test_service ^workspace workspace ^channel_options (if builtin nil else {^start false})
     ^provider (fn [request] "(Outcome ^^done ^reply \"Done.\")")))
   (try
-    (let filename ($path/join workspace "fake-slack-credentials"))
+    (let filename ($fs/path/join workspace "fake-slack-credentials"))
     ($fs/write_text filename "Bot user oauth token: xoxb-test\nApp token: xapp-test\nChannel id: C12345678\n")
     (configure_account harness/runtime/services/values/channels/owner "dobi" ^config {^secret_file filename ^library "/test-adapter"}
       {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})
@@ -146,7 +146,7 @@
               (base .assoc "id" "limited"; .assoc "mode" "progress"; .assoc "parts" [{^text "Rate limited"}]))
             (accept_output harness/runtime/services/values/channels/owner
               (base .assoc "id" "limited-other"; .assoc "thread" "3.000001"; .assoc "parts" [{^text "Must wait"}]))
-            (let other (configure_route harness/runtime/services/values/channels/owner "dobi" "C456" ($path/join workspace "other")))
+            (let other (configure_route harness/runtime/services/values/channels/owner "dobi" "C456" ($fs/path/join workspace "other")))
             (accept_output harness/runtime/services/values/channels/owner
               (base .assoc "id" "other-channel"; .assoc "channel" "C456"; .assoc "route" other/id
                     ; .assoc "workspace" other/workspace; .assoc "parts" [{^text "Another channel must wait"}]))
@@ -161,7 +161,7 @@
             ($assert (== calls/.get/.size 4))
             # A restarted owner has no in-memory pacing; durable quotas restore it.
             (close_channel_store channels/owner)
-            (set channels/owner (open_authority ($path/join harness/runtime/state_root "channels" "owner")))
+            (set channels/owner (open_authority ($fs/path/join harness/runtime/state_root "channels" "owner")))
             (channels/next_send .set {})
             (deliver)
             ($assert (== calls/.get/.size 4) "owner restart lost the workspace-wide Retry-After")))))))
@@ -171,7 +171,7 @@
       (fn [workspace]
         (fixture workspace (fn [harness]
           (let first (configure_route harness/runtime/services/values/channels/owner "dobi" "C123" workspace))
-          (let second (configure_route harness/runtime/services/values/channels/owner "dobi" "C456" ($path/join workspace "other")))
+          (let second (configure_route harness/runtime/services/values/channels/owner "dobi" "C456" ($fs/path/join workspace "other")))
           (for route in [first second]
             (let intent {^id route/channel ^owner route/owner ^route route/id ^workspace route/workspace
               ^account "dobi" ^team "T123" ^channel route/channel ^thread "1.000001"
@@ -188,7 +188,7 @@
           (deliver_pending channels ^adapter (slack_row requester))
           ($assert (== calls/.get 1))
           (close_channel_store channels/owner)
-          (set channels/owner (open_authority ($path/join harness/runtime/state_root "channels" "owner")))
+          (set channels/owner (open_authority ($fs/path/join harness/runtime/state_root "channels" "owner")))
           (channels/next_send .set {})
           (deliver_pending channels ^adapter (slack_row requester))
           ($assert (== calls/.get 1)))))))

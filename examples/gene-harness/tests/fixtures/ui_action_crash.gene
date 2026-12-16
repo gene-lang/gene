@@ -10,7 +10,7 @@
   ($first ($filter (/components (ui_status runtime)) (fn [item] (== item/name name)))))
 
 (fn main [args]
-  (let board_path ($path/join ($path/parent ($path/parent ($path/parent this_mod/.path))) "examples/project_board/project_board.gene"))
+  (let board_path ($fs/path/join ($fs/path/parent ($fs/path/parent ($fs/path/parent this_mod/.path))) "examples/project_board/project_board.gene"))
   (let service (open_session_service ^workspace args/0 ^^offline))
   (let h service/runtime/h)
   ((/fn (row h "functions" "ui_configure")) {^^enabled})

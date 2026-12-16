@@ -151,7 +151,7 @@
           (catalog_failure catalog "example" 401)
           (let expired (catalog_snapshot catalog))
           ($assert (== expired/providers/example/connection/state "expired"))
-          (let cached ($fs/read_text ($path/join workspace ".gene-harness" "model_catalog.gene")))
+          (let cached ($fs/read_text ($fs/path/join workspace ".gene-harness" "model_catalog.gene")))
           ($assert (! ($str/contains? cached "SECRET_SENTINEL")))
           ($assert (! ($str/contains? cached "ACCOUNT_SENTINEL")))
         ensure (close_model_catalog catalog))
@@ -182,7 +182,7 @@
   (it "reads Claude status through the unmodified CLI" []
     (isolated this_mod/.path "reads Claude status through the unmodified CLI"
       (fn [workspace]
-        (let command ($path/join workspace "claude-status"))
+        (let command ($fs/path/join workspace "claude-status"))
         ($fs/write_text command "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"pro\",\"email\":\"person@example.test\"}'\n")
         ($fs/set_mode command 493)
         (let claude (claude_connection command))

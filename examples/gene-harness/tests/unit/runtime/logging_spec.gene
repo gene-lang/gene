@@ -162,7 +162,7 @@
     ($assert closed "unsubscribe did not close the queue"))
 
   (it "adopts a workspace resolved after logging starts" []
-    (let root ($path/join this_pkg/root $"tmp/log-late-${($crypto/random_hex 4)}"))
+    (let root ($fs/path/join this_pkg/root $"tmp/log-late-${($crypto/random_hex 4)}"))
     ($fs/make_dir $"${root}/.gene-harness")
     ($fs/write_text $"${root}/.gene-harness/web_secret" "late-owner-secret")
     (log_reset ^quiet true ^strict true)
@@ -176,7 +176,7 @@
     ($assert ($str/contains? record/message "[redacted]") ($to_str record)))
 
   (it "refreshes redactions after the owner secret rotates" []
-    (let root ($path/join this_pkg/root $"tmp/log-rotate-${($crypto/random_hex 4)}"))
+    (let root ($fs/path/join this_pkg/root $"tmp/log-rotate-${($crypto/random_hex 4)}"))
     ($fs/make_dir $"${root}/.gene-harness")
     ($fs/write_text $"${root}/.gene-harness/web_secret" "first-owner-secret")
     (log_reset ^quiet true ^strict true)
@@ -257,7 +257,7 @@
     ($assert (== (render_text targeted) "26-10-10 SAT 14:03:22.418 DEBUG turn/end | s_7 t3")))
 
   (it "redacts known secrets before the ring and the console" []
-    (let root ($path/join this_pkg/root $"tmp/log-spec-${($crypto/random_hex 4)}"))
+    (let root ($fs/path/join this_pkg/root $"tmp/log-spec-${($crypto/random_hex 4)}"))
     ($fs/make_dir $"${root}/.gene-harness")
     ($fs/write_text $"${root}/.gene-harness/web_secret" "web-secret-value")
     ($fs/write_text $"${root}/.gene-harness/cli_cookie"

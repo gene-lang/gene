@@ -4129,13 +4129,13 @@ suite "vm — Paths":
        "((Path ^default fallback \"name\") {^age 37})",
        "\"unknown\""
     ck "((Path ^default \"unknown\" \"name\") {^name nil})", "nil"
+    # `^strict` was retired: a `!` guard says the same where it is written.
     ck "(try ((Path ^^strict \"name\") {^age 37}) catch Fault $err/.message)",
-       "\"Path lookup failed at segment: \\\"name\\\"\""
-    ck "(try ((Path ^^strict ^default \"unknown\" \"name\") {^age 37}) " &
-       "catch Fault $err/.message)",
-       "\"Path lookup failed at segment: \\\"name\\\"\""
-    expect GeneError:
-      discard runStr("((Path ^strict 1 \"name\") {^age 37})")
+       "\"Path ^strict was retired; end the path with ! to require a value\""
+    ck "(try ((Path \"name\" \"!\") {^age 37}) catch PathMissing $err/found)",
+       "\"missing\""
+    ck "(try ((Path \"name\" \"!\") {^name nil}) catch PathMissing $err/found)",
+       "\"nil\""
   test "Paths read list indexes and path sends expose list behavior":
     ck "(var xs [10 20 30]) xs/1", "20"
     ck "(var xs [10 20 30]) xs/-1", "30"

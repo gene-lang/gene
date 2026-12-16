@@ -4,8 +4,8 @@
 
 (fn main [args] : Int
   (let root "tests/profiles/native-app/script/fixtures")
-  (let input ($path/join root "input.json"))
-  (let csv_path (?? args/2 ($path/join root "people.csv")))
+  (let input ($fs/path/join root "input.json"))
+  (let csv_path (?? args/2 ($fs/path/join root "people.csv")))
   (let files ($into ($map ($fs/walk root) /relative_path) []))
   (let record ($json/parse ($fs/read_text input)))
   (let rows ($csv/parse_rows ($fs/read_text csv_path) ^^headers))

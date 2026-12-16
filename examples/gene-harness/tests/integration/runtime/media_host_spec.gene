@@ -40,7 +40,7 @@
         (let service (test_service ^workspace root ^provider provider))
         (let session (create_session service))
         (try
-          ($fs/write_bytes ($path/join root "pixel.png") ($base64/decode pixel))
+          ($fs/write_bytes ($fs/path/join root "pixel.png") ($base64/decode pixel))
           (put_cordis_plugin service/runtime/h
             (Plugin ^id "media_probe" ^requires ["media/host"] ^activate (fn [host]
               (handle .set (host .PluginHost:resolve "media/host")))) {})

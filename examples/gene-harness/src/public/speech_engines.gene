@@ -53,7 +53,7 @@
 (fn piper_model [] (nonempty ($os/env? "GENE_PIPER_MODEL")))
 (fn piper_open [settings]
   (let worker (open_worker (?? (nonempty ($os/env? "GENE_PIPER_PYTHON")) "python3")
-    [($path/join this_pkg/root "src" "audio" "piper_worker.py") (piper_model)]))
+    [($fs/path/join this_pkg/root "src" "audio" "piper_worker.py") (piper_model)]))
   (var ready false)
   (try
     (let hello (read_json worker/reader))

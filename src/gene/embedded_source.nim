@@ -16,11 +16,14 @@
 import std/strutils
 
 const outputKindSource = staticRead("lib/output_kind.gene")
+const pathLibSource = staticRead("lib/path_lib.gene")
 
 const embeddedModulePaths* = [
-  "gene/output_kind"]
+  "gene/output_kind",
+  "gene/path_lib"]
 const embeddedModuleSources = [
-  outputKindSource]
+  outputKindSource,
+  pathLibSource]
 
 proc embeddedModuleSource*(path: string): string =
   ## The source of an embedded module, by its portable module path, or "".

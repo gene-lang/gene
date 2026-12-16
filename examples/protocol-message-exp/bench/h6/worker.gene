@@ -37,7 +37,7 @@
   ($assert (> reps 0) "reps must be positive")
   (let tree (build_tree))
   (let fixture (describe tree))
-  (let expected ($json/parse ($fs/read_text ($path/join ($path/parent this_mod/.path) "fixture.json"))))
+  (let expected ($json/parse ($fs/read_text ($fs/path/join ($fs/path/parent this_mod/.path) "fixture.json"))))
   ($assert (== fixture/sha256 expected/sha256) "H6 fixture hash changed")
   ($assert (== fixture/nodes expected/nodes) "H6 fixture node count changed")
   (let operation (acquire variant))

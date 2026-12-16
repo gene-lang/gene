@@ -142,7 +142,7 @@
       (set index (+ index 1))))
   {^config config ^errors errors})
 
-(fn models_path [root : Str] ($path/join root ".gene-harness" "models.gene"))
+(fn models_path [root : Str] ($fs/path/join root ".gene-harness" "models.gene"))
 
 (fn read_models_file [root : Str, ^reserved reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
   (let path (models_path root))
@@ -165,8 +165,8 @@
   ^reserved reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
   (let checked (normalize_models_file ^reserved reserved value))
   (if (! checked/errors/.empty?) (config_error checked/errors/0/reason))
-  ($fs/make_dir ($path/join root ".gene-harness"))
-  (let lock (try_lock_wait ($path/join root ".gene-harness" "models.lock") wait_ms))
+  ($fs/make_dir ($fs/path/join root ".gene-harness"))
+  (let lock (try_lock_wait ($fs/path/join root ".gene-harness" "models.lock") wait_ms))
   (if ($absent? lock)
     (fail (ModelsFileError ^code "busy" ^_msg "Models settings are being saved by another host; retry.")))
   (try

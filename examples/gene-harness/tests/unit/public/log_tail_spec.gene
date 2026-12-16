@@ -9,7 +9,7 @@
 # bounded batches that never split a line.
 
 (fn new_dir [] : Str
-  (let dir ($path/join this_pkg/root "tmp" $"log-tail-${($crypto/random_hex 8)}"))
+  (let dir ($fs/path/join this_pkg/root "tmp" $"log-tail-${($crypto/random_hex 8)}"))
   ($fs/make_dir dir)
   dir)
 
@@ -33,8 +33,8 @@
 (describe "Host log tail"
   (it "opens on the newest lines and then delivers only new complete lines" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (var source "")
     (var index 0)
     (while (< index 300)
@@ -57,8 +57,8 @@
 
   (it "carries an incomplete final line into the next poll" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "ready\nhalf")
     (let first (read active previous ""))
     ($assert (== (joined first) "ready"))
@@ -70,8 +70,8 @@
 
   (it "finishes the previous segment when the active file rotates" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "one\n")
     (let first (read active previous ""))
     ($assert (== (joined first) "one"))
@@ -91,8 +91,8 @@
 
   (it "keeps a previous-segment cursor across bounded polls, then switches" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "one\n")
     (let first (read active previous ""))
     ($fs/rename active previous)
@@ -123,8 +123,8 @@
 
   (it "joins a line split by rotation before delivering and redacting it" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "a\nb\n")
     (let first (read active previous ""))
     ($assert (== (joined first) "a\nb"))
@@ -144,8 +144,8 @@
 
   (it "rejoins a UTF-8 sequence split across the rotation" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "a\nb\n")
     (let first (read active previous ""))
     # The writer filled the previous segment after the first two bytes of an
@@ -163,8 +163,8 @@
 
   (it "keeps a rotation cursor at the previous tail until the active line completes" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "a\nb\n")
     (let first (read active previous ""))
     (append active "c\ntoken=SEC")
@@ -184,8 +184,8 @@
 
   (it "treats a cursor at an incomplete final line as caught up" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "a\nb\nparti")
     (let first (read active previous ""))
     ($assert (== (joined first) "a\nb") ($to_str first))
@@ -198,8 +198,8 @@
 
   (it "reports a gap and resumes from the available tail when identity is lost" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "a\nb\n")
     (let first (read active previous ""))
     # Replace the active file with unrelated content and remove the previous
@@ -217,8 +217,8 @@
 
   (it "truncates a long line and advances past it" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (var long "")
     (var index 0)
     (while (< index 500)
@@ -235,8 +235,8 @@
 
   (it "redacts a line before truncating it" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (var line "")
     (var index 0)
     (while (< index 90)
@@ -254,8 +254,8 @@
 
   (it "renders a valid record and leaves a raw line alone" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (let record (make_record "run" 1 1000 "info" "host/ready" {^workspace "w"} "ready" ^data {^origin "http://x"}))
     ($fs/write_text active ($to_str (serialize_record record) "\nnot a record\n"))
     (let first (read active previous ""))
@@ -269,8 +269,8 @@
 
   (it "bounds each batch and continues without dropping lines" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (var source "")
     (var index 0)
     (while (< index 60)
@@ -300,8 +300,8 @@
 
   (it "redacts through the caller without changing cursor offsets" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "token SECRET here\nafter\n")
     (let redact (fn [value : Str] : Str
       ($str/join ($str/split value "SECRET") "[redacted]")))
@@ -315,8 +315,8 @@
 
   (it "reports absent and unreadable sources explicitly" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     (let absent (read active previous ""))
     ($assert (== absent/state "absent"))
     ($assert ($str/contains? absent/message "No retained host log"))
@@ -328,8 +328,8 @@
 
   (it "treats a cursor for another source as a fresh open" []
     (let dir (new_dir))
-    (let active ($path/join dir "host.log.gene"))
-    (let previous ($path/join dir "host.log.1.gene"))
+    (let active ($fs/path/join dir "host.log.gene"))
+    (let previous ($fs/path/join dir "host.log.1.gene"))
     ($fs/write_text active "one\n")
     (let foreign ($json/stringify {^v 1 ^source "other" ^segment "active"
                                   ^offset 0 ^prefix ""}))

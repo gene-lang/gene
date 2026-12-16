@@ -64,7 +64,7 @@
   workspace/root)
 
 (fn temp_dir [root : Str] : Str
-  ($path/join root ".gene-harness/editor"))
+  ($fs/path/join root ".gene-harness/editor"))
 
 (fn tagged [response : Any, version : Int] : Any
   (if (== ($head response) Map)
@@ -95,7 +95,7 @@
   (if (== relative "") (return (failure 400 "path is required")))
   (let checked (try (checked_path relative) catch Error ""))
   (if (== checked "") (return (failure 400 "invalid relative path")))
-  (let path ($path/join (workspace_root) checked))
+  (let path ($fs/path/join (workspace_root) checked))
   (if_not ($fs/exists? path) (return (failure 404 "file not found")))
   (let info (try ($fs/info path) catch Error nil))
   (if ($absent? info) (return (failure 500 "cannot inspect file")))
@@ -151,7 +151,7 @@
   (let line_endings (as_text body/line_endings "lf"))
   (let bom (as_flag body/bom))
   (let root (workspace_root))
-  (let path ($path/join root checked))
+  (let path ($fs/path/join root checked))
   (with_patch_gate root
     (fn []
       (if_not ($fs/exists? path) (return (failure 404 "file not found")))
@@ -206,7 +206,7 @@
   (let expected (as_text body/revision ""))
   (let start (as_int body/start_byte 0))
   (let finish (as_int body/end_byte start))
-  (let path ($path/join (workspace_root) checked))
+  (let path ($fs/path/join (workspace_root) checked))
   (if_not ($fs/exists? path) (return (failure 404 "file not found")))
   (let raw (try ($fs/read_bytes path) catch Error nil))
   (if ($absent? raw) (return (failure 500 "cannot read file")))
@@ -258,8 +258,8 @@
      ^initial_lines (as_int req/params/lines 200)})
   (let result
     (read_log source
-      ($path/join root ".gene-harness/host.log.gene")
-      ($path/join root ".gene-harness/host.log.1.gene")
+      ($fs/path/join root ".gene-harness/host.log.gene")
+      ($fs/path/join root ".gene-harness/host.log.1.gene")
       (as_text req/params/cursor "")
       options
       (fn [text : Str] : Str (redact_secrets root text))))
@@ -275,7 +275,7 @@
 
 (fn editor [] : Plugin
   # Prepared before activation, as browser-client descriptors require.
-  (let asset ($web/load ($path/join this_pkg/root "client" "editor_view.gene")))
+  (let asset ($web/load ($fs/path/join this_pkg/root "client" "editor_view.gene")))
   (Plugin ^id "editor"
     ^provides [["http_routes" "editor/document"] ["http_routes" "editor/save"]
                ["http_routes" "editor/selection"] ["http_routes" "editor/analyze"]

@@ -4,7 +4,7 @@
 (fn source_files [directory : Str]
   (let files [])
   (for name in ($fs/list_dir directory)
-    (let path ($path/join directory name))
+    (let path ($fs/path/join directory name))
     (let info ($fs/info path))
     (if (== info/kind "directory")
       (for child in (source_files path) (files .push child))
@@ -45,7 +45,7 @@
   (it "checks literal consumers against the host catalog and explicitly declared registries" []
     (let known {})
     (for spec in (builtin_registry_specs nil (fn [name] nil)) (known .put spec/name true))
-    (let files (source_files ($path/join this_pkg/root "src")))
+    (let files (source_files ($fs/path/join this_pkg/root "src")))
     (for path in files
       (for form in ($parse/read_all ($fs/read_text path))
         (visit form (fn [node]

@@ -133,6 +133,38 @@ declares it, and a pattern can test for it:
 A protocol whose impl lives in another module is brought in with
 `import_impl` ([Modules and packages](modules.md)).
 
+## Standing in for a collection
+
+Two built-in protocols let a type of your own behave like a List or a Map
+where paths and the list family read it:
+
+- `ListLike` reads and writes by position: `get`, `size`, `set`, `insert`,
+  and `delete`;
+- `MapLike` reads and writes by name: `get`, `size`, `set`, `has?`, `delete`,
+  and `keys`.
+
+An impl supplies every message of its protocol, and a read-only type
+implements the writers by raising. Once `Ring` is `ListLike`, a path reads
+and writes it by position, `*` and a Range select from it, and `$size` counts
+it:
+
+```gene runnable
+(type Ring ^props {^items List})
+(impl ListLike for Ring
+  (message size [] : Int ($size self/items))
+  (message get [index : Int] : Any self/items/%index)
+  (message set [index : Int value : Any] : Any (set self/items/%index value))
+  (message insert [index : Int value : Any] : Any (self/items .push value))
+  (message delete [index : Int] : Any ((Path "items" index) .delete self)))
+(let ring (Ring ^items [10 20 30]))
+(set ring/1 99)
+[ring/0 ring/-1 ($size ring) ($into ((Path "*") .all ring) [])]
+# [10 30 3 [10 99 30]]
+```
+
+A `MapLike` type answers the names it does not store itself, so `reg/alpha`,
+`(set reg/beta 2)`, and a Regex segment all go through it.
+
 ## Deriving an implementation
 
 A protocol can supply a `derive` rule that builds an `impl` for every type

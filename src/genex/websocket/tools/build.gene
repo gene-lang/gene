@@ -15,8 +15,8 @@
 
 (fn choose_sdk [compiler : Str, out : Str, environment]
   (if_not ($absent? ($os/env? "SDKROOT")) (return nil))
-  (let source ($path/join out ".sdk-probe.c"))
-  (let binary ($path/join out ".sdk-probe"))
+  (let source ($fs/path/join out ".sdk-probe.c"))
+  (let binary ($fs/path/join out ".sdk-probe"))
   ($fs/write_text source "int main(void) { return 0; }\n")
   (let probe (fn []
     (try (checked compiler [source "-o" binary] ^environment environment) true
@@ -24,12 +24,12 @@
   (try
     (if (probe) (return nil))
     (let developer ($str/trim (checked "xcode-select" ["-p"])))
-    (let directory ($path/join developer "Platforms/MacOSX.platform/Developer/SDKs"))
+    (let directory ($fs/path/join developer "Platforms/MacOSX.platform/Developer/SDKs"))
     (if ($fs/exists? directory)
       (for entry in ($fs/list_dir directory)
         (let name (if (== ($head entry) Str) entry else entry/name))
         (if (&& ($str/starts_with? name "MacOSX") ($str/ends_with? name ".sdk"))
-          (environment .put "SDKROOT" ($path/join directory name))
+          (environment .put "SDKROOT" ($fs/path/join directory name))
           (if (probe) (return nil)))))
     (fail (BuildError ^_msg "No compatible macOS SDK linked. Set CC and SDKROOT explicitly."))
   ensure
@@ -38,10 +38,10 @@
 
 (fn main [argv] : Int
   (let args ($body argv))
-  (let root ($path/parent ($path/parent this_mod/.path)))
+  (let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
   (let out (if (> args/.size 0)
-    (if (args/0 .starts_with? "/") ($path/normalize args/0) else ($path/join ($os/launch_dir) args/0))
-    else ($path/join root "build")))
+    (if (args/0 .starts_with? "/") ($fs/path/normalize args/0) else ($fs/path/join ($os/launch_dir) args/0))
+    else ($fs/path/join root "build")))
   ($fs/make_dir out)
   (let environment {})
   (if ($absent? ($os/env? "PKG_CONFIG_PATH"))
@@ -56,17 +56,17 @@
   (let mac ($fs/exists? "/usr/bin/sw_vers"))
   (let compiler (?? ($os/env? "CC") "cc"))
   (if mac (choose_sdk compiler out environment))
-  (let library ($path/join out (if mac "libgene_websocket.dylib" else "libgene_websocket.so")))
-  (let source ($path/join out "gene_websocket.c"))
+  (let library ($fs/path/join out (if mac "libgene_websocket.dylib" else "libgene_websocket.so")))
+  (let source ($fs/path/join out "gene_websocket.c"))
   ($fs/write_text source (checked ($os/executable_path)
-    ["compile" "--target" "c" ($path/join root "src/native.gene")] ^environment environment))
+    ["compile" "--target" "c" ($fs/path/join root "src/native.gene")] ^environment environment))
   (let temporary ($to_str library ".new"))
   (let command ["-std=c11" "-O2" "-DGENE_AOT_DYNAMIC_ENTRIES=1" "-shared" "-fPIC"])
   (if mac
     (for argument in ["-undefined" "dynamic_lookup" ($to_str "-Wl,-install_name," library)]
       (command .push argument)))
   (for argument in flags (command .push argument))
-  (for argument in [source ($path/join root "native/websocket.c") "-o" temporary "-pthread"]
+  (for argument in [source ($fs/path/join root "native/websocket.c") "-o" temporary "-pthread"]
     (command .push argument))
   (for argument in links
     (command .push argument)

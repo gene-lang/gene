@@ -52,20 +52,22 @@ messages:
 
 ```gene runnable
 (let m {^name "Ada"})
-(m .put "role" "admin")
+(m .set "role" "admin")
 [(m .get "name") ($has_key? m "role") m/.size (m .assoc "x" 1) m]
 # ["Ada" true 2 {^name "Ada" ^role "admin" ^x 1} {^name "Ada" ^role "admin"}]
 ```
 
-- `get` reads a key and `put` writes one. `delete` removes a key and returns
-  the removed value.
+- `get` reads a key and `set` writes one (`put` is the older name for the
+  same message). `delete` removes a key and returns the removed value.
 - `assoc` and `dissoc` return a new Map and leave the original alone.
 - A property map takes its key as a string or a symbol.
 - `$has_key?` tells a stored `nil` from a missing key.
 
 > **Watch out:** a property map's keys are symbols, and a symbol never
 > equals a string. When you iterate over a Map, convert a key with
-> `$to_str` before comparing it with a string.
+> `$to_str` before comparing it with a string. A path segment is the
+> exception: it compares by text, so `m/name` and `(Path "name")` read the
+> same key ([Names, bindings, and paths](names.md)).
 
 ## Two families of operations
 
@@ -217,6 +219,19 @@ item:
 (let s ([1 2 3] .to_stream))
 [s/.next s/.next (($range 0 3) -> $into [])]
 # [1 2 [0 1 2]]
+```
+
+`($range start stop)` excludes the stop. `^^include_end` includes it,
+`^!include_start` skips the start, and a third argument is the step. A Range
+also selects a slice of positions in a path ([Names, bindings, and
+paths](names.md)):
+
+```gene runnable
+[(($range 0 3) -> $into [])
+ (($range 0 3 ^^include_end) -> $into [])
+ (($range 0 3 ^!include_start) -> $into [])
+ (($range 0 6 2) -> $into [])]
+# [[0 1 2] [0 1 2 3] [1 2] [0 2 4]]
 ```
 
 `$take` bounds how many items are pulled, and `.close` ends a Stream early.

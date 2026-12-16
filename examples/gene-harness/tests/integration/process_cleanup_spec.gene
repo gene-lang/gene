@@ -9,7 +9,7 @@
         ($fs/make_dir workspace)
         (let root ($fs/real_path workspace))
         (for mode in ["INT" "TERM" "HUP" "exit"]
-          (let directory ($path/join root mode))
+          (let directory ($fs/path/join root mode))
           ($fs/make_dir directory)
           (let process ($os/exec_async ($os/executable_path) "run" (fixture_path "process_cleanup") directory mode ^timeout_ms 10000))
           (try

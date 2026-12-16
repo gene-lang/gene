@@ -68,7 +68,7 @@
 (fn host_stylesheets []
   (let styles [($str/join ($str/split base_styles preference_styles) "") manager_styles website_css])
   (for path in ["src/builtin/models.gene" "src/builtin/voice.gene" "src/builtin/spotlight.gene" "src/public/model_page.gene" "src/web/style/narrow.gene" "src/web/style/wide.gene"]
-    (let text ($fs/read_text ($path/join this_pkg/root path)))
+    (let text ($fs/read_text ($fs/path/join this_pkg/root path)))
     (styles .push (/1 ($str/split text "\"\"\""))))
   (for name in ["default" "minimal"]
     (let theme (resolve_theme name))
@@ -233,17 +233,17 @@
       ($assert ($str/ends_with? value "!important") $"Preference ${name} must beat theme CSS"))
     (for attribute in ["data-density" "data-text-size" "data-content-width" "prefers-reduced-motion" "forced-colors" "pointer: coarse"]
       ($assert ($str/contains? preference_styles attribute)))
-    (let sidebar ($fs/read_text ($path/join this_pkg/root "client/sidebar.gene")))
+    (let sidebar ($fs/read_text ($fs/path/join this_pkg/root "client/sidebar.gene")))
     ($assert ($str/contains? sidebar "$dom/style_value"))
     ($assert (! ($str/contains? sidebar "inner_width")))
-    (for name in ($fs/list_dir ($path/join this_pkg/root "src/web/style"))
+    (for name in ($fs/list_dir ($fs/path/join this_pkg/root "src/web/style"))
       (if_not ($str/ends_with? name ".gene") (continue))
-      (let source ($fs/read_text ($path/join this_pkg/root "src/web/style" name)))
+      (let source ($fs/read_text ($fs/path/join this_pkg/root "src/web/style" name)))
       ($assert (! ($str/contains? source "@container shell (width")) $"${name} must use the compact marker")))
 
   (it "uses named drawings in host markup" []
     (for path in ["src/web/page.gene" "client/main.gene" "client/notices.gene" "client/notification_center.gene" "client/plugins/models_picker.gene"]
-      (let source ($fs/read_text ($path/join this_pkg/root path)))
+      (let source ($fs/read_text ($fs/path/join this_pkg/root path)))
       (for glyph in ["\"×\"" "\"☰\"" "\"⋯\"" "\"✓\"" "New output ↓"]
         ($assert (! ($str/contains? source glyph)) $"${path} uses ${glyph} as an icon"))))
 
@@ -309,10 +309,10 @@
   (it "publishes font bytes with a content address and generates inherited faces" []
     (let invalid (try ($web/font "missing-font.txt") "" catch Fault $err/.message))
     ($assert ($str/contains? invalid "web/font expects"))
-    (let path ($path/join this_pkg/root "tmp" $"theme-font-${($crypto/random_hex 8)}.woff2"))
+    (let path ($fs/path/join this_pkg/root "tmp" $"theme-font-${($crypto/random_hex 8)}.woff2"))
     (let exported ($to_str path ".export"))
     (let payload ($binary/from_list [119 79 70 50 0 255 128 13 10]))
-    (if_not ($fs/exists? ($path/join this_pkg/root "tmp")) ($fs/make_dir ($path/join this_pkg/root "tmp")))
+    (if_not ($fs/exists? ($fs/path/join this_pkg/root "tmp")) ($fs/make_dir ($fs/path/join this_pkg/root "tmp")))
     (try
       ($fs/write_bytes path payload)
       (let first ($web/font path))
@@ -323,7 +323,7 @@
       ($assert (== route/body payload))
       ($fs/make_dir exported)
       (write_route exported route)
-      ($assert (== ($fs/read_bytes ($path/join exported route/file)) payload))
+      ($assert (== ($fs/read_bytes ($fs/path/join exported route/file)) payload))
       ($fs/write_text path "wOF2-changed-font-bytes")
       ($assert (!= first ($web/font path)))
       (let themes ($thaw ($freeze builtin_themes)))
@@ -343,7 +343,7 @@
       (if ($fs/exists? path) ($fs/remove path))
       (if ($fs/exists? exported)
         (for name in ($fs/list_dir exported)
-          ($fs/remove ($path/join exported name)))
+          ($fs/remove ($fs/path/join exported name)))
         ($fs/remove_dir exported))))
 
   (it "renders scoped container rules and global font descriptors" []

@@ -6,7 +6,7 @@
 
 (fn idiom_table []
   # The table's own lines, header included, as the page has them.
-  (let path ($path/join this_pkg/root "docs" "book" "responses.md"))
+  (let path ($fs/path/join this_pkg/root "docs" "book" "responses.md"))
   (let lines [])
   (var inside false)
   (for line in ($str/split ($fs/read_text path) "\n")
@@ -17,7 +17,7 @@
 
 (fn idiom_rows []
   # Rows of `| To | `code` | `result` |` in the idioms section.
-  (let path ($path/join this_pkg/root "docs" "book" "responses.md"))
+  (let path ($fs/path/join this_pkg/root "docs" "book" "responses.md"))
   (let rows [])
   (var inside false)
   (for line in ($str/split ($fs/read_text path) "\n")
@@ -56,7 +56,7 @@
     ($assert (== page sheet) ($to_str "docs/book/responses.md idioms table differs from the sheet; replace it with:\n" sheet)))
 
   (it "teaches the rules the agents broke" []
-    (let page ($fs/read_text ($path/join this_pkg/root "docs" "book" "responses.md")))
+    (let page ($fs/read_text ($fs/path/join this_pkg/root "docs" "book" "responses.md")))
     (for rule in ["(if c a else b)" "duplicate binding: NAME" "exactly one value" "(register_plugin ^^replace \"id\" source)" "$parse/parse_float" "elif" "$fs/make_dir" "$math/max"]
       ($assert ($str/contains? page rule) $"the page lost its rule about ${rule}"))))
 

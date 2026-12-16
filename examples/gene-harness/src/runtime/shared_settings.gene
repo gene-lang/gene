@@ -7,7 +7,7 @@
 (import manager_root_path ^from "../public/workspace_paths")
 
 (fn shared_settings_path [root : Str] : Str
-  ($path/join root ".gene-harness" "settings.gene"))
+  ($fs/path/join root ".gene-harness" "settings.gene"))
 
 (fn shared_settings_digest [values] : Str
   ($pkg/canonical_digest values))
@@ -38,8 +38,8 @@
 (fn write_shared_settings [root : Str, expected : Str, change, ^wait_ms wait_ms : Int = 1000]
   (if (== root "")
     (fail (ServiceError ^code "unavailable" ^_msg "No manager root is known, so shared settings cannot be saved.")))
-  ($fs/make_dir ($path/join root ".gene-harness"))
-  (let lock (try_lock_wait ($path/join root ".gene-harness" "settings.lock") wait_ms))
+  ($fs/make_dir ($fs/path/join root ".gene-harness"))
+  (let lock (try_lock_wait ($fs/path/join root ".gene-harness" "settings.lock") wait_ms))
   (if ($absent? lock)
     (fail (ServiceError ^code "busy" ^_msg "Shared settings are being saved by another host; retry.")))
   (try

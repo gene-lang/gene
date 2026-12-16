@@ -13,12 +13,12 @@
     },
     {
       "id": "indexed_access",
-      "source": "(type Ring ^props {^items List}) (impl IndexRead for Ring (message size [] : Int ($size self/items)) (message at [index : Int] : Any self/items/%index)) (impl IndexWrite for Ring (message put_at [index : Int value : Any] : Any (set self/items/%index value))) (var r (Ring ^items [10 20 30])) (var i 1.0) (var before [r/0 (/1 r) r/-1 r/%i ($size r)]) (var stored (set r/%i 99)) [before stored r/1 r/items/1]",
+      "source": "(type Ring ^props {^items List}) (impl ListLike for Ring (message size [] : Int ($size self/items)) (message get [index : Int] : Any self/items/%index) (message set [index : Int value : Any] : Any (set self/items/%index value)) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (var r (Ring ^items [10 20 30])) (var i 1.0) (var before [r/0 (/1 r) r/-1 r/%i ($size r)]) (var stored (set r/%i 99)) [before stored r/1 r/items/1]",
       "text": "[[10 20 30 20 3] 99 99 99]"
     },
     {
       "id": "index_bounds",
-      "source": "(type Ring ^props {^items List}) (impl IndexRead for Ring (message size [] : Int ($size self/items)) (message at [index : Int] : Any self/items/%index)) (impl IndexWrite for Ring (message put_at [index : Int value : Any] : Any (set self/items/%index value))) (var r (Ring ^items [1 2])) (var huge 18446744073709551616) (var huge_float 1e300) (var negative -18446744073709551616) (var fractional 1.5) [r/%huge r/%huge_float r/%fractional r/-3 r/%negative (try (set r/%fractional 9) catch Error \"bad\") r/items]",
+      "source": "(type Ring ^props {^items List}) (impl ListLike for Ring (message size [] : Int ($size self/items)) (message get [index : Int] : Any self/items/%index) (message set [index : Int value : Any] : Any (set self/items/%index value)) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (var r (Ring ^items [1 2])) (var huge 18446744073709551616) (var huge_float 1e300) (var negative -18446744073709551616) (var fractional 1.5) [r/%huge r/%huge_float r/%fractional r/-3 r/%negative (try (set r/%fractional 9) catch Error \"bad\") r/items]",
       "text": "[nil nil nil nil nil \"bad\" [1 2]]"
     },
     {
@@ -79,41 +79,41 @@
     {
       "id": "index_reentry",
       "category": "reentry",
-      "source": "(type Key ^props {}) (impl IndexRead for Key (message size [] : Int 1) (message at [index : Int] : Any self/%index)) (let k (Key)) k/0",
+      "source": "(type Key ^props {}) (impl ListLike for Key (message size [] : Int 1) (message get [index : Int] : Any self/%index) (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (let k (Key)) k/0",
       "status": 1,
       "contains": "ValueOperationReentry"
     },
     {
       "id": "readonly_index",
       "category": "errors",
-      "source": "(type Key ^body [Int...]) (impl IndexRead for Key (message size [] : Int 1) (message at [index : Int] : Any 42)) (var k (Key 7)) (set k/0 9)",
+      "source": "(type Key ^body [Int...]) (impl ListLike for Key (message size [] : Int 1) (message get [index : Int] : Any 42) (message set [index : Int value : Any] : Any (fail \"read-only\")) (message insert [index : Int value : Any] : Any (fail \"read-only\")) (message delete [index : Int] : Any (fail \"read-only\"))) (var k (Key 7)) (set k/0 9)",
       "status": 1,
-      "contains": "IndexWrite is required"
+      "contains": "read-only"
     },
     {
       "id": "immutable_index",
       "category": "errors",
-      "source": "(type Ring ^props {^items List}) (impl IndexRead for Ring (message size [] : Int ($size self/items)) (message at [index : Int] : Any self/items/%index)) (impl IndexWrite for Ring (message put_at [index : Int value : Any] : Any (set self/items/%index value))) (var r #(Ring ^items [1])) (set r/0 9)",
+      "source": "(type Ring ^props {^items List}) (impl ListLike for Ring (message size [] : Int ($size self/items)) (message get [index : Int] : Any self/items/%index) (message set [index : Int value : Any] : Any (set self/items/%index value)) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (var r #(Ring ^items [1])) (set r/0 9)",
       "status": 1,
       "contains": "cannot mutate immutable Node"
     },
     {
       "id": "nil_write",
       "category": "errors",
-      "source": "(type Ring ^props {^items List}) (impl IndexRead for Ring (message size [] : Int ($size self/items)) (message at [index : Int] : Any self/items/%index)) (impl IndexWrite for Ring (message put_at [index : Int value : Any] : Any (set self/items/%index value))) (var r (Ring ^items [1])) (set r/0 nil) r/items/0",
+      "source": "(type Ring ^props {^items List}) (impl ListLike for Ring (message size [] : Int ($size self/items)) (message get [index : Int] : Any self/items/%index) (message set [index : Int value : Any] : Any (set self/items/%index value)) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (var r (Ring ^items [1])) (set r/0 nil) r/items/0",
       "text": "nil"
     },
     {
       "id": "negative_size",
       "category": "errors",
-      "source": "(type Key ^props {}) (impl IndexRead for Key (message size [] : Int -1) (message at [index : Int] : Any 1)) (let k (Key)) k/0",
+      "source": "(type Key ^props {}) (impl ListLike for Key (message size [] : Int -1) (message get [index : Int] : Any 1) (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (let k (Key)) k/0",
       "status": 1,
-      "contains": "IndexRead:size must return a nonnegative Int"
+      "contains": "ListLike:size must return a nonnegative Int"
     },
     {
       "id": "nil_read",
       "category": "errors",
-      "source": "(type Key ^props {}) (impl IndexRead for Key (message size [] : Int 1) (message at [index : Int] : Any nil)) (let k (Key)) k/0",
+      "source": "(type Key ^props {}) (impl ListLike for Key (message size [] : Int 1) (message get [index : Int] : Any nil) (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (let k (Key)) k/0",
       "text": "nil"
     },
     {
@@ -139,7 +139,7 @@
     {
       "id": "index_cannot_suspend",
       "category": "errors",
-      "source": "(type Key ^props {}) (impl IndexRead for Key (message size [] : Int (await (spawn 1))) (message at [index : Int] : Any 1)) (let k (Key)) k/0",
+      "source": "(type Key ^props {}) (impl ListLike for Key (message size [] : Int (await (spawn 1))) (message get [index : Int] : Any 1) (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) (let k (Key)) k/0",
       "status": 1,
       "contains": "cannot suspend or run the scheduler inside a value witness"
     },
@@ -162,13 +162,6 @@
       "source": "(type Key ^props {}) (impl ValueHash for Key (message hash [] : Int 1))",
       "status": 1,
       "contains": "ValueHash requires ValueEq"
-    },
-    {
-      "id": "write_requires_read",
-      "category": "activation",
-      "source": "(type Key ^props {}) (impl IndexWrite for Key (message put_at [index : Int value : Any] : Any value))",
-      "status": 1,
-      "contains": "IndexWrite requires IndexRead"
     },
     {
       "id": "derived_core_rejected",

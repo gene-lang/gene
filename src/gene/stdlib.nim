@@ -1231,7 +1231,15 @@ proc strReceiverNatives(): seq[(string, Value)] =
     ("repeat", sharedBuiltinNative("str/repeat", builtinNativeFn("str/repeat", biStrRepeat))),
     ("index_of", sharedBuiltinNative("str/index_of", builtinNativeFn("str/index_of", biStrIndexOf))),
     ("slice", sharedBuiltinNative("str/slice", builtinNativeFn("str/slice", biStrSlice))),
-    ("replace", sharedBuiltinNative("str/replace", builtinNativeFn("str/replace", biStrReplace)))]
+    ("replace", sharedBuiltinNative("str/replace", builtinNativeFn("str/replace", biStrReplace))),
+    # `s/.chars/1`, `s/.graphemes/0`, `s/.bytes/0`: a Str is one value, and these
+    # name the unit when a Path wants its parts (path-design.md §5.10).
+    ("chars", sharedBuiltinNative("str/chars", builtinNativeFn("str/chars", biChars,
+      acceptsOnePositional = true))),
+    ("graphemes", sharedBuiltinNative("str/graphemes", builtinNativeFn("str/graphemes", biGraphemes,
+      acceptsOnePositional = true))),
+    ("bytes", sharedBuiltinNative("str/bytes", builtinNativeFn("str/bytes", biBytes,
+      acceptsOnePositional = true)))]
 
 proc biParseInt(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   requireOne("parse_int", args)
@@ -2088,7 +2096,7 @@ proc biUrlFormatQuery(args: openArray[Value]): Value {.nimcall.} =
 
 proc biEach(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   ## The list-family `each`: runs `f` on every item and returns `nil`.
-  ## Streams pull lazily; an IndexRead node is read through its items view.
+  ## Streams pull lazily; a ListLike node is read through its items view.
   var scope: Scope = nil
   if call != nil: scope = call.dispatchScope
   if args.len != 2:
@@ -11290,6 +11298,9 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
     if output_kind_impl.lookupOptional(name, value):
       output_kind_scope.define(name, value)
   root.define("output_kind", newNamespace("output_kind", output_kind_scope))
+  # `$path`: the Path built-ins (path_eval.nim). Registered here, after the
+  # filesystem path functions moved to `$fs/path`.
+  registerPathBuiltins(root)
   # `gene/docs` — read the generated documentation corpus. The lookup is the
   # same implementation `gene doc` uses, so the two cannot drift.
   when not defined(geneWasm):
@@ -11495,7 +11506,9 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
   pathScope.define("relative", builtinNativeCallFn("path/relative",
                         biPathRelative, acceptsNamed = false))
   pathScope.define("PathError", pathError)
-  root.define("path", newNamespace("path", pathScope))
+  # The filesystem path functions live in `$fs/path`; `$path` is the Path
+  # namespace (path-design.md §10.2), registered by `registerPathBuiltins`.
+  root.vars["fs"].nsScope.define("path", newNamespace("fs/path", pathScope))
   let temporalScope = newScope(root)
   temporalScope.define("add_days", builtinNativeFn("temporal/add_days",
     biTemporalAddDays))

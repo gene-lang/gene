@@ -107,7 +107,7 @@
       "repairs rejected model data while treating schema implementation failure as a mandatory failure"
       (fn [root]
         (for broken in [false true]
-          (let runtime (open_runtime ($path/join root (if broken "broken" else "rejected")) "default" (baseline_profile)))
+          (let runtime (open_runtime ($fs/path/join root (if broken "broken" else "rejected")) "default" (baseline_profile)))
           (let registered (register_plugin runtime/workspace runtime/h "notes" (notes_source ^broken broken)))
           ($assert (== registered/status "ready") ($to_str registered))
           (let calls ($cell 0))

@@ -111,7 +111,7 @@
             {^request_id "push" ^submission_seq "1" ^text "Disable repl."})
           ($assert (read_until_type socket "ui/state") "no ui/state frame after the composition change")
           ($sleep 200)
-          (let log (try ($fs/read_text ($path/join workspace ".gene-harness" "host.log")) catch Error ""))
+          (let log (try ($fs/read_text ($fs/path/join workspace ".gene-harness" "host.log")) catch Error ""))
           ($assert (! ($str/contains? log "observer failed on CompositionChanged"))
             "observer failed on the publisher stack")
         ensure

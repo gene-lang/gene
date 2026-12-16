@@ -14,7 +14,7 @@
     (isolated this_mod/.path
       "keeps image detail per request and inventories durable payload identities"
       (fn [workspace]
-        (let runtime {^state_root ($path/join workspace ".gene-harness")})
+        (let runtime {^state_root ($fs/path/join workspace ".gene-harness")})
         (let store (open_media_store runtime/state_root))
         (let image (put_media store "candidate.png" (png)))
         (let inventory [])

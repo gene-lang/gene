@@ -2,14 +2,14 @@
 (fn main [args]
   (let dir "build/native-buffers")
   (for file in ["bench.gene" "package.gene" "probe.c"]
-    ($fs/write_text ($path/join dir file)
-      ($fs/read_text ($path/join "benchmarks/fixtures/native_buffers" file))))
-  ($fs/write_text ($path/join dir "native_api.h") ($fs/read_text "src/gene/native_api.h"))
+    ($fs/write_text ($fs/path/join dir file)
+      ($fs/read_text ($fs/path/join "benchmarks/fixtures/native_buffers" file))))
+  ($fs/write_text ($fs/path/join dir "native_api.h") ($fs/read_text "src/gene/native_api.h"))
   (let exe ($os/executable_path))
-  (let prefix ($path/join ($os/launch_dir) "build" "native-buffers-installed"))
+  (let prefix ($fs/path/join ($os/launch_dir) "build" "native-buffers-installed"))
   (for command in [[exe "pkg" "resolve"]
                    [exe "install" "bench" "--prefix" prefix "--package-root" "."]
-                   [($path/join prefix "bin" "bench")]]
+                   [($fs/path/join prefix "bin" "bench")]]
     (let result ($os/exec command... ^dir dir))
     ($print result/stdout)
     (if (!= result/status 0)

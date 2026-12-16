@@ -6,9 +6,9 @@
   (let name args/2)
   (let state (read_models_file root))
   (state/config/presets .push {^name name ^provider "chatgpt" ^model "gpt-6-sol"})
-  ($fs/write_text ($path/join root $"ready-${name}") "ready")
+  ($fs/write_text ($fs/path/join root $"ready-${name}") "ready")
   (let deadline (+ ($os/monotonic_ms) 5000))
-  (while (! ($fs/exists? ($path/join root "start")))
+  (while (! ($fs/exists? ($fs/path/join root "start")))
     (if (>= ($os/monotonic_ms) deadline) (fail (Error ^_msg "save barrier timed out")))
     ($sleep 1))
   (try

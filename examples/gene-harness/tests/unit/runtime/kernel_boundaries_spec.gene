@@ -26,11 +26,11 @@
   (if ($str/ends_with? path ".gene")
     ($str/slice_bytes path 0 (- ($str/byte_size path) 5)) else path))
 
-(fn kernel_root [] ($path/join this_pkg/root "src/kernel"))
-(fn facade_path [] ($path/join this_pkg/root "src/kernel.gene"))
+(fn kernel_root [] ($fs/path/join this_pkg/root "src/kernel"))
+(fn facade_path [] ($fs/path/join this_pkg/root "src/kernel.gene"))
 (fn module_files []
   ($map ($filter ($fs/list_dir (kernel_root)) (fn [name] ($str/ends_with? name ".gene")))
-    (fn [name] ($path/join (kernel_root) name))))
+    (fn [name] ($fs/path/join (kernel_root) name))))
 
 (fn callback_import_exception [] [])
 (fn named_test_imports []
@@ -69,12 +69,12 @@
   # exception is exact and stale-checked, just like the callback migration.
   (map_for [relative spec] in (named_test_imports)
     (let expected spec/names)
-    (let expected_target ($path/join (kernel_root) $"${spec/target}.gene"))
-    (let path ($path/join this_pkg/root ($to_str relative)))
+    (let expected_target ($fs/path/join (kernel_root) $"${spec/target}.gene"))
+    (let path ($fs/path/join this_pkg/root ($to_str relative)))
     (let observed [])
     (for form in (imports (parsed path))
       (if (|| (!= ($head form/from) Str) ($present? form/pkg)) (continue))
-      (let target ($path/normalize ($path/join ($path/parent path)
+      (let target ($fs/path/normalize ($fs/path/join ($fs/path/parent path)
         ($to_str (without_extension form/from) ".gene"))))
       (if_not ($str/starts_with? target ($to_str (kernel_root) "/")) (continue))
       ($assert (== target expected_target) $"${target} != ${expected_target}")
@@ -85,7 +85,7 @@
   (for path in consumers
     (for form in (imports (parsed path))
       (if (|| (!= ($head form/from) Str) ($present? form/pkg)) (continue))
-      (let target ($path/normalize ($path/join ($path/parent path)
+      (let target ($fs/path/normalize ($fs/path/join ($fs/path/parent path)
         ($to_str (without_extension form/from) ".gene"))))
       (let names (?? (selected .get target) []))
       (for name in (imported_names form) (if_not (names .contains? name) (names .push name)))
@@ -99,7 +99,7 @@
       ($assert (["mod" "import"] .contains? ($to_str ($head form))) "The facade must contain imports only.")
       (if (&& (== ($to_str ($head form)) "import") (== form/export true))
         (for name in (imported_names form) (actual .push name))))
-    (let fixture (parsed ($path/join this_pkg/root "tests/fixtures/kernel_exports.gene")))
+    (let fixture (parsed ($fs/path/join this_pkg/root "tests/fixtures/kernel_exports.gene")))
     ($assert (== fixture/.size 1))
     (let expected fixture/0)
     ($assert (== expected/.size 45))
@@ -109,7 +109,7 @@
     (let allowed (allowed_imports))
     (let observed [])
     (for path in (module_files)
-      (let name (without_extension ($path/name path)))
+      (let name (without_extension ($fs/path/name path)))
       (let permitted (allowed .get name))
       ($assert ($present? permitted) $"Declare the layer for ${name}.")
       (for form in (imports (parsed path))

@@ -15,7 +15,7 @@
     (args .push "--workspace")
     (args .push root)
     (args .push "--root")
-    (args .push ($path/join home "shared-models"))
+    (args .push ($fs/path/join home "shared-models"))
   else
     (args .push "manager"))
   (args .push "--port")

@@ -154,7 +154,7 @@
   (for operation in operations
     (for relative in [operation/path operation/target]
       (if ($absent? (originals .get relative))
-        (let path ($path/join root relative))
+        (let path ($fs/path/join root relative))
         (let exists ($fs/exists? path))
         (let info (if exists ($fs/info ^!follow path) else nil))
         (let linked (== info/symlink true))
@@ -192,7 +192,7 @@
     (if (!= operation/kind "delete")
       (let physical
         ($fs/real_path
-          (if original/symlink original/physical else ($path/join root operation/target))))
+          (if original/symlink original/physical else ($fs/path/join root operation/target))))
       (if ($present? (physical_targets .get physical))
         (patch_error "multiple patch operations target the same physical file"))
       (physical_targets .put physical true)
@@ -225,7 +225,7 @@
     (for operation in plan/operations
       (if (!= operation/kind "delete")
         (set current operation/target)
-        ($fs/make_dir ($path/parent operation/temporary))
+        ($fs/make_dir ($fs/path/parent operation/temporary))
         ($fs/write_text operation/temporary operation/result)
         (let original (plan/originals .get operation/path))
         (if ($present? original/mode) ($fs/set_mode operation/temporary original/mode))))
@@ -247,12 +247,12 @@
         (set current operation/path)
         (let original (plan/originals .get operation/path))
         (if (&& original/symlink (!= operation/kind "delete"))
-          ($fs/rename ($path/join plan/root operation/path) ($path/join plan/root operation/target))
+          ($fs/rename ($fs/path/join plan/root operation/path) ($fs/path/join plan/root operation/target))
           (changed .push
-            {^relative operation/target ^physical ($path/join plan/root operation/target)})
+            {^relative operation/target ^physical ($fs/path/join plan/root operation/target)})
         else
-          ($fs/remove ($path/join plan/root operation/path)))
-        (changed .push {^relative operation/path ^physical ($path/join plan/root operation/path)})))
+          ($fs/remove ($fs/path/join plan/root operation/path)))
+        (changed .push {^relative operation/path ^physical ($fs/path/join plan/root operation/path)})))
     (cleanup_temporaries plan)
     {^status "applied" ^text $"applied: ${(patch_summary plan)}" ^files plan/files ^!attention}
     catch Error
@@ -265,8 +265,8 @@
         (try
           (if original/exists
             (if (&& original/symlink (!= change/physical original/physical))
-                ($fs/remove ($path/join plan/root relative))
-                  ($fs/create_symlink original/link_target ($path/join plan/root relative))
+                ($fs/remove ($fs/path/join plan/root relative))
+                  ($fs/create_symlink original/link_target ($fs/path/join plan/root relative))
                 else
                   ($fs/write_text_atomic original/physical original/text)
                   (if ($present? original/mode) ($fs/set_mode original/physical original/mode)))
@@ -290,10 +290,10 @@
 
 (fn recover_patch_temporaries [root : Str, files]
   (for relative in files
-    (let temporary (temporary_path ($path/join root relative)))
+    (let temporary (temporary_path ($fs/path/join root relative)))
     (if ($fs/exists? temporary) ($fs/remove temporary)))
   (for relative in files
-    (let path ($path/join root relative))
+    (let path ($fs/path/join root relative))
     (if ($fs/exists? path)
       (let physical ($fs/real_path path))
       (let temporary (temporary_path physical))

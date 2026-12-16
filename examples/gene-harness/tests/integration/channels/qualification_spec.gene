@@ -107,11 +107,11 @@
     (isolated this_mod/.path "disables only its account and closes the runtime even when retiring configuration fails"
       (fn [workspace]
         (for fail_retirement in [false true]
-          (let root ($path/join workspace (if fail_retirement "failure" else "ordinary")))
+          (let root ($fs/path/join workspace (if fail_retirement "failure" else "ordinary")))
           (fixture root (fn [service calls route]
             (configure_account service/runtime/services/values/channels/owner "other" ^config {^secret_file "/unused" ^library "/unused"}
               {^transport "slack" ^team "T456" ^app "A456" ^bot "B456" ^bot_user "UBOT2" ^operator "UOTHER"})
-            (let other (configure_route service/runtime/services/values/channels/owner "other" "C456" ($path/join root "other")))
+            (let other (configure_route service/runtime/services/values/channels/owner "other" "C456" ($fs/path/join root "other")))
             (if fail_retirement (close_channel_store service/runtime/services/values/channels/owner))
             (let checked ($cell false))
             (let native {^open_count (fn [] (checked .set true) 0)})
@@ -122,7 +122,7 @@
             ($assert service/closed/.get)
             ($assert service/runtime/closed/.get)
             (if_not fail_retirement
-              (let owner (open_authority ($path/join service/runtime/state_root "channels" "owner")))
+              (let owner (open_authority ($fs/path/join service/runtime/state_root "channels" "owner")))
               (try
                 (let state (snapshot owner))
                 ($assert (! (/enabled (state/accounts .get "qualification"))))

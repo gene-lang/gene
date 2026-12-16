@@ -539,7 +539,7 @@
   (let canonical (prepare_workspace_root ^root workspace))
   (let profile (workspace_profile ^base supplied_profile ^offline offline ^models_root launch/root canonical))
   (let runtime
-    (open_runtime ^ownership ownership ^managed managed ^launch launch ^event_scope "workspace" ^entry ($path/join ($path/parent this_mod/.path) "server.gene")
+    (open_runtime ^ownership ownership ^managed managed ^launch launch ^event_scope "workspace" ^entry ($fs/path/join ($fs/path/parent this_mod/.path) "server.gene")
       ^objects (fn [opened] (install_host_objects opened launch))
       canonical
       "default"
@@ -1483,7 +1483,7 @@
       ($filter ($fs/list_dir dir) (fn [name] (!= name ".DS_Store")))
       else [])))
   {^workspaces ($map (names workspaces_dir)
-     (fn [name] {^id name ^name name ^dir ($path/join workspaces_dir name) ^status "unknown"}))
+     (fn [name] {^id name ^name name ^dir ($fs/path/join workspaces_dir name) ^status "unknown"}))
    ^archived (names archive_dir)
    ^workspaces_dir workspaces_dir ^archive_dir archive_dir})
 
@@ -1504,8 +1504,8 @@
   (let root (if ($present? live) runtime/root
     else (try (manager_root_path ^explicit (?? launch/root nil)) catch Error "")))
   (let manager (HarnessManager ^runtime runtime ^root root
-    ^workspaces_dir (if (== root "") "" else ($path/join root "workspaces"))
-    ^archive_dir (if (== root "") "" else ($path/join root "archive"))
+    ^workspaces_dir (if (== root "") "" else ($fs/path/join root "workspaces"))
+    ^archive_dir (if (== root "") "" else ($fs/path/join root "archive"))
     ^service live))
   (let workspace (HarnessWorkspace ^runtime runtime ^root runtime/root ^state_root runtime/state_root
     ^service ($cell nil) ^h runtime/h ^workspace runtime/workspace ^profile runtime/profile

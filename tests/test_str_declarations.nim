@@ -19,7 +19,7 @@ proc strDeclRepoRoot(): string =
 const
   strDeclPath = parentDir(currentSourcePath()) / ".." /
     "src/gene/lib/str.doc.gene"
-  strDeclExpectedNatives = 20
+  strDeclExpectedNatives = 23
 
 type
   StrDecl = object
@@ -223,6 +223,9 @@ proc strDeclNatives(scope: Scope, found: var bool): Table[string, string] =
 
 let strDeclDummyArgs = {
   "byte_size": @["\"x\"", "\"y\""],
+  "bytes": @["\"x\"", "\"y\""],
+  "chars": @["\"x\"", "\"y\""],
+  "graphemes": @["\"x\"", "\"y\""],
   "contains?": @["\"abc\"", "\"b\"", "\"c\""],
   "empty?": @["\"\"", "\"x\""],
   "ends_with?": @["\"abc\"", "\"bc\"", "\"c\""],

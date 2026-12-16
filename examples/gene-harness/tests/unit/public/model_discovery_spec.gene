@@ -9,7 +9,7 @@
 (describe "Model discovery metadata"
   (it "normalizes the recorded public OpenRouter catalog and its nullable-effort contract" []
     (let fixture ($json/parse ($fs/read_text
-      ($path/join this_pkg/root "tests" "fixtures" "openrouter_models_20261031.json"))))
+      ($fs/path/join this_pkg/root "tests" "fixtures" "openrouter_models_20261031.json"))))
     ($assert (== fixture/source "https://openrouter.ai/api/v1/models"))
     ($assert (== fixture/authenticated false))
     (let models (normalize_openrouter_models fixture))

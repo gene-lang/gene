@@ -217,7 +217,7 @@
   (it "keeps shared defaults in the manager root, separate from workspace overrides" []
     (isolated this_mod/.path "keeps shared defaults in the manager root, separate from workspace overrides"
       (fn [root]
-        (with_workspace ($path/join root "one") (fn [service, shown]
+        (with_workspace ($fs/path/join root "one") (fn [service, shown]
           (let manager (manager_of service))
           (let shared manager/.settings)
           ($assert (== (keys_of shared) ["turn_limit" "check_ins" "check_in_turns" "trigger_turn_limit"
@@ -247,7 +247,7 @@
           # A second host under the same manager root sees the value on its next read
           # and cannot overwrite a write it has not seen.
           (let digest manager/.settings/digest)
-          (with_workspace ($path/join root "two") (fn [other_service, other]
+          (with_workspace ($fs/path/join root "two") (fn [other_service, other]
             (let other_manager (manager_of other_service))
             ($assert (== (/value (other .setting "turn_limit")) 9))
             (other_manager .set_setting "trigger_turn_limit" 3 ^expected digest)

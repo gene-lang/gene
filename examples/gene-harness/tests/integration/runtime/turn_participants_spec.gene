@@ -327,7 +327,7 @@
       (fn [root]
         (for target in ["begin" "request_items" "request_admitted" "bindings" "response_recorded"
                         "validate_outcome" "commit" "finalize" "release"]
-          (let runtime (open_runtime ($path/join root target) "default" (baseline_profile)))
+          (let runtime (open_runtime ($fs/path/join root target) "default" (baseline_profile)))
           (let calls ($cell 0))
           (let entries [])
           (let definition {^name "core/fault_probe" ^priority 20
@@ -363,7 +363,7 @@
             (let responses (if (["begin" "request_items" "request_admitted" "bindings"] .contains? target) 0 else 1))
             ($assert (== (count_type "turn/response") responses) $"${target}: response was recorded again")
             (let evaluated (["validate_outcome" "commit" "finalize" "release"] .contains? target))
-            ($assert (== ($fs/exists? ($path/join runtime/root "executed")) evaluated))
+            ($assert (== ($fs/exists? ($fs/path/join runtime/root "executed")) evaluated))
             (let ends ($filter events (fn [event] (== event/type "turn/end"))))
             ($assert (== ends/0/payload/reason (if (== target "release") "done" else "error")))
             (if (== target "release")

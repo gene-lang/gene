@@ -44,7 +44,7 @@
   ^next_send Cell ^ticking Cell})
 
 (fn open_channel_service [runtime, controller]
-  (let owner (open_authority ($path/join runtime/state_root "channels" "owner")))
+  (let owner (open_authority ($fs/path/join runtime/state_root "channels" "owner")))
   (recover_deliveries owner)
   (let dirty (read runtime/services/values/channel_queues (fn [state]
     (let ids {}) (map_for [id queue] in state/queues (ids .put ($to_str id) true)) ids)))

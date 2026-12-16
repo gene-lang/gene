@@ -23,7 +23,7 @@
     ^channel_options {^start false ^requester (fn [request] (requester/.get request))}
     ^provider (fn [request] "(Outcome ^^done ^reply \"Done.\")")))
   (try
-    (let filename ($path/join workspace "fake-slack-credentials"))
+    (let filename ($fs/path/join workspace "fake-slack-credentials"))
     ($fs/write_text filename "Bot user oauth token: xoxb-test\nApp token: xapp-test\nChannel id: C12345678\n")
     (configure_account service/runtime/services/values/channels/owner "dobi" ^config {^secret_file filename ^library "/fake-adapter"}
       {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})

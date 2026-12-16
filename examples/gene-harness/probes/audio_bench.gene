@@ -9,7 +9,7 @@
 (import audio_error ^from "./audio" ^pkg "audio")
 
 (fn bench_profile [mode : Str, ^recognizer recognizer : Str = "whisper_local"]
-  (let root ($path/parent this_mod/.path))
+  (let root ($fs/path/parent this_mod/.path))
   (let entry (match mode
     when "full" "audio_bench_full.gene"
     when "handsfree" "audio_bench_handsfree.gene"
@@ -73,7 +73,7 @@
   (let pairs (if (== mode "full") 20 else 2))
   (var browser nil) (var client nil)
   (let application ($pkg/application))
-  (let entry ($path/join application/source_root "probes" "audio_bench_host.gene"))
+  (let entry ($fs/path/join application/source_root "probes" "audio_bench_host.gene"))
   (let server ($os/exec_async ($os/executable_path) "run" "--snapshot" entry mode recognizer
     "--workspace" root "--port" "0" "--offline" ^timeout_ms 240000 ^max_bytes 16384))
   (try

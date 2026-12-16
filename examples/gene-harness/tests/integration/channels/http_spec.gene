@@ -10,12 +10,12 @@
   (it "uses owner authentication across hosts and reauthorizes after policy and credential changes without replay" []
     (isolated this_mod/.path "uses owner authentication across hosts and reauthorizes after policy and credential changes without replay"
       (fn [workspace]
-        (let owner_root ($path/join workspace "owner"))
-        (let project_root ($path/join workspace "project"))
+        (let owner_root ($fs/path/join workspace "owner"))
+        (let project_root ($fs/path/join workspace "project"))
         ($fs/make_dir owner_root) ($fs/make_dir project_root)
         # Seed the same owner configuration store while the host is stopped.
         # Fake credential references cannot open any real Slack connection.
-        (let owner (open_authority ($path/join owner_root ".gene-harness" "channels" "owner")))
+        (let owner (open_authority ($fs/path/join owner_root ".gene-harness" "channels" "owner")))
         (let routing ($cell nil)) (let delivery ($cell nil))
         (try
           (configure_account owner "dobi" ^config {^secret_file "/missing-test-credential-reference" ^library "/missing-adapter"}
@@ -66,7 +66,7 @@
               (if (&& (== selected/.get/status "done") (> selected/.get/turns 0)) (break)))
             ($assert (< ($os/monotonic_ms) deadline) "Cross-host channel admission did not complete")
             ($sleep 25))
-          ($assert ($fs/exists? ($path/join project_root "proof.txt")))
+          ($assert ($fs/exists? ($fs/path/join project_root "proof.txt")))
           (let session selected/.get/id)
           (let target_path ($to_str "/sessions/" session "/slack-thread"))
           ($assert (== (/status (wire remote/connection "GET" target_path)) 401))
@@ -97,7 +97,7 @@
           ($assert (== (/status (api remote "POST" "/channels/input" review_input)) "queued"))
           (let review (cli project_root ["channels" "queue" "--session" session]))
           ($assert (== review/parts/.size 1))
-          (let file ($path/join project_root "review.gene"))
+          (let file ($fs/path/join project_root "review.gene"))
           ($fs/write_text file ($serde/write_data {^ids [review/parts/0/id] ^reason "Reviewed by test."}))
           (let discarded (cli project_root ["channels" "discard" "--session" session
             "--revision" ($to_str review/revision) "--file" file]))

@@ -68,7 +68,7 @@
   ($assert (&& (>= size 1) (<= size 1000000)) "size must be in 1..1000000")
   ($assert (&& (>= samples 3) (<= samples 100)) "samples must be in 3..100")
   ($assert (&& (>= target_ms 50) (<= target_ms 10000)) "target_ms must be in 50..10000")
-  (let directory ($path/parent this_mod/.path))
+  (let directory ($fs/path/parent this_mod/.path))
   (let variants [(new_variant "gene") (new_variant "python")])
   (if (== ($size args) 5)
     (let baseline (new_variant "gene"))
@@ -78,7 +78,7 @@
     (let variant variants/%index)
     (let argument_index (if (== index 2) 4 else (+ index 1)))
     (let executable ($fs/real_path args/%argument_index))
-    (let source ($path/join directory "general"
+    (let source ($fs/path/join directory "general"
       (if (== variant/language "gene") "workloads.gene" else "workloads.py")))
     (let version (capture executable ["--version"]))
     ($assert (== version/status 0) "could not read executable version")
@@ -102,7 +102,7 @@
   # Preserve even untracked sources, which git diff would omit.
   ($fs/make_dir $"${output}/sources/general")
   (for source in ["run_general.gene" "run.gene" "general/workloads.gene" "general/workloads.py"]
-    ($fs/write_text $"${output}/sources/${source}" ($fs/read_text ($path/join directory source))))
+    ($fs/write_text $"${output}/sources/${source}" ($fs/read_text ($fs/path/join directory source))))
 
   # Exercise wraps, all branches, duplicate sort keys and multi-event accounts
   # before timing. Cross-language correctness is independent of sample collection.

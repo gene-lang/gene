@@ -55,7 +55,7 @@
 (fn voice [] : Plugin
   (let error (try
     (if ($absent? asset/.get)
-      (asset .set ($web/load ($path/join this_pkg/root "client" "plugins" "voice.gene"))))
+      (asset .set ($web/load ($fs/path/join this_pkg/root "client" "plugins" "voice.gene"))))
     (if ($absent? stylesheet/.get)
       (stylesheet .set ($web/stylesheet "voice" """
 .voice-panel { position: fixed; right: var(--voice-panel-inset-inline); top: var(--voice-panel-inset-block); max-height: max(var(--voice-panel-min-height), calc(100dvh - var(--voice-panel-viewport-inset-block))); overflow: auto; z-index: var(--layer-menu); width: min(var(--voice-panel-width), calc(100vw - var(--voice-panel-viewport-inset-inline))); padding: var(--space-4); border: var(--border-width) solid var(--line); background: var(--surface-raised); color: var(--ink); box-shadow: var(--shadow-overlay); }

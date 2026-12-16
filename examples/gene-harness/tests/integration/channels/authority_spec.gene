@@ -19,7 +19,7 @@
   (it "persists one revisioned policy and revocation across reopen without storing tokens" []
     (isolated this_mod/.path "persists one revisioned policy and revocation across reopen without storing tokens"
       (fn [workspace]
-        (let root ($path/join workspace "authority"))
+        (let root ($fs/path/join workspace "authority"))
         (let selected ($cell ""))
         (let revision ($cell 0))
         (let owner (open_authority root))
@@ -54,7 +54,7 @@
   (it "refuses ambiguous app, channel and workspace routes and fails closed after close" []
     (isolated this_mod/.path "refuses ambiguous app, channel and workspace routes and fails closed after close"
       (fn [workspace]
-        (let owner (open_authority ($path/join workspace "authority")))
+        (let owner (open_authority ($fs/path/join workspace "authority")))
         (try
           (configure_account owner "dobi" ^config {^secret_file "/reference" ^library "/adapter.so"} (identity))
           (let binding (configure_route owner "dobi" "C123" workspace))

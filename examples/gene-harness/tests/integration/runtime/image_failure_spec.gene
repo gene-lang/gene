@@ -35,7 +35,7 @@
       "retains the correct candidate on first and later generation or review failures"
       (fn [workspace]
         (for mode in ["generation_failed" "generation_usage_error" "generation_failed2" "review_failed" "review_failed2" "invalid_png"]
-          (let fixture (image_fixture ($path/join workspace mode) [(review 72) (review 86)]))
+          (let fixture (image_fixture ($fs/path/join workspace mode) [(review 72) (review 86)]))
           (try
             (fixture/mode .set mode)
             (let evaluated (evaluate_image fixture "Draw a Gene logo."))
@@ -59,7 +59,7 @@
       "repairs malformed reviews once and never retries transport timeouts"
       (fn [workspace]
         (for scenario in ["repaired" "invalid" "timeout"]
-          (let fixture (image_fixture ($path/join workspace scenario)
+          (let fixture (image_fixture ($fs/path/join workspace scenario)
             ["not JSON" (if (== scenario "repaired") (review 90) else "still invalid")]))
           (try
             (if (== scenario "timeout") (fixture/mode .set "review_timeout"))
@@ -81,7 +81,7 @@
       "rejects unsupported capabilities and insufficient capacity before billing"
       (fn [workspace]
         (for scenario in ["reviewer" "generator" "capacity" "deadline"]
-          (let fixture (image_fixture ($path/join workspace scenario) []
+          (let fixture (image_fixture ($fs/path/join workspace scenario) []
             ^config (if (== scenario "deadline") {^run_timeout_ms 100} else {})))
           (try
             (if (== scenario "reviewer") (fixture/reviewer_caps .set {^image_input "no"}))
@@ -104,7 +104,7 @@
       "keeps saved images when phases time out or the enclosing evaluation is cancelled"
       (fn [workspace]
         (for scenario in ["generation_wait2" "review_wait" "review_wait2" "cancel" "cancel_generation"]
-          (let fixture (image_fixture ($path/join workspace scenario) [(review 72)]
+          (let fixture (image_fixture ($fs/path/join workspace scenario) [(review 72)]
             ^config {^generation_timeout_ms 120 ^review_timeout_ms 120}))
           (try
             (fixture/mode .set (match scenario

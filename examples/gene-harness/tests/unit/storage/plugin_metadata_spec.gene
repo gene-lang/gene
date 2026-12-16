@@ -23,7 +23,7 @@
   (it
     "keeps observations from an older host and separates restricted evidence"
     []
-    (let root ($path/join ($os/launch_dir) $"tmp/metadata-spec-${($crypto/random_hex 12)}"))
+    (let root ($fs/path/join ($os/launch_dir) $"tmp/metadata-spec-${($crypto/random_hex 12)}"))
     ($fs/make_dir root)
     (let store (store_open ^root root))
     (try

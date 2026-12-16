@@ -202,7 +202,7 @@
      ^open (fn [ctx] (install_core_prompt_rows ctx/h)) ^recover nil}
     {^name "channel_queues" ^layer "feature_host" ^requires ["runtime" "events" "repair"]
      ^open (fn [ctx]
-       (let queues (open_queues ($path/join ctx/state_root "channels" "queues") ctx/root))
+       (let queues (open_queues ($fs/path/join ctx/state_root "channels" "queues") ctx/root))
        queues)
      ^recover nil ^close (fn [ctx, queues] (close_channel_store queues))}
     {^name "cards" ^layer "feature_host" ^requires ["sessions" "repair"]

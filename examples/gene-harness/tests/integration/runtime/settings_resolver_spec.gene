@@ -132,10 +132,10 @@
       (fn [workspace]
         (let observed {})
         (for name in ["fresh" "materialized"]
-          (let root ($path/join workspace name))
-          ($fs/make_dir ($path/join root ".gene-harness"))
+          (let root ($fs/path/join workspace name))
+          ($fs/make_dir ($fs/path/join root ".gene-harness"))
           (if (== name "materialized")
-            ($fs/write_text ($path/join root ".gene-harness" "config.gene") ($serde/write_data (materialized_defaults))))
+            ($fs/write_text ($fs/path/join root ".gene-harness" "config.gene") ($serde/write_data (materialized_defaults))))
           (let runtime (open_runtime root "default" (baseline_profile)))
           (let calls ($cell 0))
           (let controller (test_controller runtime (fn [request]
@@ -171,8 +171,8 @@
   (it "keeps an existing stored value as a workspace override until it is reset" []
     (isolated this_mod/.path "keeps an existing stored value as a workspace override until it is reset"
       (fn [workspace]
-        ($fs/make_dir ($path/join workspace ".gene-harness"))
-        ($fs/write_text ($path/join workspace ".gene-harness" "config.gene") ($serde/write_data (materialized_defaults)))
+        ($fs/make_dir ($fs/path/join workspace ".gene-harness"))
+        ($fs/write_text ($fs/path/join workspace ".gene-harness" "config.gene") ($serde/write_data (materialized_defaults)))
         (let runtime (open_runtime workspace "default" (baseline_profile)))
         (try
           (let before (config_text runtime))

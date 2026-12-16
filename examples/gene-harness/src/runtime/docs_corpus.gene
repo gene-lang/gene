@@ -41,40 +41,40 @@
   # The manifest chooses which directories the builder reads, and the builder decides
   # how they become pages, so both are inputs alongside the files themselves.
   (let builder (?? program (builder_program)))
-  (let manifest (file_identity ($path/join package_root "package.gene")))
-  (let lock (file_identity ($path/join package_root "package.gene.lock")))
+  (let manifest (file_identity ($fs/path/join package_root "package.gene")))
+  (let lock (file_identity ($fs/path/join package_root "package.gene.lock")))
   (let builder_id (file_identity builder))
   (let parts [$"format:${corpus_format}" package_root $"manifest:${manifest}" $"lock:${lock}"
               $"builder:${builder}:${builder_id}"])
   (for part in ["docs" "src"]
-    (let top ($path/join package_root part))
+    (let top ($fs/path/join package_root part))
     (if ($fs/exists? top)
       (for entry in ($fs/walk top)
         (if (== entry/kind "file")
-          (parts .push $"${part}/${entry/relative_path}:${entry/size}:${(content_identity ($path/join top entry/relative_path) entry/size)}")))))
+          (parts .push $"${part}/${entry/relative_path}:${entry/size}:${(content_identity ($fs/path/join top entry/relative_path) entry/size)}")))))
   (let ordered ($order/sort parts))
   ($str/slice_bytes ($crypto/sha256 ($str/join ordered "\n")) 0 16))
 
 (fn corpus_ready? [dir : Str] : Bool
-  ($fs/exists? ($path/join dir "llms.txt")))
+  ($fs/exists? ($fs/path/join dir "llms.txt")))
 
 (fn remove_tree [path : Str]
   (if ($fs/exists? path)
     (let dirs [])
     (for entry in ($fs/walk path)
       (if (== entry/kind "file")
-        ($fs/remove ($path/join path entry/relative_path))
+        ($fs/remove ($fs/path/join path entry/relative_path))
         else
         (dirs .push entry)))
     (for entry in ($order/sort_by dirs (fn [entry] (- ($str/byte_size entry/relative_path))))
-      ($fs/remove_dir ($path/join path entry/relative_path)))
+      ($fs/remove_dir ($fs/path/join path entry/relative_path)))
     ($fs/remove_dir path)))
 
 (fn build_corpus [package_root : Str, target : Str]
   # Build beside the target and rename, so a reader never sees a half-written
   # corpus and two hosts building the same version do not collide.
   (let staging $"${target}.building-${($crypto/random_hex 6)}")
-  ($fs/make_dir ($path/parent target))
+  ($fs/make_dir ($fs/path/parent target))
   (let program (builder_program))
   (let result (await ($os/exec_async program "doc" "build" package_root "--out" staging
     ^timeout_ms 600000 ^max_bytes 1048576)))
@@ -92,7 +92,7 @@
   (let known state/dir/.get)
   (if ($present? known) (return known))
   (let package_root state/package_root)
-  (let target ($path/join state/state_root "docs" (corpus_key package_root)))
+  (let target ($fs/path/join state/state_root "docs" (corpus_key package_root)))
   (if (corpus_ready? target)
     (state/dir .set target)
     (return target))
@@ -135,9 +135,9 @@
 
 (fn page_path [dir : Str, id : Str] : Str
   (if (== id "index")
-    ($path/join dir "llms.txt")
+    ($fs/path/join dir "llms.txt")
     else
-    ($path/join dir "md" $"${(storage_id id)}.md")))
+    ($fs/path/join dir "md" $"${(storage_id id)}.md")))
 
 (fn page_id_safe? [id : Str] : Bool
   # A page id is slash-separated names. An empty, `.` or `..` segment or a
@@ -154,11 +154,11 @@
 (fn page_inside? [dir : Str, path : Str] : Bool
   # `md/` itself may be a link, so it must stay inside the corpus as well as the page
   # inside `md/`.
-  (let md ($path/join dir "md"))
+  (let md ($fs/path/join dir "md"))
   (&& (resolved_inside? dir md) (resolved_inside? md path)))
 
 (fn page_ids [dir : Str] : (List Str)
-  (let md ($path/join dir "md"))
+  (let md ($fs/path/join dir "md"))
   (let ids [])
   (if ($fs/exists? md)
     (for entry in ($fs/walk md)
@@ -240,7 +240,7 @@
   (if (&& ($present? cached) (> ($size cached) 0)) (return cached))
   (let dir state/dir/.get)
   (if ($absent? dir) (return []))
-  (let path ($path/join dir "llms.txt"))
+  (let path ($fs/path/join dir "llms.txt"))
   (if_not ($fs/exists? path) (return []))
   (let entries [])
   (for line in ($str/split ($fs/read_text path) "\n")
@@ -271,9 +271,9 @@
 # directory, keyed by the doc sources and the binary, and points $docs at it
 # through GENE_DOCS_ROOT. An operator who set GENE_DOCS_ROOT keeps that corpus.
 (fn gene_checkout_root [] : (| Str Nil)
-  (let root ($path/parent ($path/parent (builder_program))))
-  (if (&& ($fs/exists? ($path/join root "tools/docs/src"))
-          ($fs/exists? ($path/join root "src/gene/lib")))
+  (let root ($fs/path/parent ($fs/path/parent (builder_program))))
+  (if (&& ($fs/exists? ($fs/path/join root "tools/docs/src"))
+          ($fs/exists? ($fs/path/join root "src/gene/lib")))
     root
     else nil))
 
@@ -281,24 +281,24 @@
   (let builder (builder_program))
   (let parts [$"format:${corpus_format}" gene_root $"builder:${builder}:${(file_identity builder)}"])
   (for part in ["docs/book" "src/gene/lib" "tools/docs/src"]
-    (let top ($path/join gene_root part))
+    (let top ($fs/path/join gene_root part))
     (if ($fs/exists? top)
       (for entry in ($fs/walk top)
         (if (== entry/kind "file")
-          (parts .push $"${part}/${entry/relative_path}:${entry/size}:${(content_identity ($path/join top entry/relative_path) entry/size)}")))))
+          (parts .push $"${part}/${entry/relative_path}:${entry/size}:${(content_identity ($fs/path/join top entry/relative_path) entry/size)}")))))
   ($str/slice_bytes ($crypto/sha256 ($str/join ($order/sort parts) "\n")) 0 16))
 
 (fn ensure_gene_corpus [state_root : Str] : (| Str Nil)
   (if ($present? ($os/env? "GENE_DOCS_ROOT")) (return nil))
   (let gene_root (gene_checkout_root))
   (if ($absent? gene_root) (return nil))
-  (let parent ($path/join state_root "gene-docs"))
-  (let target ($path/join parent (gene_corpus_key gene_root)))
+  (let parent ($fs/path/join state_root "gene-docs"))
+  (let target ($fs/path/join parent (gene_corpus_key gene_root)))
   (if_not (corpus_ready? target) (build_corpus gene_root target))
   ($os/set_env "GENE_DOCS_ROOT" target)
   # Older builds belong to an earlier binary or book; keep only this one.
   (for name in ($fs/list_dir parent)
-    (let path ($path/join parent name))
+    (let path ($fs/path/join parent name))
     (if (&& (!= path target) (corpus_ready? path))
       (try (remove_tree path) catch Error nil)))
   target)

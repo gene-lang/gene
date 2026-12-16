@@ -17,7 +17,7 @@
       {^kind "" ^text ""}))
 
 (fn read_chapter [book_dir chapter]
-  (let path ($path/join book_dir $"${chapter}.md"))
+  (let path ($fs/path/join book_dir $"${chapter}.md"))
   (let lines ($str/split ($fs/read_text path) "\n"))
   (var title "")
   (var intro [])
@@ -79,7 +79,7 @@
    ^source path})
 
 (fn read_book [root_dir, chapters]
-  (let book_dir ($path/join root_dir "docs/book"))
+  (let book_dir ($fs/path/join root_dir "docs/book"))
   (var out [])
   (for chapter in chapters
     (out .push (read_chapter book_dir chapter)))

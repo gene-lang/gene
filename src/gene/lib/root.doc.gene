@@ -405,3 +405,87 @@
     @doc "Pulls the next item as a `TryNext` result, which tells the end of the Stream apart from an item."
     @for "gene/Stream/try_next"
     nil))
+
+(fn range [start : Int, stop : Int, step : Int = 1 ^include_start : Bool = true ^include_end : Bool = false] : Range
+  ^errors []
+  @doc "Returns a Range of Ints from `start` up to `stop`, stepping by `step`. The start is included and the stop excluded; `^^include_end` includes the stop and `^!include_start` skips the start. In a Path a Range selects a slice of positions."
+  @see ["book/collections/streams" "book/names/selecting_many_values"]
+  @for "gene/range"
+  nil)
+
+(protocol ListLike
+  @doc "The protocol of values read and written by position: a type that implements it works with Int, Range, `*`, and List-of-segments Path segments, writes, and delete. An impl supplies every message; a read-only type raises from the writers."
+  @see ["book/types/standing_in_for_a_collection"]
+  @for "gene/ListLike"
+  (message get [index]
+    ^errors []
+    @doc "Returns the item at a position."
+    @for "gene/ListLike:get"
+    nil)
+  (message size []
+    ^errors []
+    @doc "Returns the number of items, a non-negative Int."
+    @for "gene/ListLike:size"
+    nil)
+  (message set [index, value]
+    ^errors []
+    @doc "Replaces the item at a position and returns the new item."
+    @for "gene/ListLike:set"
+    nil)
+  (message insert [index, value]
+    ^errors []
+    @doc "Inserts an item at a position."
+    @for "gene/ListLike:insert"
+    nil)
+  (message delete [index]
+    ^errors []
+    @doc "Removes the item at a position and returns it."
+    @for "gene/ListLike:delete"
+    nil))
+
+(protocol MapLike
+  @doc "The protocol of values read and written by name: a type that implements it answers the names it does not store itself to name, Regex, and write Path segments. An impl supplies every message."
+  @see ["book/types/standing_in_for_a_collection"]
+  @for "gene/MapLike"
+  (message get [key]
+    ^errors []
+    @doc "Returns the value stored under a name."
+    @for "gene/MapLike:get"
+    nil)
+  (message size []
+    ^errors []
+    @doc "Returns the number of entries."
+    @for "gene/MapLike:size"
+    nil)
+  (message set [key, value]
+    ^errors []
+    @doc "Stores a value under a name and returns it."
+    @for "gene/MapLike:set"
+    nil)
+  (message has? [key]
+    ^errors []
+    @doc "Tells whether a name has an entry, even one that holds `nil`."
+    @for "gene/MapLike:has?"
+    nil)
+  (message delete [key]
+    ^errors []
+    @doc "Removes the entry under a name and returns its value."
+    @for "gene/MapLike:delete"
+    nil)
+  (message keys []
+    ^errors []
+    @doc "Returns the names of the entries, as a List."
+    @for "gene/MapLike:keys"
+    nil))
+
+(type PathMissing
+  @doc "The Error a `!` guard raises when the value is `nil` or missing, and a write raises when a required parent or an `update` target is absent. It carries `^path`, `^at`, and `^found`."
+  @see ["book/names/guards_and_filters"]
+  @for "gene/PathMissing"
+  nil)
+
+(type PathExists
+  @doc "The Error a Path `create` raises when the key is already present, even holding `nil`. It carries `^path` and `^key`."
+  @see ["book/names/writing_through_paths"]
+  @for "gene/PathExists"
+  nil)

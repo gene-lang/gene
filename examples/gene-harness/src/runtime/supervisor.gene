@@ -160,17 +160,17 @@
 
 (fn child_entry [source_root : Str, hosting : Bool, offline : Bool, scripted : Bool, recovery : Bool,
   ^source_only source_only : Bool = false]
-  (let config ($path/join source_root "src" "runtime" "console-logging.gene"))
+  (let config ($fs/path/join source_root "src" "runtime" "console-logging.gene"))
   (if (&& hosting (! offline) (! scripted) (! recovery) (! source_only))
     ["run" "--package-root" source_root "--log-config" config "harness"]
-    else ["run" "--snapshot" "--log-config" config ($path/join source_root "src" "main.gene")]))
+    else ["run" "--snapshot" "--log-config" config ($fs/path/join source_root "src" "main.gene")]))
 
 (fn main [args]
   (log_start)
   (let parsed (parse_options args))
   (let hosting (&& (["web" "manager"] .contains? parsed/command) (!= parsed/options/help true)))
   (let application ($pkg/application))
-  (let root ($path/join application/source_root "src"))
+  (let root ($fs/path/join application/source_root "src"))
   # The child inherits our actual output destination, never a stale variable.
   (let tty ($os/stdout_tty?))
   (let child_environment {^GENE_HARNESS_STDOUT_TTY (if tty "1" else "0")})

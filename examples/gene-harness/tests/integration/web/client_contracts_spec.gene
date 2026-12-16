@@ -38,9 +38,9 @@
           "the host bar still renders a theme launcher")
         ($assert (! ($str/contains? harness_page "id=\"plugin_manager_link\""))
           "the host bar still renders a plugin link")
-        ($fs/write_text ($path/join output "a.html") harness_page)
-        ($fs/write_text ($path/join output "b.html") (page ^workspace "/workspace/b"))
-        ($fs/write_text ($path/join output "plugins.html") (plugin_page ^workspace "/workspace/a"))
+        ($fs/write_text ($fs/path/join output "a.html") harness_page)
+        ($fs/write_text ($fs/path/join output "b.html") (page ^workspace "/workspace/b"))
+        ($fs/write_text ($fs/path/join output "plugins.html") (plugin_page ^workspace "/workspace/a"))
         (let storage (await ($os/exec_async ^timeout_ms 15000 ^max_bytes 1048576
           "node" (package_path "tests/fixtures/workspace_storage.mjs") output)))
         ($assert (== storage/status 0) $"workspace storage: ${storage/stdout}${storage/stderr}")

@@ -3,7 +3,7 @@
 (import main:peer_main ^from "./channel_peer")
 
 (fn main [args]
-  ($fs/make_dir ($path/join args/0 ".gene-harness"))
-  ($fs/write_text_atomic ^^owner_only ($path/join args/0 ".gene-harness" "web_secret")
+  ($fs/make_dir ($fs/path/join args/0 ".gene-harness"))
+  ($fs/write_text_atomic ^^owner_only ($fs/path/join args/0 ".gene-harness" "web_secret")
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
   (peer_main [args/0 "workspace" "browser" args/1]))

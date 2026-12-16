@@ -53,7 +53,7 @@
           # The view-publishing workflow belongs to the UI book, not to every session's prompt.
           ($assert (! ($str/contains? initial "Check publication.")) "the core prompt must not carry the UI workflow")
           ($assert (! ($str/contains? initial "ID counters")) "the core prompt must not carry the UI workflow")
-          ($assert ($str/contains? ($fs/read_text ($path/join this_pkg/root "docs/book/ui.md")) "(discover \"\" ^kind \"web_components\")")
+          ($assert ($str/contains? ($fs/read_text ($fs/path/join this_pkg/root "docs/book/ui.md")) "(discover \"\" ^kind \"web_components\")")
             "the UI book must still say how to find published views")
           ($assert ($str/contains? initial "never guess them"))
           ($assert ($str/contains? initial "catch Throwable") "the prompt must teach probing with catch Throwable")

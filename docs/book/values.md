@@ -86,17 +86,23 @@ Strings answer messages for common operations: `split`, `trim`, `lower`,
 ```
 
 A string's length depends on the unit, so there is no plain `size`.
-`byte_size` counts UTF-8 bytes, `$chars` splits into code points, and
-`$graphemes` splits into user-perceived characters:
+`byte_size` counts UTF-8 bytes, `.chars` splits into code points, `.graphemes`
+into user-perceived characters, and `.bytes` into UTF-8 bytes as Ints:
 
 ```gene runnable
 (let word "héllo")
-[word/.byte_size ($size ($chars word))]
-# [6 5]
+[word/.byte_size ($size word/.chars) ($size word/.graphemes) word/.bytes/0]
+# [6 5 5 104]
 ```
 
+`$chars`, `$graphemes`, and `$bytes` are the same operations as functions.
+
 > **Watch out:** `("abc" .size)` fails with `no message 'size' on Str`.
-> Choose the unit: `byte_size`, `$chars`, or `$graphemes`.
+> Choose the unit: `byte_size`, `.chars`, `.graphemes`, or `.bytes`.
+
+> **Watch out:** a path treats a string as one value, so `word/0` fails
+> instead of reading the first character. Name the unit first: `word/.chars/0`
+> reads a code point, `word/.graphemes/0` a user-perceived character.
 
 > **Watch out:** a string literal inside `${…}` ends the interpolation early.
 > `$"n: ${($str/join xs ",")}"` is a read error,

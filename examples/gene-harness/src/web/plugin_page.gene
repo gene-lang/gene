@@ -9,7 +9,7 @@
 (fn manager_client []
   (if ($absent? client_cache/.get)
     (client_cache .set
-      ($web/load ($path/join ($path/parent this_mod/.path) "../../client/plugin_manager.gene"))))
+      ($web/load ($fs/path/join ($fs/path/parent this_mod/.path) "../../client/plugin_manager.gene"))))
   client_cache/.get)
 (import styles:manager_styles ^from "./style/manager" ^^export)
 

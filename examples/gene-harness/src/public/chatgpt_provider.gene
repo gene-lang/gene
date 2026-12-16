@@ -36,7 +36,7 @@
   ^access access = chatgpt_access]
   (let resolved (login_root root))
   (let descriptor {^adapter "openai_responses" ^base_url base_url ^billing "plan"
-    ^credential {^file ($path/join (chatgpt_root resolved) "active.json")}})
+    ^credential {^file ($fs/path/join (chatgpt_root resolved) "active.json")}})
   {^name "chatgpt" ^doc "Use the public Responses API with your authorized ChatGPT plan." ^auto 1
    ^tags ["provider" "model" "chatgpt"] ^docs ["harness/providers/chatgpt"] ^media_recording "inventory"
    ^transport descriptor ^builtin_models [] ^default_efforts [] ^^catalog_default ^capabilities model_capabilities

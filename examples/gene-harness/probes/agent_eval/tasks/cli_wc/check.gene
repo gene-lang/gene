@@ -1,7 +1,7 @@
 (import verdict ^from "../../check_support")
 (fn main [args] : Int
   (let workspace (args .get 0))
-  (if (! ($fs/exists? ($path/join workspace "tools/wc.gene"))) (return (verdict ["tools/wc.gene is missing"])))
+  (if (! ($fs/exists? ($fs/path/join workspace "tools/wc.gene"))) (return (verdict ["tools/wc.gene is missing"])))
   (let result ($os/exec "gene" "run" "tools/wc.gene" "notes/README.md" ^dir workspace ^timeout_ms 60000))
   (let out ($to_str result/stdout))
   (if ($present? (#"\b3\s+11\s+66\b" .match out))

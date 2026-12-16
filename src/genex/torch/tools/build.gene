@@ -1,15 +1,15 @@
 # Build the optional LibTorch C ABI bridge with the local C++ toolchain.
 (fn main [args]
-  (let root ($path/parent ($path/parent this_mod/.path)))
+  (let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
   (let location (?? args/0 (?? ($os/env? "LIBTORCH") "/opt/homebrew/opt/pytorch")))
-  (let prefix (if (location .starts_with? "/") location else ($path/join ($os/launch_dir) location)))
-  (let lib ($path/join prefix "lib"))
-  (let out ($path/join root "build"))
+  (let prefix (if (location .starts_with? "/") location else ($fs/path/join ($os/launch_dir) location)))
+  (let lib ($fs/path/join prefix "lib"))
+  (let out ($fs/path/join root "build"))
   ($fs/make_dir out)
-  (let target ($path/join out "gene_torch.dylib"))
+  (let target ($fs/path/join out "gene_torch.dylib"))
   (let candidate $"${target}.$($os/process_id).dylib")
   (let flags ["-std=c++20" "-O2" "-dynamiclib" "-fvisibility=hidden"
-    "-I" ($path/join prefix "include") ($path/join root "native" "mlp.cpp")
+    "-I" ($fs/path/join prefix "include") ($fs/path/join root "native" "mlp.cpp")
     "-L" lib "-Wl,-rpath" lib "-ltorch" "-ltorch_cpu" "-lc10" "-o" candidate])
   (try
     (let result ($os/exec (?? ($os/env? "CXX") "clang++") flags... ^timeout_ms 120000))

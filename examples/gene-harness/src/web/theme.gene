@@ -71,7 +71,7 @@
     (map_for [key value] in face (prepared .put (css_name key) value))
     (if (&& (["default" "minimal"] .contains? name)
             (! ($str/starts_with? face/src "https:")) (! ($str/starts_with? face/src "/")))
-      (prepared .put "src" ($web/font ($path/join this_pkg/root "assets" face/src))))
+      (prepared .put "src" ($web/font ($fs/path/join this_pkg/root "assets" face/src))))
     (result/fonts .push prepared))
   (if ($present? source/style) (result/styles .push source/style))
   result)

@@ -1133,8 +1133,8 @@ suite "doc builder — no VM linked":
     # Check 3 reports authored summaries per kind and for the book's names,
     # and the manifest reads back: the lookup loads it.
     check "^summaries {^kinds {^fn {^entries " in manifest
-    check "^book_used {^entries 105 ^with_summary 105}" in manifest
-    check "^namespace {^entries 52 ^with_summary 52}" in manifest
+    check "^book_used {^entries 117 ^with_summary 115}" in manifest
+    check "^namespace {^entries 56 ^with_summary 56}" in manifest
     let corpus = loadCorpus(root / "build" / "docs")
     check "lib/gene/List/push" in corpus.byId
     # The content file is not a module.

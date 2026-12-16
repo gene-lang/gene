@@ -85,26 +85,26 @@
                   (Plugin ^id "observed" ^provides [["functions" "stored"]] ^activate (fn [host] (host .PluginHost:contribute "functions" {^name "stored" ^doc "Stored function." ^fn (fn [] 1)})))))))
         ensure
           (close_runtime runtime))
-        ($fs/remove ($path/join root "init-marker"))
+        ($fs/remove ($fs/path/join root "init-marker"))
         (let recovery (open_runtime ^mode "recovery" root "default" profile))
         (try
           (let catalog (plugin_catalog recovery))
           (let plugin (named catalog "observed"))
           ($assert plugin/metadata_known)
           ($assert (== plugin/state "not_loaded") ($to_str plugin))
-          ($assert (! ($fs/exists? ($path/join root "init-marker"))))
+          ($assert (! ($fs/exists? ($fs/path/join root "init-marker"))))
           ($assert (== plugin/last_observed/.size 1))
           (let inspected (inspect_descriptor recovery "observed"))
           ($assert (! inspected/ok))
           ($assert ($str/contains? inspected/message "fs"))
           (let retained (named (plugin_catalog recovery) "observed"))
           ($assert ($str/contains? retained/inspection_error "fs"))
-          ($assert (! ($fs/exists? ($path/join root "init-marker"))))
+          ($assert (! ($fs/exists? ($fs/path/join root "init-marker"))))
         ensure
           (close_runtime recovery))
         (let normal (open_runtime root "default" profile))
         (try
-          ($assert ($fs/exists? ($path/join root "init-marker")))
+          ($assert ($fs/exists? ($fs/path/join root "init-marker")))
           (let normal_plugin (named (plugin_catalog normal) "observed"))
           ($assert (== normal_plugin/state "ready"))
         ensure
@@ -126,7 +126,7 @@
           (let read (inspect_descriptor runtime "pure"))
           ($assert read/ok ($to_str read))
           ($assert (== read/descriptor/requires [["functions" "unavailable"]]))
-          ($assert (! ($fs/exists? ($path/join root "activation-marker"))))
+          ($assert (! ($fs/exists? ($fs/path/join root "activation-marker"))))
           (let after (current_snapshot runtime/h/snapshots))
           ($assert (== before/id after/id))
           # Model an unloaded/corrupt historical entry through the inert store

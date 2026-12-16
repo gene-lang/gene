@@ -167,7 +167,7 @@
     (isolated this_mod/.path "finds indexed pages, but not when an owner or non-docs kind filter applies"
       (fn [workspace]
         (let runtime (open_runtime workspace "default" (baseline_profile)))
-        (let fixture ($path/join this_pkg/root "tests/fixtures/harness_corpus"))
+        (let fixture ($fs/path/join this_pkg/root "tests/fixtures/harness_corpus"))
         (try
           (withdraw_seam runtime/h "core" "docs/corpus")
           (provide runtime/h "core" "docs/corpus" (open_docs_corpus runtime/state_root ^dir fixture))

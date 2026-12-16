@@ -5,7 +5,7 @@
 (fn capture [arguments]
   (await ($os/exec_async ($os/executable_path) arguments... ^timeout_ms 600000 ^max_bytes 4194304)))
 
-(let root ($path/parent ($path/parent ($fs/real_path this_mod/.path))))
+(let root ($fs/path/parent ($fs/path/parent ($fs/real_path this_mod/.path))))
 
 (describe "protocol-message experiment package"
   (it "keeps every boundary fixture on its recorded expectation" []

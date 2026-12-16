@@ -13,14 +13,14 @@
   (let root args/0) (let role args/1) (let point args/2) (let other args/3)
   ($fs/make_dir root)
   (if (== role "owner")
-    (let filename ($path/join root "fake-slack-credentials"))
+    (let filename ($fs/path/join root "fake-slack-credentials"))
     ($fs/write_text
       filename
       """Bot user oauth token: xoxb-test
 App token: xapp-test
 Channel id: C12345678
 """)
-    (let authority (open_authority ($path/join root ".gene-harness" "channels" "owner")))
+    (let authority (open_authority ($fs/path/join root ".gene-harness" "channels" "owner")))
     (try
       (configure_account ^config {^secret_file filename ^library "/fake-adapter"}
         authority
@@ -45,7 +45,7 @@ Channel id: C12345678
       (if (== at 0)
         (seen/.get .put id 1)
         (return {^type "hello" ^connection_info {^app_id "A123"} ^num_connections 1}))
-      (if (&& (== at 1) ($fs/exists? ($path/join root "inject")))
+      (if (&& (== at 1) ($fs/exists? ($fs/path/join root "inject")))
         (seen/.get .put id 2)
         (return (event "root" "1.000001" "<@UBOT> Build once.")))
       nil)

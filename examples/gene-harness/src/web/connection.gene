@@ -33,7 +33,7 @@
   record)
 
 (fn bind_workspace [state_root : Str, ^port explicit = nil, ^restart_port restart_port = nil]
-  (let settings (read_workspace_settings ($path/parent state_root)))
+  (let settings (read_workspace_settings ($fs/path/parent state_root)))
   (var requested explicit)
   (let environment ($os/get_env "GENE_HARNESS_PORT" ""))
   (if (&& ($absent? requested) (!= settings/role "manager") (!= environment ""))
@@ -56,7 +56,7 @@
     (let server (listen ^host "127.0.0.1" ^port 0))
     (log_event "host/port_changed"
       $"Remembered port ${selected} is occupied; Harness address changed to http://127.0.0.1:${server/port}."
-      ^target {^workspace ($path/parent state_root)}
+      ^target {^workspace ($fs/path/parent state_root)}
       ^data {^requested selected ^port server/port})
     server))
 

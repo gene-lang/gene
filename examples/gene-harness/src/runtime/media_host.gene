@@ -37,7 +37,7 @@
   (immutable_view items))
 
 (fn import_media_file [runtime, path : Str]
-  (let resolved ($fs/real_path ($path/join runtime/root path)))
+  (let resolved ($fs/real_path ($fs/path/join runtime/root path)))
   (if_not ($str/starts_with? resolved $"${runtime/root}/")
     (fail (MediaError ^code "invalid_request" ^_msg "Media imports must be inside this workspace.")))
   (let info ($fs/info resolved))

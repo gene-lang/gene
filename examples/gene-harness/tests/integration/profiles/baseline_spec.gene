@@ -58,7 +58,7 @@
           (set_plugin_enabled runtime/workspace runtime/h "plugin_admin" true)
         ensure
           (close_runtime runtime))
-        (let web_root ($path/join workspace "web"))
+        (let web_root ($fs/path/join workspace "web"))
         ($fs/make_dir web_root)
         (let service (open_session_service ^workspace web_root ^^offline))
         (try

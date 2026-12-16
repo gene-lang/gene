@@ -23,8 +23,8 @@
 (import ChannelError ^from "../../../src/channels/model")
 
 (fn fixture [workspace, body]
-  (let owner (open_authority ($path/join workspace "owner")))
-  (let root ($path/join workspace "queues"))
+  (let owner (open_authority ($fs/path/join workspace "owner")))
+  (let root ($fs/path/join workspace "queues"))
   (let queues (open_queues root workspace))
   (try
     (configure_account owner "dobi" ^config {^secret_file "/credential-reference" ^library "/adapter.so"}

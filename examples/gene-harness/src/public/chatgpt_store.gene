@@ -6,7 +6,7 @@
 (import try_lock_wait ^from "./file_lock")
 
 (fn chatgpt_root [root = nil] : Str
-  ($path/join (login_root root) "chatgpt"))
+  ($fs/path/join (login_root root) "chatgpt"))
 
 (fn account_id [record] : Str
   ($crypto/sha256 ($json/stringify [record/issuer record/client_id record/subject])))
@@ -18,18 +18,18 @@
 
 (fn account_path [root, id : Str] : Str
   (require_account_id id)
-  ($path/join (chatgpt_root root) "accounts" ($to_str id ".json")))
+  ($fs/path/join (chatgpt_root root) "accounts" ($to_str id ".json")))
 
 (fn ensure_store [root]
   (let directory (chatgpt_root root))
-  ($fs/make_dir ($path/join directory "accounts"))
+  ($fs/make_dir ($fs/path/join directory "accounts"))
   ($fs/set_mode directory 448)
-  ($fs/set_mode ($path/join directory "accounts") 448)
+  ($fs/set_mode ($fs/path/join directory "accounts") 448)
   directory)
 
 (fn with_store_lock [root, name : Str, operation, ^wait_ms wait_ms : Int = 5000]
   (let directory (ensure_store root))
-  (let lock (try_lock_wait ($path/join directory name) wait_ms))
+  (let lock (try_lock_wait ($fs/path/join directory name) wait_ms))
   (if ($absent? lock)
     (fail (ProviderError ^_msg "ChatGPT credentials are being updated by another host; retry shortly")))
   (try (operation) ensure lock/.close))
@@ -57,7 +57,7 @@
     catch Error (fail (ProviderError ^_msg "ChatGPT account record is unreadable; sign in again"))))
 
 (fn active_chatgpt_id [root = nil]
-  (let path ($path/join (chatgpt_root root) "active.json"))
+  (let path ($fs/path/join (chatgpt_root root) "active.json"))
   (if (! ($fs/exists? path)) (return nil))
   (try
     (let value ($json/parse ($fs/read_text path)))
@@ -96,7 +96,7 @@
    ^welcome_pending (&& permitted (== state "ready") (!= record/plan_welcome_ack true))})
 
 (fn list_chatgpt_accounts [root = nil]
-  (let directory ($path/join (chatgpt_root root) "accounts"))
+  (let directory ($fs/path/join (chatgpt_root root) "accounts"))
   (let accounts [])
   (if (! ($fs/exists? directory)) (return {^active nil ^accounts accounts}))
   (for name in ($fs/list_dir directory)
@@ -116,7 +116,7 @@
   (with_store_lock root "accounts.lock" (fn []
     (let record (read_chatgpt_record root id))
     (if ($absent? record) (fail (ProviderError ^_msg "ChatGPT account not found")))
-    ($fs/write_text_atomic ^^owner_only ($path/join (chatgpt_root root) "active.json") ($json/stringify {^id id}))
+    ($fs/write_text_atomic ^^owner_only ($fs/path/join (chatgpt_root root) "active.json") ($json/stringify {^id id}))
     (public_account record))))
 
 # The operation rereads under the per-account cross-process lock. Its result is
@@ -162,7 +162,7 @@
 
 (fn chatgpt_host_id [root = nil]
   (with_store_lock root "host.lock" (fn []
-    (let path ($path/join (chatgpt_root root) "host.json"))
+    (let path ($fs/path/join (chatgpt_root root) "host.json"))
     (if ($fs/exists? path)
       (let stored (try ($json/parse ($fs/read_text path)) catch Error nil))
       (if (|| (!= ($head stored/id) Str) ($absent? (#"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" .match stored/id)))

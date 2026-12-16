@@ -2,7 +2,7 @@
 # layout runs byte-identical row code with declarations and sends in the entry
 # file. Run from the repository root after editing rows.gene.
 (fn main [args] : Int
-  (let here ($path/parent this_mod/.path))
+  (let here ($fs/path/parent this_mod/.path))
   (let rows ($fs/read_text $"${here}/rows.gene"))
   (let entry_main "
 (fn main [args] : Int

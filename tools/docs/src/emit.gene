@@ -42,26 +42,26 @@
         (var dirs [])
         (for entry in ($fs/walk path)
           (if (== entry/kind "file")
-            ($fs/remove ($path/join path entry/relative_path))
+            ($fs/remove ($fs/path/join path entry/relative_path))
             else
             (dirs .push entry)))
         (set dirs (sort_by dirs (fn [entry] (- ($str/byte_size entry/relative_path)))))
         (for entry in dirs
-          ($fs/remove_dir ($path/join path entry/relative_path)))
+          ($fs/remove_dir ($fs/path/join path entry/relative_path)))
         ($fs/remove_dir path))
       else
       ($fs/remove path))))
 
 (fn write_file [path text]
-  (let parent ($path/parent path))
+  (let parent ($fs/path/parent path))
   ($fs/make_dir parent)
   ($fs/write_text path text))
 
 (fn md_path [root id]
-  ($path/join (corpus_dir root) $"md/${(storage_id id)}.md"))
+  ($fs/path/join (corpus_dir root) $"md/${(storage_id id)}.md"))
 
 (fn write_pages [root pages]
-  (let md_dir ($path/join (corpus_dir root) "md"))
+  (let md_dir ($fs/path/join (corpus_dir root) "md"))
   (if ($fs/exists? md_dir) (remove_tree md_dir))
   ($fs/make_dir md_dir)
   (for page in pages
@@ -162,14 +162,14 @@
   (var located false)
   (if ($present? dep/path)
     (do
-      (let dir ($path/normalize ($path/join root dep/path)))
-      (let manifest ($path/join dir "package.gene"))
+      (let dir ($fs/path/normalize ($fs/path/join root dep/path)))
+      (let manifest ($fs/path/join dir "package.gene"))
       (if ($fs/exists? manifest)
         (do
           (set located true)
           (let info (read_one manifest))
           (if ($present? info/description) (set description info/description))))
-      (if ($fs/exists? ($path/join dir "docs/index.gene"))
+      (if ($fs/exists? ($fs/path/join dir "docs/index.gene"))
         (set corpus ($str/join ["../../" dep/path "/build/docs/llms.txt"] "")))))
   (let lead ($str/join ["- `" name "` " version] ""))
   (let about (if (!= description "") ($str/join [" — " description] "") else ""))
@@ -353,9 +353,9 @@
     ($str/slice_bytes target 1 (- ($str/byte_size target) 1))
     else
     (do
-      (let dir ($path/parent base))
-      (let joined ($path/join dir target))
-      (let normalized ($path/normalize joined))
+      (let dir ($fs/path/parent base))
+      (let joined ($fs/path/join dir target))
+      (let normalized ($fs/path/normalize joined))
       normalized)))
 
 (fn check_links [root pages modules rows chapters]
@@ -388,7 +388,7 @@
                       (if (not ($has_key? ids id))
                         (problems .push $"${page/id}: link ${target} names no page")))
                     else
-                    (if (not ($fs/exists? ($path/join root file)))
+                    (if (not ($fs/exists? ($fs/path/join root file)))
                       (problems .push $"${page/id}: link ${target} is not a file")))))))
           (set i (+ i 1))))))
   # @see values are ids or names the table knows.
@@ -428,11 +428,11 @@
   (var problems [])
   (for package in packages
     (let dir (package_dir package/path))
-    (let resolved ($path/normalize ($path/join "build/docs" (package_corpus_link package))))
+    (let resolved ($fs/path/normalize ($fs/path/join "build/docs" (package_corpus_link package))))
     (let expected ($str/join [dir "/build/docs/llms.txt"] ""))
     (if (not (== resolved expected))
       (problems .push $"index row ${package/name}: link resolves to ${resolved}, not ${expected}"))
-    (if (not ($fs/exists? ($path/join root ($path/join dir "package.gene"))))
+    (if (not ($fs/exists? ($fs/path/join root ($fs/path/join dir "package.gene"))))
       (problems .push $"index row ${package/name}: ${dir} is not a package directory")))
   problems)
 
@@ -564,17 +564,17 @@
     (lines .push ($str/join ["  {^spelling " (qq head) " ^introduced_in "
       (qq (if ($present? section) section else "")) "}"] "")))
   (lines .push " ]}")
-  (write_file ($path/join (corpus_dir root) "names.gene")
+  (write_file ($fs/path/join (corpus_dir root) "names.gene")
     ($str/join [($str/join lines "\n") ""] "\n")))
 
 (fn write_manifest [root text]
-  (write_file ($path/join (corpus_dir root) "manifest.gene") ($str/join [text ""] "\n")))
+  (write_file ($fs/path/join (corpus_dir root) "manifest.gene") ($str/join [text ""] "\n")))
 
 (fn write_index [root text]
-  (write_file ($path/join (corpus_dir root) "llms.txt") text))
+  (write_file ($fs/path/join (corpus_dir root) "llms.txt") text))
 
 (fn write_sqlite [root pages rows]
-  (let db_path ($path/join (corpus_dir root) "gene-docs.sqlite"))
+  (let db_path ($fs/path/join (corpus_dir root) "gene-docs.sqlite"))
   (if ($fs/exists? db_path) ($fs/remove db_path))
   (let db (open db_path))
   (try
@@ -957,16 +957,16 @@
           (problems .push ($str/join ["fence " section/id ": `" name "` is not in the name table"] ""))))))
   (for problem in (import_problems chapters known)
     (problems .push problem))
-  (let docs ($path/join root "docs/book"))
+  (let docs ($fs/path/join root "docs/book"))
   (if ($fs/exists? docs)
     (for entry in ($fs/walk docs)
       (if (&& (== entry/kind "file") (ends_with? entry/relative_path ".md"))
-        (check_text ($fs/read_text ($path/join docs entry/relative_path)) known
+        (check_text ($fs/read_text ($fs/path/join docs entry/relative_path)) known
           entry/relative_path problems))))
-  (let agents ($path/join root "AGENTS.md"))
+  (let agents ($fs/path/join root "AGENTS.md"))
   (if ($fs/exists? agents)
     (check_text ($fs/read_text agents) known "AGENTS.md" problems))
-  (let skill ($path/join root "tools/gene-lang-skill/SKILL.md"))
+  (let skill ($fs/path/join root "tools/gene-lang-skill/SKILL.md"))
   (if ($fs/exists? skill)
     (check_text ($fs/read_text skill) known "SKILL.md" problems))
   problems)
@@ -1079,8 +1079,8 @@
   (write_index root (llms_text root pkg index modules pages packages runtime))
   (write_names root rows head_intro (if ($present? heads) heads else []))
   (if runtime
-    (write_file ($path/join (corpus_dir root) "skill.md") (skill_text chapters runtime)))
-  (let index_size ($str/byte_size ($fs/read_text ($path/join (corpus_dir root) "llms.txt"))))
+    (write_file ($fs/path/join (corpus_dir root) "skill.md") (skill_text chapters runtime)))
+  (let index_size ($str/byte_size ($fs/read_text ($fs/path/join (corpus_dir root) "llms.txt"))))
   (let dated (dated_language chapters))
   (let summary (summary_report pages rows))
   (let manifest (manifest_text root commit coverage index pages rows

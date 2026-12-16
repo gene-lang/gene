@@ -13,14 +13,14 @@
 (fn open_media_store [state_root : Str, ^max_file_bytes max_file_bytes : Int = 10485760, ^max_total_bytes max_total_bytes : Int = 268435456, ^max_records max_records : Int = 2048] : MediaStore
   (if (|| (< max_file_bytes 1) (< max_total_bytes max_file_bytes) (< max_records 1))
     (media_error "invalid_request" "Invalid media storage limits."))
-  (let root ($path/join state_root "media"))
+  (let root ($fs/path/join state_root "media"))
   ($fs/make_dir root)
   ($fs/set_mode root 448)
-  ($fs/make_dir ($path/join root "objects"))
+  ($fs/make_dir ($fs/path/join root "objects"))
   (MediaStore ^root ($fs/real_path root) ^max_file_bytes max_file_bytes ^max_total_bytes max_total_bytes ^max_records max_records))
 
 (fn index_path [store : MediaStore] : Str
-  ($path/join store/root "index.gene"))
+  ($fs/path/join store/root "index.gene"))
 
 (fn read_index [store : MediaStore]
   (let path (index_path store))
@@ -119,10 +119,10 @@
       (if ($absent? (#"^[0-9a-f]{64}$" .match asset/digest))
         (media_error "unavailable" "Damaged media object identity."))
       (live .put asset/digest true))
-    (for name in ($fs/list_dir ($path/join store/root "objects"))
+    (for name in ($fs/list_dir ($fs/path/join store/root "objects"))
       (if (&& ($present? (#"^[0-9a-f]{64}$" .match name))
               (! ($has_key? live name)))
-        ($fs/remove ($path/join store/root "objects" name))))
+        ($fs/remove ($fs/path/join store/root "objects" name))))
     interrupted)))
 
 (fn validate_id [id : Str]
@@ -131,7 +131,7 @@
 (fn object_path [store : MediaStore, digest : Str] : Str
   (if ($absent? (#"^[0-9a-f]{64}$" .match digest))
     (media_error "unavailable" "Invalid media object digest."))
-  ($path/join store/root "objects" digest))
+  ($fs/path/join store/root "objects" digest))
 
 (fn media_record [store : MediaStore, id : Str]
   (validate_id id)

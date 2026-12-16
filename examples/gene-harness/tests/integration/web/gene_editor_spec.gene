@@ -19,7 +19,7 @@
     (isolated this_mod/.path
       "passes the browser scenarios, compiles the demo, and runs the machine helper"
       (fn [workspace]
-        (let scenarios_dir ($path/join workspace "scenarios"))
+        (let scenarios_dir ($fs/path/join workspace "scenarios"))
         (let scenarios (await ($os/exec_async ^timeout_ms 120000 ^max_bytes 4194304
           ($os/executable_path) "build" "--target" "web" "--out-dir" scenarios_dir
           (package_path "tests/fixtures/gene_editor_scenarios.gene"))))
@@ -36,7 +36,7 @@
         # The demo client only needs to build: its page and routes are checked
         # by the demo itself, which is an ordinary application rather than a
         # test fixture.
-        (let demo_dir ($path/join workspace "demo"))
+        (let demo_dir ($fs/path/join workspace "demo"))
         (let demo (await ($os/exec_async ^timeout_ms 120000 ^max_bytes 4194304
           ($os/executable_path) "build" "--target" "web" "--out-dir" demo_dir
           (package_path "examples/gene-editor/client.gene"))))
@@ -50,7 +50,7 @@
 
         # The Harness panel layer: availability, attachments, conflicts, and
         # draft restoration through workspace-scoped storage.
-        (let panel_dir ($path/join workspace "panel"))
+        (let panel_dir ($fs/path/join workspace "panel"))
         (let panel_build (await ($os/exec_async ^timeout_ms 120000 ^max_bytes 4194304
           ($os/executable_path) "build" "--target" "web" "--out-dir" panel_dir
           (package_path "tests/fixtures/gene_editor_panel_scenarios.gene"))))
@@ -78,9 +78,9 @@
         # The companion tool is built separately (`nimble tools`). Where it is
         # absent, the component's degraded path is already covered by the
         # "missing helper" browser scenario, so this drops to the build checks.
-        (let viewer ($path/join ($path/parent ($os/executable_path)) "gene-viewer"))
+        (let viewer ($fs/path/join ($fs/path/parent ($os/executable_path)) "gene-viewer"))
         (if ($fs/exists? viewer)
-          (let draft ($path/join workspace "draft.gene"))
+          (let draft ($fs/path/join workspace "draft.gene"))
           ($fs/write_text draft "(fn 🙂 [x] x")
           (let analysis
             (await
@@ -112,7 +112,7 @@
             (== reply/selected/endUtf16 12)
             "UTF-16 offsets count the supplementary character as two units")
           # A lexical error is the stale-view signal: no outline for the text.
-          (let broken ($path/join workspace "broken.gene"))
+          (let broken ($fs/path/join workspace "broken.gene"))
           ($fs/write_text broken "(fn broken [] \"unterminated)")
           (let broken_run
             (await
@@ -129,7 +129,7 @@
           ($assert (== broken_reply/ok false) "a lexical error reports ok false")
           ($assert (== ($size broken_reply/outline) 0) "a lexical error reports no outline")
           # Formatting goes through the same tool and the existing formatter.
-          (let unformatted ($path/join workspace "unformatted.gene"))
+          (let unformatted ($fs/path/join workspace "unformatted.gene"))
           ($fs/write_text unformatted "(fn  f[x]x)")
           (let format_run
             (await

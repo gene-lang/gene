@@ -1,0 +1,22 @@
+(mod path)
+
+(fn extension [path : Str] : Str
+  ^errors []
+  @doc "Returns a path's extension with its dot, such as `\".txt\"`, or `\"\"` when there is none."
+  @see ["book/io/paths"]
+  @for "gene/fs/path/extension"
+  nil)
+
+(fn join [path : Str, more...] : Str
+  ^errors [PathError]
+  @doc "Joins path components with `/`, without touching the filesystem."
+  @see ["book/io/paths"]
+  @for "gene/fs/path/join"
+  nil)
+
+(fn relative [target : Str, base : Str] : Str
+  ^errors []
+  @doc "Returns a path relative to a base directory, such as `\"b/c\"` for `\"/a/b/c\"` from `\"/a\"`."
+  @see ["book/io/paths"]
+  @for "gene/fs/path/relative"
+  nil)

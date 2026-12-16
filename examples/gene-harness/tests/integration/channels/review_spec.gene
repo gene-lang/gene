@@ -67,7 +67,7 @@
   (it "checkpoints independent records beyond the aggregate serde limit and rejects an unreadable record before commit" []
     (isolated this_mod/.path "checkpoints independent records beyond the aggregate serde limit and rejects an unreadable record before commit"
       (fn [workspace]
-        (let directory ($path/join workspace "records"))
+        (let directory ($fs/path/join workspace "records"))
         (let store (open_channel_store directory "review" {^items {}}))
         (try
           (mutate store (fn [state]
@@ -95,7 +95,7 @@
   (it "refuses to roll back a committed checkpoint when the reader policy rejects it" []
     (isolated this_mod/.path "refuses to roll back a committed checkpoint when the reader policy rejects it"
       (fn [workspace]
-        (let directory ($path/join workspace "policy")) ($fs/make_dir directory)
+        (let directory ($fs/path/join workspace "policy")) ($fs/make_dir directory)
         (let writer (store_open ^root directory))
         (writer .Store:checkpoint 1 {^data [1]})
         (let many []) (repeat 100 (many .push 1))
@@ -107,7 +107,7 @@
   (it "migrates monolithic checkpoints and preserves nil records without accepting corrupt leaves" []
     (isolated this_mod/.path "migrates monolithic checkpoints and preserves nil records without accepting corrupt leaves"
       (fn [workspace]
-        (let directory ($path/join workspace "legacy")) ($fs/make_dir directory)
+        (let directory ($fs/path/join workspace "legacy")) ($fs/make_dir directory)
         (let legacy (store_open ^root directory))
         (legacy .Store:checkpoint 1 {^channels {^format 1 ^kind "review" ^revision 1 ^items {^nil nil ^old "kept"}}})
         legacy/.Store:close
@@ -244,7 +244,7 @@
     (isolated this_mod/.path "preserves progress revision and Slack timestamp across asymmetric pruning and reopening"
       (fn [workspace]
         (for order in [["workspace"] ["owner"] ["workspace" "owner"] ["owner" "workspace"]]
-          (let root ($path/join workspace ($str/join order "-")))
+          (let root ($fs/path/join workspace ($str/join order "-")))
           (fixture root (fn [f]
             (let request (receive f "EvRoot" "1.000001" "<@UBOT> Start."))
             (let binding (/binding (queue_status f/harness/runtime/services/values/channel_queues request/session)))

@@ -81,7 +81,7 @@
                 "\" \"once\") (Outcome ^prompt \"Review the action receipt.\")")))
           "(computer_receipt \"once\") (Outcome ^^done ^reply \"Receipt retained.\")"))
         (let service (test_service ^workspace root ^provider provider))
-        (let driver (open_driver ($path/join root "computer-fixture") ^transport transport))
+        (let driver (open_driver ($fs/path/join root "computer-fixture") ^transport transport))
         (driver_cell .set driver)
         (let state (open_computer_host service/runtime ^driver driver))
         (let session (create_session service))
@@ -109,7 +109,7 @@
           (close_computer_host state))
         ($assert (== ends/.get 1) "Contacted computer session was not released exactly once.")
         (let restarted (test_service ^workspace root ^provider provider))
-        (let next_driver (open_driver ($path/join root "computer-fixture") ^transport transport))
+        (let next_driver (open_driver ($fs/path/join root "computer-fixture") ^transport transport))
         (let next_state (open_computer_host restarted/runtime ^driver next_driver))
         (try
           (replace_seam restarted/runtime/h "core" "computer/host" (computer_host_binding next_state))

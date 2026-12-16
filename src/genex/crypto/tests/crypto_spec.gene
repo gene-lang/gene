@@ -14,7 +14,7 @@
   (it "verifies an independently generated signature and refuses modified inputs" []
     # Public components/signature generated independently with Node's crypto.
     # No private key is retained in the fixture or used by this library.
-    (let path ($path/join ($path/parent this_mod/.path) "rs256.json"))
+    (let path ($fs/path/join ($fs/path/parent this_mod/.path) "rs256.json"))
     (let fixture ($json/parse ($fs/read_text path)))
     (let modulus (decode_url fixture/n)) (let exponent (decode_url fixture/e))
     (let message ($binary/from_str fixture/message))
@@ -27,7 +27,7 @@
 
 (describe "OIDC ID-token validation"
   (it "checks signed identity, audience, nonce, validity and access-token binding" []
-    (let path ($path/join ($path/parent this_mod/.path) "tokens.json"))
+    (let path ($fs/path/join ($fs/path/parent this_mod/.path) "tokens.json"))
     (let fixture ($json/parse ($fs/read_text path)))
     (for token in [fixture/valid fixture/multiple_audiences]
       (let claims (verify_id_token token fixture/jwks "https://issuer.example" "client" "nonce" 2000))

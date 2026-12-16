@@ -30,9 +30,9 @@
      ^event {^type event_type ^user author ^channel "C123" ^ts ts ^text text}}})
 
 (fn fixture [workspace, body]
-  (let root ($path/join workspace "owner"))
+  (let root ($fs/path/join workspace "owner"))
   (let owner (open_authority root))
-  (let queues (open_queues ($path/join workspace "queues") workspace))
+  (let queues (open_queues ($fs/path/join workspace "queues") workspace))
   (try
     (configure_account owner "dobi" ^config {^secret_file "/reference" ^library "/adapter.so"}
       {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})
@@ -125,7 +125,7 @@
             (let now ($os/wall_ms))
             (mutate f/queues (fn [state] (prune state now) (prune state (+ now 691200000)) nil))
             (close_channel_store f/queues)
-            (let reopened (open_queues ($path/join workspace "queues") workspace))
+            (let reopened (open_queues ($fs/path/join workspace "queues") workspace))
             (try
               (let stored (snapshot reopened))
               (let queue (stored/queues .get f/session))

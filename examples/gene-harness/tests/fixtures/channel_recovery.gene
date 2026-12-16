@@ -15,11 +15,11 @@
 (import api_adapter ^from "../../src/builtin/slack/adapter")
 
 (fn read_count [root : Str]
-  (let filename ($path/join root "model-count"))
+  (let filename ($fs/path/join root "model-count"))
   (if ($fs/exists? filename) ($parse/parse_int ($fs/read_text filename)) else 0))
 
 (fn crash [root : Str, point : Str]
-  ($fs/write_text_atomic ($path/join root "crash-marker") point)
+  ($fs/write_text_atomic ($fs/path/join root "crash-marker") point)
   # Like the other process recovery fixtures, bypass host shutdown and every
   # pending flush/ensure. The parent must reopen the physical checkpoints.
   ($os/exit 73))
@@ -27,9 +27,9 @@
 (fn model_callback [root : Str, ^point point : Str = "normal"]
   (fn [request]
     (let count (+ (read_count root) 1))
-    ($fs/write_text_atomic ($path/join root "model-count") ($to_str count))
-    (if (&& (== point "browser") ($fs/exists? ($path/join root "ask-question")))
-      ($fs/remove ($path/join root "ask-question"))
+    ($fs/write_text_atomic ($fs/path/join root "model-count") ($to_str count))
+    (if (&& (== point "browser") ($fs/exists? ($fs/path/join root "ask-question")))
+      ($fs/remove ($fs/path/join root "ask-question"))
       (return "(Outcome ^questions [{^id \"color\" ^prompt \"Choose a color\" ^choices [\"blue\" \"red\"]}] ^reply \"Choose a color.\")"))
     (if (== point "effect")
       (return "($fs/write_text \"effect.txt\" \"once\") ($fs/write_text \"crash-marker\" \"effect\") ($os/exit 73)"))
@@ -76,7 +76,7 @@
     (if (same? watcher (/watcher (service/runtime/services/values/controller/rounds/.get .get session))) (return nil))))
 
 (fn remote_messages [root : Str]
-  (let filename ($path/join root "remote-messages.gene"))
+  (let filename ($fs/path/join root "remote-messages.gene"))
   (if ($fs/exists? filename) ($serde/read_data ($fs/read_text filename)) else []))
 
 (fn remote_api [root : Str, ^crash_part crash_part = nil]
@@ -88,7 +88,7 @@
     (let data request/params)
     (if (== request/method "chat.delete")
       (let kept ($filter messages (fn [message] (!= message/ts data/ts))))
-      ($fs/write_text_atomic ($path/join root "remote-messages.gene") ($serde/write_data kept))
+      ($fs/write_text_atomic ($fs/path/join root "remote-messages.gene") ($serde/write_data kept))
       (return
         {^status 200 ^headers [] ^body ($binary/from_str ($json/stringify {^^ok ^ts data/ts}))}))
     (if (== request/method "chat.update")
@@ -103,17 +103,17 @@
             data/metadata)
           (set found true)))
       ($assert found "updated remote message does not exist")
-      ($fs/write_text_atomic ($path/join root "remote-messages.gene") ($serde/write_data messages))
+      ($fs/write_text_atomic ($fs/path/join root "remote-messages.gene") ($serde/write_data messages))
       (return
         {^status 200 ^headers [] ^body ($binary/from_str ($json/stringify {^^ok ^ts data/ts}))}))
     ($assert (== request/method "chat.postMessage"))
-    (let counter ($path/join root "remote-sequence"))
+    (let counter ($fs/path/join root "remote-sequence"))
     (let next (+ (if ($fs/exists? counter) ($parse/parse_int ($fs/read_text counter)) else messages/.size) 1))
     ($fs/write_text_atomic counter ($to_str next))
     (let ts ($to_str (+ next 1) ".000001"))
     (messages .push {^user "UBOT" ^ts ts ^thread_ts data/thread_ts ^text data/text
       ^metadata data/metadata})
-    ($fs/write_text_atomic ($path/join root "remote-messages.gene") ($serde/write_data messages))
+    ($fs/write_text_atomic ($fs/path/join root "remote-messages.gene") ($serde/write_data messages))
     (if (== data/metadata/event_payload/part crash_part) (crash root "remote_unknown"))
     {^status 200 ^headers [] ^body ($binary/from_str ($json/stringify {^^ok ^ts ts}))})))
 
@@ -160,7 +160,7 @@
           (crash root point)))
       (let round (states .get "round"))
       (if ($absent? round/digest) (continue))
-      (let receipt ($serde/read_data ($fs/read_text ($path/join service/runtime/state_root "blobs" round/digest))))
+      (let receipt ($serde/read_data ($fs/read_text ($fs/path/join service/runtime/state_root "blobs" round/digest))))
       (if (|| (&& (== point "continuation_claim") ($present? receipt/continuation_intent))
               (&& (== point "replacement_saved") ($present? receipt/queue_replacement))
               (&& (== point "superseded_boundary") (== receipt/request_id "superseding")))
@@ -172,7 +172,7 @@
   (let service (counted_service root ^point point))
   (configure_fixture service)
   (if (["continuation_claim" "replacement_saved" "manual_hold" "superseded_boundary"] .contains? point)
-    (let filename ($path/join service/runtime/state_root "config.gene"))
+    (let filename ($fs/path/join service/runtime/state_root "config.gene"))
     (let config ($serde/read_data ($fs/read_text filename)))
     (config .put "turn_limit" 1)
     ($fs/write_text filename ($serde/write_data config)))

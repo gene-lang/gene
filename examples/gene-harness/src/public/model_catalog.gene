@@ -170,7 +170,7 @@
   nil)
 
 (fn load_catalog_cache [catalog]
-  (let path ($path/join catalog/root ".gene-harness" "model_catalog.gene"))
+  (let path ($fs/path/join catalog/root ".gene-harness" "model_catalog.gene"))
   (if (! ($fs/exists? path)) (return nil))
   (try
     (let saved ($serde/read_data ($fs/read_text path)))
@@ -190,8 +190,8 @@
     (providers .put name {^models (?? found/models []) ^transport (?? found/transport nil)
       ^provider_transport found/provider_transport ^updated_ms (?? found/updated_ms nil)}))
   (try
-    ($fs/make_dir ($path/join catalog/root ".gene-harness"))
-    ($fs/write_text_atomic ($path/join catalog/root ".gene-harness" "model_catalog.gene")
+    ($fs/make_dir ($fs/path/join catalog/root ".gene-harness"))
+    ($fs/write_text_atomic ($fs/path/join catalog/root ".gene-harness" "model_catalog.gene")
       ($serde/write_data {^version 1 ^providers providers}))
   catch Error nil))
 

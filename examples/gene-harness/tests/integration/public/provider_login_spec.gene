@@ -109,7 +109,7 @@
   (it "prefers environment keys over the saved login without opening a broken record" []
     (isolated this_mod/.path "prefers environment keys over the saved login without opening a broken record"
       (fn [workspace]
-        (let auth_root ($path/join workspace "credential-precedence"))
+        (let auth_root ($fs/path/join workspace "credential-precedence"))
         (write_openrouter_record auth_root "SECRET_STORED_KEY")
         (for [environment expected source] in
           [[{^OPENROUTER_API_KEY nil ^OPENROUTER_KEY nil} "SECRET_STORED_KEY" "file"]

@@ -14,7 +14,7 @@
 (import $json/parse)
 
 (fn helper_path [] : Str
-  (let sibling ($path/join ($path/parent ($os/executable_path)) "gene-viewer"))
+  (let sibling ($fs/path/join ($fs/path/parent ($os/executable_path)) "gene-viewer"))
   (if ($fs/exists? sibling) sibling else "gene-viewer"))
 
 (fn helper_available? [] : Bool
@@ -63,7 +63,7 @@
   (let version (as_int request/version 0))
   (let name (as_text request/name "draft.gene"))
   (let text (as_text request/text ""))
-  (let path ($path/join temp_dir
+  (let path ($fs/path/join temp_dir
     $"draft-${($os/process_id)}-${($crypto/random_hex 8)}.gene"))
   ($fs/write_text path text)
   (var args [

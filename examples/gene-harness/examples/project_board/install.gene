@@ -5,7 +5,7 @@
 (import row ^from "../../src/kernel")
 
 (fn main [args] : Int
-  (let source ($fs/read_text ($path/join ($path/parent this_mod/.path) "project_board.gene")))
+  (let source ($fs/read_text ($fs/path/join ($fs/path/parent this_mod/.path) "project_board.gene")))
   (let service (open_session_service ^workspace (?? args/0 "") ^^offline))
   (try
     (register_plugin ^^replace service/runtime/workspace service/runtime/h "project_board" source)

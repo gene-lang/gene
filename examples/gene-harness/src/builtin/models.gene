@@ -86,9 +86,9 @@
 (fn models [^root root = nil] : Plugin
   (let error (try
     (if ($absent? asset/.get)
-      (asset .set ($web/load ($path/join this_pkg/root "client" "plugins" "models_picker.gene"))))
+      (asset .set ($web/load ($fs/path/join this_pkg/root "client" "plugins" "models_picker.gene"))))
     (if ($absent? page_asset/.get)
-      (page_asset .set ($web/load ($path/join this_pkg/root "client" "plugins" "models_page.gene"))))
+      (page_asset .set ($web/load ($fs/path/join this_pkg/root "client" "plugins" "models_page.gene"))))
     (if ($absent? stylesheet/.get)
       (stylesheet .set ($web/stylesheet "models" """
 .models-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); max-width: 100%; }

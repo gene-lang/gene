@@ -8,7 +8,7 @@
 (import command_receipt submit_command ^from "../../../src/runtime/commands")
 
 (let example_dir (module_dir this_mod/.path))
-(let package_root ($path/parent ($path/parent ($path/parent example_dir))))
+(let package_root ($fs/path/parent ($fs/path/parent ($fs/path/parent example_dir))))
 
 (fn fixture [path : Str] ($fs/read_text $"${example_dir}/${path}"))
 (fn fixture_data [path : Str] (($parse/read_all (fixture path)) .next))

@@ -1,0 +1,338 @@
+# Paths: segments, guards, first and all queries, and in-place writes
+# (the design is archived in docs/archive/path-design.md).
+(import $test/[assert_equal assert_raises describe it])
+(import $path/[Predicate head not and or])
+
+(fn sample []
+  {^users  [{^name "Grace" ^roles []}
+            {^name "Ada"   ^email "ada@x.org"   ^roles ["admin"]}
+            {^name "Linus" ^email "linus@y.org" ^roles ["dev"]}]
+   ^config {^db_host "db.local" ^db_port 5432 ^name "app"}})
+
+(let admin? (Predicate (fn [u] ($contains? u/roles "admin"))))
+(let db #"^db_")
+(let every ($range 0 -1 ^^include_end))
+
+(fn all_of_path [p root]
+  ($into (p .all root) []))
+
+(describe "query one"
+  (it "reads names and positions" []
+    (let data (sample))
+    (assert_equal data/users/1/name "Ada")
+    (assert_equal data/users/-1/name "Linus")
+    (assert_equal data/users/0/email nil))
+
+  (it "answers the first result that completes the whole path" []
+    (let data (sample))
+    (assert_equal data/users/*/email "ada@x.org")
+    (assert_equal data/users/*/%admin?/name "Ada")
+    (assert_equal data/config/%db "db.local"))
+
+  (it "uses the Path's ^default when nothing completes it" []
+    (let data (sample))
+    (assert_equal ((Path "users" 0 "email" ^default "none") data) "none"))
+
+  (it "sends a message through a transform" []
+    (let data (sample))
+    (assert_equal data/users/1/roles/.size 1))
+
+  (it "stops a branch at ? before a message that would act on nil" []
+    (let data (sample))
+    (assert_equal data/users/9/?/.size nil))
+
+  (it "raises PathMissing, an Error, at a ! guard" []
+    (let data (sample))
+    (let error (assert_raises (fn [] data/users/0/email/!) PathMissing))
+    (assert_equal error/found "missing")
+    (assert_equal error/at 3))
+
+  (it "treats a stored nil as present for ? but absent for !" []
+    (let d {^a nil})
+    (assert_equal d/a/? nil)
+    (let error (assert_raises (fn [] d/a/!) PathMissing))
+    (assert_equal error/found "nil"))
+
+  (it "reads a HashMap's Str keys by name" []
+    (let m {{"k" : 1 2 : "two"}})
+    (assert_equal m/k 1)
+    (assert_raises (fn [] m/0) Fault)
+    (assert_equal ((Path ($path/as_key 2)) m) "two"))
+
+  (it "fails loudly on a segment kind it cannot read" []
+    (assert_raises (fn [] ((Path "a" Str) {^a 1})) Fault)
+    (assert_raises (fn [] ((Path "a" [0 [1 2]]) {^a [1]})) Fault))
+
+  (it "raises a Fault for a callable that does not take one argument" []
+    (assert_raises (fn [] (Path "a" (fn [x y] x))) Fault))
+
+  (it "treats a Str as one value" []
+    (let d {^s "héllo"})
+    (assert_raises (fn [] d/s/0) Fault)
+    (assert_equal d/s/.chars/1 'é')
+    (assert_equal d/s/.graphemes/0 "h")
+    (assert_equal d/s/.bytes/0 104)))
+
+(describe "query all"
+  (it "yields every result as a lazy Stream" []
+    (let data (sample))
+    (assert_equal (all_of_path (Path "users" "*" "email") data)
+                  ["ada@x.org" "linus@y.org"])
+    (assert_equal (all_of_path (Path "users" "*" "name") data)
+                  ["Grace" "Ada" "Linus"]))
+
+  (it "filters with a Predicate guard and its combinators" []
+    (let data (sample))
+    (assert_equal (all_of_path (Path "users" "*" (not admin?) "name") data)
+                  ["Grace" "Linus"])
+    (let dev? (Predicate (fn [u] ($contains? u/roles "dev"))))
+    (assert_equal (all_of_path (Path "users" "*" (or admin? dev?) "name") data)
+                  ["Ada" "Linus"])
+    (assert_equal (all_of_path (Path "users" "*" (and (not admin?) (not dev?)) "name") data)
+                  ["Grace"]))
+
+  (it "selects keys by Regex" []
+    (let data (sample))
+    (assert_equal (all_of_path (Path "config" db) data) ["db.local" 5432]))
+
+  (it "slices with a Range and a List of segments" []
+    (let data (sample))
+    (assert_equal (all_of_path (Path "users" ($range 0 2) "name") data) ["Grace" "Ada"])
+    (assert_equal (all_of_path (Path "users" every "name") data) ["Grace" "Ada" "Linus"])
+    (assert_equal (all_of_path (Path "users" [0 2] "name") data) ["Grace" "Linus"])
+    (assert_equal (all_of_path (Path "users" ($range 2 0 -1) "name") data) ["Linus" "Ada"]))
+
+  (it "keeps stored nils and drops misses" []
+    (let d {^xs [{^v 1} {^v nil} {}]})
+    (assert_equal (all_of_path (Path "xs" "*" "v") d) [1 nil])
+    (assert_equal (all_of_path (Path "xs" "*" "v" "?") d) [1]))
+
+  (it "is lazy: $take stops the walk" []
+    (let data (sample))
+    (assert_equal (((Path "users" "*" "roles" "*") .all data) -> $take 1 -> $into [])
+                  ["admin"]))
+
+  (it "walks descendants in document order" []
+    (let code (quote (do (fn a [] 1) (if ok (fn b [] 2)))))
+    (assert_equal (all_of_path (Path $path/descendants ($path/head ($to_sym "fn"))) code)
+                  [(quote (fn a [] 1)) (quote (fn b [] 2))]))
+
+  (it "fans out a generator function" []
+    (fn ^^generator words [line]
+      (for w in ($str/split line " ") (yield w)))
+    (let doc {^lines ["a b" "c"]})
+    (assert_equal (all_of_path (Path "lines" "*" words) doc) ["a" "b" "c"]))
+
+  (it "matches strings with $path/match" []
+    (let d {^names ["ab1" "cd" "ef2"]})
+    (let found (all_of_path (Path "names" "*" ($path/match #"[0-9]") "text") d))
+    (assert_equal found ["1" "2"]))
+
+  (it "tests existence, even of a stored nil" []
+    (let d {^a nil})
+    (assert_equal ($path/exists? (Path "a") d) true)
+    (assert_equal ($path/exists? (Path "b") d) false)))
+
+(describe "path values"
+  (it "answers its shape" []
+    (assert_equal ((Path "a" 0) .size) 2)
+    (assert_equal ((Path "a" 0) .singular?) true)
+    (assert_equal ((Path "a" "*") .singular?) false)
+    (assert_equal ((Path "a" 0) .selector?) true)
+    (assert_equal ((Path "a" "*") .selector?) false)
+    (assert_equal ((Path "a" 0 "b") .parent) (Path "a" 0))
+    (assert_equal ((Path "a" 0 "b") .last) "b")
+    (assert_equal (((Path "a") .append 1) .segments) ["a" 1])))
+
+(describe "update"
+  (it "sets the existing key and creates a missing one" []
+    (let data (sample))
+    (set data/users/1/email "ada@new.org")
+    (assert_equal data/users/1/email "ada@new.org")
+    (set data/users/0/email "grace@x.org")
+    (assert_equal data/users/0/email "grace@x.org"))
+
+  (it "updates only what exists" []
+    (let data (sample))
+    ((Path "users" 2 "email") .update data "linus@z.org")
+    (assert_equal data/users/2/email "linus@z.org")
+    (assert_raises (fn [] ((Path "users" 0 "phone") .update data "555")) PathMissing))
+
+  (it "creates only what is absent" []
+    (let data (sample))
+    ((Path "users" 0 "phone") .create data "555")
+    (assert_equal data/users/0/phone "555")
+    (assert_raises (fn [] ((Path "users" 1 "email") .create data "a@b.c")) PathExists))
+
+  (it "raises PathMissing for a missing parent unless ? guards it" []
+    (let data (sample))
+    (assert_raises (fn [] (set data/nope/x 1)) PathMissing)
+    (assert_equal (set data/nope/?/x 1) nil))
+
+  (it "tests the current value with a guard after the last selector" []
+    (let data (sample))
+    (assert_raises (fn [] (set data/users/0/phone/! "555")) PathMissing)
+    (set data/users/1/email/? "a@b.c")
+    (assert_equal data/users/1/email "a@b.c")
+    (set data/users/0/email/? "never")
+    (assert_equal data/users/0/email nil))
+
+  (it "writes every location of a plural selector" []
+    (let data (sample))
+    (set data/users/%every/active true)
+    (assert_equal (all_of_path (Path "users" "*" "active") data) [true true true])
+    (set data/config/%db "redacted")
+    (assert_equal (all_of_path (Path "config" db) data) ["redacted" "redacted"]))
+
+  (it "rejects a write through a read-only segment" []
+    (let data (sample))
+    (assert_raises (fn [] (set data/users/*/active true)) Fault))
+
+  (it "computes the new value with update_with and set_with" []
+    (let data (sample))
+    (let bump (fn [_ n] (if (== n nil) 1 else (+ n 1))))
+    (assert_equal ((Path "users" 0 "logins") .set_with data bump) 1)
+    (assert_equal ((Path "users" 0 "logins") .set_with data bump) 2)
+    (assert_equal ((Path "users" 0 "logins") .update_with data bump) 3)
+    (assert_raises (fn [] ((Path "users" 1 "logins") .update_with data bump)) PathMissing)
+    (let mask (fn [k v] (if (== k "db_port") v else "***")))
+    (assert_equal ((Path "config" db) .update_with data mask) ["***" 5432])
+    (assert_raises (fn [] ((Path "users" 0 "logins") .set_with data (fn [x] x))) Fault))
+
+  (it "stores a function value with set without calling it" []
+    (let data (sample))
+    (let f (fn [x] x))
+    (set data/config/handler f)
+    (assert_equal (same? data/config/handler f) true)))
+
+(describe "delete"
+  (it "removes a key and returns the removed value" []
+    (let data (sample))
+    (assert_equal ((Path "config" "db_host") .delete data) "db.local")
+    (assert_equal data/config/db_host nil)
+    (assert_equal ((Path "config" "nope") .delete data) nil))
+
+  (it "removes list items, later ones shifting down" []
+    (let data (sample))
+    (let removed ((Path "users" 0) .delete data))
+    (assert_equal removed/name "Grace")
+    (assert_equal data/users/0/name "Ada")
+    (assert_equal ($size data/users) 2))
+
+  (it "resolves positions before removing any, highest first" []
+    (let data (sample))
+    ((Path "users" [0 1]) .delete data)
+    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Linus"]))
+
+  (it "removes keys that match a Regex" []
+    (let data (sample))
+    ((Path "config" db) .delete data)
+    (assert_equal data/config {^name "app"}))
+
+  (it "removes a Range of positions" []
+    (let data (sample))
+    ((Path "users" ($range 0 3 2)) .delete data)
+    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada"]))
+
+  (it "does nothing for a missing child" []
+    (let data (sample))
+    (assert_equal ((Path "users" 9) .delete data) nil)
+    (assert_equal ($size data/users) 3)))
+
+(type Ring ^props {^items List})
+(impl ListLike for Ring
+  (message size [] : Int ($size self/items))
+  (message get [index : Int] : Any self/items/%index)
+  (message set [index : Int value : Any] : Any (set self/items/%index value))
+  (message insert [index : Int value : Any] : Any (self/items .push value))
+  (message delete [index : Int] : Any ((Path "items" index) .delete self)))
+
+(type Registry ^props {^store Map})
+(impl MapLike for Registry
+  (message get [key : Str] : Any (self/store .get key))
+  (message size [] : Int self/store/.size)
+  (message set [key : Str value : Any] : Any (self/store .set key value))
+  (message has? [key : Str] : Bool ($has_key? self/store key))
+  (message delete [key : Str] : Any (self/store .delete key))
+  (message keys [] : List ($map ($into (self/store .to_pairs_stream) []) (fn [pair] ($to_str (pair .get 0))))))
+
+(describe "ListLike and MapLike"
+  (it "reads a user ListLike by position, slice, and children" []
+    (let ring (Ring ^items [10 20 30 40]))
+    (assert_equal ring/0 10)
+    (assert_equal ring/-1 40)
+    (assert_equal (all_of_path (Path "*") ring) [10 20 30 40])
+    (assert_equal (all_of_path (Path ($range 1 3)) ring) [20 30])
+    (assert_equal (all_of_path (Path [0 3]) ring) [10 40]))
+
+  (it "writes and deletes through a user ListLike" []
+    (let ring (Ring ^items [10 20 30 40]))
+    (set ring/1 99)
+    (assert_equal ring/items [10 99 30 40])
+    ((Path 0) .delete ring)
+    (assert_equal ring/items [99 30 40])
+    ((Path [0 1]) .delete ring)
+    (assert_equal ring/items [40]))
+
+  (it "reads a user MapLike by name and by Regex" []
+    (let reg (Registry ^store {^alpha 1 ^beta 2 ^gamma 3}))
+    (assert_equal reg/alpha 1)
+    (assert_equal reg/missing nil)
+    (assert_equal (all_of_path (Path #"^(alpha|gamma)$") reg) [1 3]))
+
+  (it "writes and deletes through a user MapLike" []
+    (let reg (Registry ^store {^alpha 1}))
+    (set reg/delta 4)
+    (assert_equal reg/store/delta 4)
+    (assert_equal ((Path "alpha") .delete reg) 1)
+    (assert_equal reg/alpha nil))
+
+  (it "reports what a value can do with $path/traversal" []
+    (assert_equal ($path/traversal [1 2]) {^list true ^map false ^list_size 2})
+    (assert_equal ($path/traversal {^a 1}) {^list false ^map true ^map_size 1})
+    (assert_equal ($path/traversal (quote (n ^a 1 2 3))) {^list true ^map true ^list_size 2 ^map_size 1})
+    (assert_equal ($path/traversal 5) {^list false ^map false})
+    (assert_equal ((Path "list_size") ($path/traversal ([1] .to_stream))) -1)))
+
+(describe "related additions"
+  (it "takes include_start and include_end on $range" []
+    (assert_equal (($range 0 3) -> $into []) [0 1 2])
+    (assert_equal (($range 0 3 ^^include_end) -> $into []) [0 1 2 3])
+    (assert_equal (($range 0 3 ^!include_start) -> $into []) [1 2])
+    (assert_equal (($range 0 6 2) -> $into []) [0 2 4])
+    (assert_raises (fn [] ($range 0 4 2 true)) Fault))
+
+  (it "replaces a node's head in place with .set_head" []
+    (let n (quote (a 1 2)))
+    (n .set_head (quote b))
+    (assert_equal ($head n) (quote b))
+    (assert_equal n/.body [1 2]))
+
+  (it "writes a Map key with .set as well as .put" []
+    (let m {^a 1})
+    (m .set "b" 2)
+    (m .put "c" 3)
+    (assert_equal m {^a 1 ^b 2 ^c 3})))
+
+(describe "segments as text"
+  (it "treats a Symbol and a Str with the same text as one segment" []
+    (assert_equal (Path (quote a) (quote b)) (Path "a" "b"))
+    (assert_equal (quote /a/b) (Path "a" "b")))
+
+  (it "lets $path/as_key force a key that looks like a guard or *" []
+    (let m {^"*" 5 ^"?" 6})
+    (let star ($path/as_key "*"))
+    (assert_equal m/%star 5)
+    (assert_equal ((Path ($path/as_key "?")) m) 6))
+
+  (it "lets data choose a segment through %" []
+    (let k ".size")
+    (let d {^a [1 2 3]})
+    (assert_equal d/a/%k 3)
+    (let safe ($path/as_key ".size"))
+    (assert_equal ((Path "a" safe) {^a {^".size" 7}}) 7))
+
+  (it "reads a Stream forward with * and a Range, and refuses a position" []
+    (assert_equal (all_of_path (Path "*") ([1 2 3 4] .to_stream)) [1 2 3 4])
+    (assert_equal (all_of_path (Path ($range 1 3)) ([1 2 3 4] .to_stream)) [2 3])
+    (assert_raises (fn [] ((Path 0) ([1 2] .to_stream))) Fault)))

@@ -17,11 +17,11 @@
           ^timeout_ms 10000 ^max_bytes 4096))
         (try
           (let deadline (+ ($os/monotonic_ms) 5000))
-          (while (! (&& ($fs/exists? ($path/join workspace "ready-a"))
-                        ($fs/exists? ($path/join workspace "ready-b"))))
+          (while (! (&& ($fs/exists? ($fs/path/join workspace "ready-a"))
+                        ($fs/exists? ($fs/path/join workspace "ready-b"))))
             ($assert (< ($os/monotonic_ms) deadline) "independent savers did not reach the barrier")
             ($sleep 1))
-          ($fs/write_text ($path/join workspace "start") "start")
+          ($fs/write_text ($fs/path/join workspace "start") "start")
           (let first (await a))
           (let second (await b))
           ($assert (== first/status 0) first/stderr)
@@ -40,14 +40,14 @@
   (it "bounds lock waits and returns inert errors for broken files" []
     (isolated this_mod/.path "bounds lock waits and returns inert errors for broken files"
       (fn [workspace]
-        ($fs/make_dir ($path/join workspace ".gene-harness"))
+        ($fs/make_dir ($fs/path/join workspace ".gene-harness"))
         (let path (models_path workspace))
         ($fs/write_text path "(serde_v1 ($fs/write_text \"MUST_NOT_EXIST\" \"SECRET_SENTINEL\"))")
         (let state (read_models_file workspace))
         ($assert (! state/errors/.empty?))
-        ($assert (! ($fs/exists? ($path/join workspace "MUST_NOT_EXIST"))))
+        ($assert (! ($fs/exists? ($fs/path/join workspace "MUST_NOT_EXIST"))))
         ($assert (! ($str/contains? ($serde/write_data state/errors) "SECRET_SENTINEL")))
-        (let lock ($fs/try_lock ($path/join workspace ".gene-harness" "models.lock")))
+        (let lock ($fs/try_lock ($fs/path/join workspace ".gene-harness" "models.lock")))
         (try
           (let rejected (try
             (write_models_file ^wait_ms 20 workspace {^version 1} state/digest)

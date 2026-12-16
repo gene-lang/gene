@@ -17,8 +17,8 @@
 (import close_runtime open_runtime ^from "../../../src/runtime/bootstrap")
 (import baseline_profile ^from "../../../src/profiles/baseline")
 
-(let package_root ($path/parent ($path/parent ($path/parent ($path/parent this_mod/.path)))))
-(let api_root ($path/join package_root "src/api"))
+(let package_root ($fs/path/parent ($fs/path/parent ($fs/path/parent ($fs/path/parent this_mod/.path)))))
+(let api_root ($fs/path/join package_root "src/api"))
 (let non_function_files ["response" "objects"])
 
 # Parameter names of a declared parameter list. A parameter is `name`, then an
@@ -55,7 +55,7 @@
     (if ($str/ends_with? file ".doc.gene")
       (let module ($str/slice_bytes file 0 (- ($str/byte_size file) 9)))
       (if (! (non_function_files .contains? module))
-        (for form in ($parse/read_all ($fs/read_text ($path/join api_root file)))
+        (for form in ($parse/read_all ($fs/read_text ($fs/path/join api_root file)))
           (if (== ($to_str ($head form)) "fn")
             (let body ($body form))
             (let name ($to_str body/0))

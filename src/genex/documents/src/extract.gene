@@ -9,16 +9,16 @@
     (fail (DocumentError ^_msg "Document exceeds the 10 MiB conversion limit.")))
   (let metadata (inspect_bytes name data))
   ($fs/make_dir root)
-  (let directory ($path/join root ($crypto/random_hex 16)))
+  (let directory ($fs/path/join root ($crypto/random_hex 16)))
   ($fs/make_dir directory)
   ($fs/set_mode directory 448)
   (try
-    (let source ($path/join directory (if (== metadata/mime "application/pdf") "input.pdf" else "input.docx")))
+    (let source ($fs/path/join directory (if (== metadata/mime "application/pdf") "input.pdf" else "input.docx")))
     ($fs/write_bytes_atomic source data)
     (operation metadata source directory)
   ensure
     (for file in ($fs/list_dir directory)
-      ($fs/remove ($path/join directory file)))
+      ($fs/remove ($fs/path/join directory file)))
     ($fs/remove_dir directory)))
 
 (fn converter [command : Str, args, ^max_bytes max_bytes : Int = 262144]
@@ -42,7 +42,7 @@
   (fail (DocumentError ^_msg "PDF page count is unavailable or exceeds 10000 pages.")))
 
 (fn render_page [source : Str, directory : Str, page : Int]
-  (let output ($path/join directory "page"))
+  (let output ($fs/path/join directory "page"))
   (converter "pdftoppm" ["-f" ($to_str page) "-l" ($to_str page) "-singlefile" "-scale-to" "1600" "-png" source output] ^max_bytes 32768)
   (let bytes ($fs/read_bytes $"${output}.png"))
   (if (> ($binary/size bytes) 10485760)

@@ -3,7 +3,7 @@
 # entry main like generate_entry.gene.   gene run generate_scaled.gene K
 (fn main [args] : Int
   (let k ($parse/parse_int args/0))
-  (let here ($path/parent this_mod/.path))
+  (let here ($fs/path/parent this_mod/.path))
   (var extra "")
   (repeat i in k
     (set extra ($to_str extra "(protocol Extra" i " (message m" i " [] : Int))\n"

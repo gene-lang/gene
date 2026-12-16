@@ -24,7 +24,7 @@
   (if (!= corpus_override/.get "")
     corpus_override/.get
     else
-    ($path/join root "build/docs")))
+    ($fs/path/join root "build/docs")))
 
 (fn fail_pipeline [message]
   (fail (DocsError ^_msg message)))

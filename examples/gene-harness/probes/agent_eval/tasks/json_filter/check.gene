@@ -2,15 +2,15 @@
 (fn main [args] : Int
   (let workspace (args .get 0))
   (let problems [])
-  (if (! ($fs/exists? ($path/join workspace "tests/users_spec.gene"))) (problems .push "tests/users_spec.gene is missing"))
+  (if (! ($fs/exists? ($fs/path/join workspace "tests/users_spec.gene"))) (problems .push "tests/users_spec.gene is missing"))
   (let tests (gene_test workspace))
   (if (! tests/ok) (problems .push "gene test does not pass"))
   # Call the function the way the task describes it.
   # At the workspace root, so the probe can import ./users.
-  ($fs/write_text ($path/join workspace "eval_probe.gene")
+  ($fs/write_text ($fs/path/join workspace "eval_probe.gene")
     "(import active_emails ^from \"./users\")\n(fn main [args] : Int ($println (active_emails \"users.json\")) 0)\n")
   (let probe ($os/exec "gene" "run" "eval_probe.gene" ^dir workspace ^timeout_ms 60000))
-  ($fs/remove ($path/join workspace "eval_probe.gene"))
+  ($fs/remove ($fs/path/join workspace "eval_probe.gene"))
   (let out ($to_str probe/stdout))
   (if (! ($str/contains? out "[\"ann@example.org\" \"cy@example.org\"]"))
     (problems .push ($to_str "active_emails gave " ($str/trim ($to_str out probe/stderr)))))

@@ -20,13 +20,13 @@
   first)
 
 (fn load_index [root]
-  (let path ($path/join root "docs/index.gene"))
+  (let path ($fs/path/join root "docs/index.gene"))
   (if (not ($fs/exists? path))
     (fail_pipeline $"no docs/index.gene under ${root}"))
   (read_one path))
 
 (fn load_coverage [root]
-  (let path ($path/join (corpus_dir root) "coverage.gene"))
+  (let path ($fs/path/join (corpus_dir root) "coverage.gene"))
   (if (not ($fs/exists? path))
     (fail_pipeline $"no build/docs/coverage.gene under ${root}; run gene-doc build first"))
   (read_one path))
@@ -35,12 +35,12 @@
   # The coverage report is the module list: one data file per module row.
   (var out [])
   (for row in coverage/modules
-    (let path ($path/join (corpus_dir root) $"modules/${row/module}.gene"))
+    (let path ($fs/path/join (corpus_dir root) $"modules/${row/module}.gene"))
     (if ($fs/exists? path) (out .push (read_one path))))
   out)
 
 (fn package_row [root path]
-  (let abs ($path/join root path))
+  (let abs ($fs/path/join root path))
   (if ($fs/exists? abs)
     (do
       (let manifest (read_one abs))
@@ -60,7 +60,7 @@
     (do
       (let prefix (parts .get 0))
       (let suffix (parts .get 1))
-      (let dir ($path/join root prefix))
+      (let dir ($fs/path/join root prefix))
       (if ($fs/exists? dir)
         (for name in ($fs/list_dir dir)
           (let path ($str/join [prefix name suffix] ""))
@@ -81,13 +81,13 @@
   (sort_by out (fn [row] row/name)))
 
 (fn load_package [root]
-  (let path ($path/join root "package.gene"))
+  (let path ($fs/path/join root "package.gene"))
   (if ($fs/exists? path) (read_one path) else {}))
 
 (fn load_heads [root]
   # The compiler's head list is written by `gene doc build`; a direct generator
   # run may not have it.
-  (let path ($path/join (corpus_dir root) "heads.gene"))
+  (let path ($fs/path/join (corpus_dir root) "heads.gene"))
   (if ($fs/exists? path) (read_one path) else nil))
 
 (fn load_content [root]
@@ -95,12 +95,12 @@
   # namespace, type messages, protocol requirements, compiler macros, and
   # reflected natives. It lives beside the book's manifest, outside the
   # package walk, so it is never read as a module.
-  (let path ($path/join root "docs/reference.gene"))
+  (let path ($fs/path/join root "docs/reference.gene"))
   (if ($fs/exists? path) (read_one path) else {}))
 
 (fn load_macros [root]
   # The macros the compiler supplies for standard namespaces, written by
   # `gene doc build` beside the heads; a direct generator run may not have
   # them.
-  (let path ($path/join (corpus_dir root) "macros.gene"))
+  (let path ($fs/path/join (corpus_dir root) "macros.gene"))
   (if ($fs/exists? path) (read_one path) else nil))

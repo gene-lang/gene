@@ -464,7 +464,9 @@ type
     managedContract*: bool
 
   CoreValueMethod* = enum
-    cvEqual, cvHash, cvCompare, cvSize, cvAt, cvPutAt
+    cvEqual, cvHash, cvCompare,
+    cvSize, cvGet, cvSet, cvInsert, cvDelete,
+    cvMapGet, cvMapSize, cvMapSet, cvMapHas, cvMapDelete, cvMapKeys
 
   CoreValueWitnesses* = array[CoreValueMethod, Value]
 
@@ -6116,6 +6118,17 @@ proc pushListItem*(v: Value, value: Value) =
   noteTypeProofStore(p)
   p.items.add(value)
 
+proc deleteListItem*(v: Value, index: int): Value =
+  ## Remove the item at `index` and return it; later items shift down.
+  if v.tagOf != LIST_TAG:
+    raise newException(FieldDefect, "value is not a List")
+  let p = cast[ptr GeneList](v.bits and PAYLOAD_MASK)
+  if p.immutable:
+    raise newException(GeneError, "cannot mutate immutable List")
+  result = p.items[index]
+  noteTypeProofStore(p)
+  p.items.delete(index)
+
 proc putMapEntry*(v: Value, key: string, value: Value) =
   if v.tagOf != MAP_TAG:
     raise newException(FieldDefect, "value is not a Map")
@@ -6154,11 +6167,21 @@ proc isSymbolValue*(v: Value): bool {.inline.} =
 proc isStrValue*(v: Value): bool {.inline.} =
   v.tagOf == STRING_TAG
 
+proc isSpecialPathText*(s: string): bool {.inline.} =
+  ## Segment text that is not a plain key: a message (`.m`, `?.m`) or one of
+  ## the whole-segment forms `?`, `!`, `*` (path-design.md §5.2). A Sym and a
+  ## Str segment with the same text mean the same thing.
+  if s.len == 0: return false
+  if s[0] == '.': return true
+  if s.len == 1: return s[0] in {'?', '!', '*'}
+  s[0] == '?' and s[1] == '.'
+
 proc plainPathKeyId*(selector: Value): int32 {.inline.} =
   ## For the selector of a plain one-key read (`row/amount`) — a Node with no
-  ## props whose single segment is a Sym, or a Str other than a `.msg` /
-  ## `?.msg` send — that key's PropTable id, or -1 when its text was never
-  ## interned and so is absent from every table. -2 for any other value.
+  ## props whose single segment is a Sym or Str that is a plain key (not a
+  ## `.msg` / `?.msg` send and not `?`, `!`, `*`) — that key's PropTable id, or
+  ## -1 when its text was never interned and so is absent from every table.
+  ## -2 for any other value.
   if selector.tagOf != NODE_TAG:
     return -2
   let node = cast[ptr GeneNode](selector.bits and PAYLOAD_MASK)
@@ -6167,11 +6190,12 @@ proc plainPathKeyId*(selector: Value): int32 {.inline.} =
   let segment = node.body[0].bits
   case segment shr TAG_SHIFT
   of SYMBOL_TAG:
+    if node.body[0].symVal.isSpecialPathText:
+      return -2
     result = int32(segment and PAYLOAD_MASK)
   of STRING_TAG:
     let str = cast[ptr GeneString](segment and PAYLOAD_MASK)
-    if str.s.len > 0 and (str.s[0] == '.' or
-        (str.s.len > 1 and str.s[0] == '?' and str.s[1] == '.')):
+    if str.s.isSpecialPathText:
       return -2
     let cached = loadCachedKeyId(str)
     if cached != 0:
@@ -6238,6 +6262,17 @@ proc setNodeBody*(v: Value, items: sink seq[Value]) =
     noteInertStore(p.inertEpoch, items[i])
   p.partsChecked = false
   p.body = items
+
+proc setNodeHead*(v: Value, head: Value) =
+  ## Replace a node's head in place. The caller has validated a typed head.
+  if v.tagOf != NODE_TAG:
+    raise newException(FieldDefect, "value is not a Node")
+  let p = cast[ptr GeneNode](v.bits and PAYLOAD_MASK)
+  if p.immutable:
+    raise newException(GeneError, "cannot mutate immutable Node")
+  noteInertStore(p.inertEpoch, head)
+  p.partsChecked = false
+  p.head = head
 
 proc pushNodeBody*(v: Value, item: Value) =
   if v.tagOf != NODE_TAG:

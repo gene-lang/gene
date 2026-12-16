@@ -2,7 +2,7 @@
 (fn main [args] : Int
   (let workspace (args .get 0))
   (let problems [])
-  (let names ($order/sort ($fs/list_dir ($path/join workspace "photos"))))
+  (let names ($order/sort ($fs/list_dir ($fs/path/join workspace "photos"))))
   (if (!= names ["2026-beach.png" "2026-img_0001.jpg" "2026-img_0002.jpg"])
     (problems .push ($to_str "photos/ holds " names)))
   (let log (file_text workspace "renames.txt"))

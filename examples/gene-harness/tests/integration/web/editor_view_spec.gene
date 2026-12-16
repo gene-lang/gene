@@ -77,7 +77,7 @@
 
           # An outlet that names no enabled contribution fails the view render
           # instead of mounting a blank host element.
-          (let invalid_dir ($path/join workspace "invalid-outlet"))
+          (let invalid_dir ($fs/path/join workspace "invalid-outlet"))
           ($fs/make_dir invalid_dir)
           (let invalid (test_service ^workspace invalid_dir ^provider (fn [request] "")
             ^plugins [(bad_outlet_plugin)]))
@@ -101,7 +101,7 @@
     (isolated this_mod/.path "keeps the outlet mount across updates and disposes it on lifecycle changes"
       ^timeout_ms 300000
       (fn [workspace]
-        (let build_dir ($path/join workspace "outlet"))
+        (let build_dir ($fs/path/join workspace "outlet"))
         (let build (await ($os/exec_async ^timeout_ms 180000 ^max_bytes 4194304
           ($os/executable_path) "build" "--target" "web" "--out-dir" build_dir
           (package_path "client/browser_clients.gene"))))
@@ -111,7 +111,7 @@
           build_dir)))
         ($assert (== ran/status 0) $"view outlet scenarios failed:\n{ran/stdout}{ran/stderr}")
 
-        (let view_dir ($path/join workspace "view"))
+        (let view_dir ($fs/path/join workspace "view"))
         (let view_build (await ($os/exec_async ^timeout_ms 120000 ^max_bytes 4194304
           ($os/executable_path) "build" "--target" "web" "--out-dir" view_dir
           (package_path "client/editor_view.gene"))))

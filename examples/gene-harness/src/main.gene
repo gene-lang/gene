@@ -22,7 +22,7 @@
       (set id ($to_str args/%index)))
     (set index (+ index 1)))
   (if (&& supervised (!= id "") ($str/ends_with? marker $"/${id}.entered"))
-    ($fs/make_dir ($path/parent marker))
+    ($fs/make_dir ($fs/path/parent marker))
     ($fs/write_text_atomic ^^owner_only marker "entered"))
   nil)
 
@@ -31,7 +31,7 @@
   (mark_startup_entry args)
   (let application ($pkg/application))
   (if ($absent? application/provenance)
-    (let delegated ["run" "--snapshot" ($path/join application/source_root "src/main.gene")])
+    (let delegated ["run" "--snapshot" ($fs/path/join application/source_root "src/main.gene")])
     (for arg in args
       (delegated .push ($to_str arg)))
     (return (await ($os/exec_stdio_async ($os/executable_path) delegated...))))

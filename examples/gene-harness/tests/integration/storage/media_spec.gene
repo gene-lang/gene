@@ -32,7 +32,7 @@
       this_mod/.path
       "stores immutable bytes and descriptors across reopen without exposing paths"
       (fn [workspace]
-        (let root ($path/join workspace ".gene-harness"))
+        (let root ($fs/path/join workspace ".gene-harness"))
         (let store (open_media_store root))
         (let data ($binary/from_str "A document: héllo 世界"))
         (let item (put_media store "C:\\Users\\demo\\report.txt" data))
@@ -54,7 +54,7 @@
       this_mod/.path
       "retains binary images and canonical base64 without text conversion"
       (fn [workspace]
-        (let store (open_media_store ($path/join workspace ".gene-harness")))
+        (let store (open_media_store ($fs/path/join workspace ".gene-harness")))
         (let encoded "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AFBkeP8EYAIs1SXmQwAAAABJRU5ErkJggg==")
         (let image (put_media_base64 store "pixel.PNG" encoded))
         ($assert (== image/mime "image/png"))
@@ -71,11 +71,11 @@
       (fn [workspace]
         (let store
           (open_media_store ^max_file_bytes 12 ^max_total_bytes 16 ^max_records 3
-            ($path/join workspace ".gene-harness")))
+            ($fs/path/join workspace ".gene-harness")))
         (let first (put_media store "first.txt" ($binary/from_str "123456789")))
         (let second (put_media store "second.txt" ($binary/from_str "123456789")))
         ($assert (!= first/id second/id))
-        ($assert (== ($size ($fs/list_dir ($path/join store/root "objects"))) 1))
+        ($assert (== ($size ($fs/list_dir ($fs/path/join store/root "objects"))) 1))
         (rejected
           "too_large"
           (fn []
@@ -90,7 +90,7 @@
       this_mod/.path
       "rejects traversal invalid text duplicate references and corrupt objects"
       (fn [workspace]
-        (let store (open_media_store ($path/join workspace ".gene-harness")))
+        (let store (open_media_store ($fs/path/join workspace ".gene-harness")))
         (rejected "not_found" (fn [] (media_bytes store "../../config.gene")))
         (rejected
           "invalid_request"
@@ -117,7 +117,7 @@ name.txt"""
         (rejected "invalid_request" (fn [] (validate_media_refs store [1])))
         (let record (media_record store item/id))
         ($fs/write_bytes_atomic
-          ($path/join store/root "objects" record/digest)
+          ($fs/path/join store/root "objects" record/digest)
           ($binary/from_str "corrupt"))
         (rejected "unavailable" (fn [] (media_bytes store item/id))))))
 
@@ -125,7 +125,7 @@ name.txt"""
     (isolated this_mod/.path
       "reserves quota durably and commits generated provenance atomically"
       (fn [workspace]
-        (let root ($path/join workspace ".gene-harness"))
+        (let root ($fs/path/join workspace ".gene-harness"))
         (let store (open_media_store root ^max_file_bytes 128 ^max_total_bytes 160 ^max_records 3))
         (let reserved (reserve_media store "run-1" 1 "session-a" "round-a"))
         ($assert (== (reserve_media store "run-1" 1 "session-a" "round-a") reserved))
@@ -153,14 +153,14 @@ name.txt"""
     (isolated this_mod/.path
       "releases interrupted reservations once and preserves committed candidates"
       (fn [workspace]
-        (let root ($path/join workspace ".gene-harness"))
+        (let root ($fs/path/join workspace ".gene-harness"))
         (let store (open_media_store root ^max_file_bytes 128 ^max_total_bytes 256 ^max_records 2))
         (let first (reserve_media store "run" 1 "session" "round"))
         (let second (reserve_media store "run" 2 "session" "round"))
         (rejected "too_large" (fn [] (put_media store "upload.txt" ($binary/from_str ""))))
         (let saved (put_media store "first.png" (png) ^source "generated" ^reservation first/id))
         (let orphan (png ^samples [0 10 20 30 255]))
-        (let orphan_path ($path/join store/root "objects" ($crypto/sha256 orphan)))
+        (let orphan_path ($fs/path/join store/root "objects" ($crypto/sha256 orphan)))
         ($fs/write_bytes_atomic orphan_path orphan)
         # Crash boundary: the image index committed but no run checkpoint exists.
         (let restarted (open_media_store root ^max_file_bytes 128 ^max_total_bytes 256 ^max_records 2))
@@ -177,9 +177,9 @@ name.txt"""
     (isolated this_mod/.path
       "releases failed generation reservations idempotently"
       (fn [workspace]
-        (let store (open_media_store ($path/join workspace ".gene-harness")))
+        (let store (open_media_store ($fs/path/join workspace ".gene-harness")))
         (let reserved (reserve_media store "run" 1 "session" "round"))
-        (let index ($serde/read_data ($fs/read_text ($path/join store/root "index.gene"))))
+        (let index ($serde/read_data ($fs/read_text ($fs/path/join store/root "index.gene"))))
         ($assert (== index/format 2))
         (rejected "invalid_request" (fn []
           (put_media store "bad.png" ($binary/from_str "not PNG")

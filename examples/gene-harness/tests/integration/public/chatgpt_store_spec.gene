@@ -24,7 +24,7 @@
   (it "keeps registrations separate, protects credentials and exposes only public metadata" []
     (isolated this_mod/.path "keeps registrations separate, protects credentials and exposes only public metadata"
       (fn [workspace]
-        (let root ($path/join workspace "accounts-test"))
+        (let root ($fs/path/join workspace "accounts-test"))
         (let first (record "oaiapp_first" "subject")) (let second (record "oaiapp_second" "subject"))
         (let refresh_only ($thaw ($freeze first))) (refresh_only .delete "access_token")
         ($assert (== (/state (public_account refresh_only)) "ready"))
@@ -38,7 +38,7 @@
         ($assert (!= one/id two/id))
         ($assert (!= one/label two/label) "same-email registrations have indistinguishable labels")
         ($assert (== (/mode ($fs/info (account_path root one/id))) 384))
-        ($assert (== (/mode ($fs/info ($path/join (chatgpt_root root) "accounts"))) 448))
+        ($assert (== (/mode ($fs/info ($fs/path/join (chatgpt_root root) "accounts"))) 448))
         (let listing (list_chatgpt_accounts root))
         ($assert (== listing/active two/id)) ($assert (== listing/accounts/.size 2))
         ($assert (! ($str/contains? ($json/stringify listing) "SECRET")))
@@ -64,7 +64,7 @@
   (it "persists one host UUID across independent processes" []
     (isolated this_mod/.path "persists one host UUID across independent processes"
       (fn [workspace]
-        (let root ($path/join workspace "host-test"))
+        (let root ($fs/path/join workspace "host-test"))
         (let first ($os/exec_async ($os/executable_path) "run" (fixture_path "chatgpt_store") root ^timeout_ms 30000))
         (let second ($os/exec_async ($os/executable_path) "run" (fixture_path "chatgpt_store") root ^timeout_ms 30000))
         (let a (await first)) (let b (await second))
@@ -73,6 +73,6 @@
         ($assert (== one/host_id two/host_id))
         ($assert (== one/host_id (chatgpt_host_id root)))
         ($assert ($present? (#"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" .match one/host_id)))
-        ($assert (== (/mode ($fs/info ($path/join (chatgpt_root root) "host.json"))) 384))))))
+        ($assert (== (/mode ($fs/info ($fs/path/join (chatgpt_root root) "host.json"))) 384))))))
 
 (fn main [args] : Int (run_spec args))

@@ -7,7 +7,7 @@
 (import parse_record ^from "../../../src/public/log_record")
 
 (fn log_lines [root : Str] : Any
-  (let path ($path/join root ".gene-harness/host.log.gene"))
+  (let path ($fs/path/join root ".gene-harness/host.log.gene"))
   (if ($fs/exists? path) ($str/split ($str/trim ($fs/read_text path)) "\n") else []))
 
 (fn records [root : Str] : Any
@@ -44,7 +44,7 @@
           (for row in rows
             (if_not ($str/starts_with? ($to_str row/type) "supervisor/")
               ($assert (== row/run first_ready/run) $"child run changed before restart: {$to_str row}")))
-          ($assert (! ($str/contains? ($str/trim ($fs/read_text ($path/join workspace ".gene-harness/host.log.gene"))) "#token="))
+          ($assert (! ($str/contains? ($str/trim ($fs/read_text ($fs/path/join workspace ".gene-harness/host.log.gene"))) "#token="))
             "host.log.gene leaked an owner token")
           (api (connect workspace) "POST" "/control" {^action "restart" ^^confirm})
           (let second (ready_host ^previous first/epoch host))
@@ -75,9 +75,9 @@
           (let raw (wait_type workspace "supervisor/child_output"))
           ($assert (== raw/data/stream "stdout") ($to_str raw))
           ($assert (> raw/data/bytes 0) ($to_str raw))
-          ($assert ($fs/exists? ($path/join workspace ".gene-harness/startup_failure"))
+          ($assert ($fs/exists? ($fs/path/join workspace ".gene-harness/startup_failure"))
             "startup_failure was not retained")
-          (let tail ($fs/read_text ($path/join workspace ".gene-harness/startup_failure")))
+          (let tail ($fs/read_text ($fs/path/join workspace ".gene-harness/startup_failure")))
           ($assert ($str/contains? tail "unexpected EOF") tail))
         ensure
           (let stopped (stop_host host))

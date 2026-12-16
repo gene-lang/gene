@@ -18,9 +18,9 @@
 
 (fn open_queues [root : Str, workspace : Str]
   (let store (open_channel_store root "workspace"
-    {^workspace ($path/normalize workspace) ^source nil ^sequence 0
+    {^workspace ($fs/path/normalize workspace) ^source nil ^sequence 0
      ^bindings {} ^messages {} ^queues {} ^batches {} ^outbox {}}))
-  (if (!= store/state/.get/workspace ($path/normalize workspace))
+  (if (!= store/state/.get/workspace ($fs/path/normalize workspace))
     (close_channel_store store)
     (channel_error "forbidden" "The channel store belongs to another workspace."))
   store)

@@ -15,12 +15,12 @@
 
 (fn crashed [workspace : Str, point : Str]
   ($println ($to_str "Checking crash checkpoint: " point)) ($io/flush_stdout)
-  (let root ($path/join workspace point))
+  (let root ($fs/path/join workspace point))
   ($fs/make_dir root)
   (let child (await ($os/exec_async ($os/executable_path) "run" "--snapshot"
     (fixture_path "channel_recovery") root point ^timeout_ms 30000 ^max_bytes 1048576)))
   ($assert (== child/status 73) ($to_str "Crash stage " point ": " child/stdout child/stderr))
-  ($assert (== ($fs/read_text ($path/join root "crash-marker")) point))
+  ($assert (== ($fs/read_text ($fs/path/join root "crash-marker")) point))
   root)
 
 (describe "Channel process recovery"
@@ -103,7 +103,7 @@
             ($assert (== queue/pending 0))
             ($assert ($absent? queue/batch))
             ($assert queue/held)
-            (if (== point "effect") ($assert (== ($fs/read_text ($path/join root "effect.txt")) "once")))
+            (if (== point "effect") ($assert (== ($fs/read_text ($fs/path/join root "effect.txt")) "once")))
           ensure (close_session_service service))))))
 
   (it "recovers outgoing intents, acceptance, partial uncertain posts and results without another model run or duplicate post" []
@@ -168,7 +168,7 @@
     (isolated this_mod/.path "recovers a recorded paused-task replacement but preserves a newer Stop"
       (fn [workspace]
         (for newer in [false true]
-          (let parent ($path/join workspace (if newer "new-stop" else "ordinary")))
+          (let parent ($fs/path/join workspace (if newer "new-stop" else "ordinary")))
           ($fs/make_dir parent)
           (let root (crashed parent "replacement_saved"))
           (let service (counted_service root))

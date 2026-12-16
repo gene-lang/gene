@@ -12,7 +12,7 @@
   (if ($fs/exists? path) ($fs/read_text path) else ""))
 
 (fn file_text [workspace : Str, relative : Str]
-  (let path ($path/join workspace relative))
+  (let path ($fs/path/join workspace relative))
   (if ($fs/exists? path) ($fs/read_text path) else nil))
 
 (fn gene_test [workspace : Str]

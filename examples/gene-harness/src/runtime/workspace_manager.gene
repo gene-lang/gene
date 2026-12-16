@@ -75,11 +75,11 @@
 
 (fn manager_entries [manager]
   ($map (child_directories manager/workspaces)
-    (fn [name] {^id name ^name name ^dir ($path/join manager/workspaces name)})))
+    (fn [name] {^id name ^name name ^dir ($fs/path/join manager/workspaces name)})))
 
 (fn manager_entry [manager, id : Str]
   (let name (existing_name id))
-  (let dir ($path/join manager/workspaces name))
+  (let dir ($fs/path/join manager/workspaces name))
   (if (|| (! ($fs/exists? dir)) (!= ((Path "kind") ($fs/info dir)) "directory") ((Path "symlink") ($fs/info dir)))
     (manager_error "not_found" $"No workspace named ${name}."))
   {^id name ^name name ^dir dir})
@@ -223,7 +223,7 @@
   ($fs/make_dir workspaces)
   (let application ($pkg/application))
   (let manager
-    (WorkspaceManager ^runtime runtime ^root runtime/root ^workspaces workspaces ^archive $"${runtime/root}/archive" ^gate ($sync/gate) ^statuses ($cell {}) ^busy ($cell false) ^revision ($cell 0) ^confirmations ($cell {}) ^poller ($cell nil) ^closed ($cell false) ^entry ($path/join application/source_root "src/runtime/supervisor.gene") ^installation application/source_root))
+    (WorkspaceManager ^runtime runtime ^root runtime/root ^workspaces workspaces ^archive $"${runtime/root}/archive" ^gate ($sync/gate) ^statuses ($cell {}) ^busy ($cell false) ^revision ($cell 0) ^confirmations ($cell {}) ^poller ($cell nil) ^closed ($cell false) ^entry ($fs/path/join application/source_root "src/runtime/supervisor.gene") ^installation application/source_root))
   manager)
 
 (fn start_manager_polling [manager]
@@ -256,7 +256,7 @@
 
 (fn manager_create [manager, values]
   (let name (valid_name values/name))
-  (let dir ($path/join manager/workspaces name))
+  (let dir ($fs/path/join manager/workspaces name))
   (if ($fs/exists? dir)
     (manager_error "already_exists" $"A workspace named ${name} already exists."))
   (let settings (validate_settings {^version 1 ^port (?? values/port 0)}))
@@ -289,7 +289,7 @@
 (fn manager_rename [manager, entry, values]
   (let name (valid_name values/name))
   (if (== name entry/name) (return entry))
-  (let target ($path/join manager/workspaces name))
+  (let target ($fs/path/join manager/workspaces name))
   (with_stopped_workspace entry/dir "renaming"
     (fn []
       (if ($fs/exists? target)
@@ -301,12 +301,12 @@
 # Archived names stay unique: a repeated name gets a numeric suffix, shortening
 # the name so the result still fits in 64 bytes and can be restored.
 (fn archive_target [manager, name : Str] : Str
-  (var target ($path/join manager/archive name))
+  (var target ($fs/path/join manager/archive name))
   (var suffix 2)
   (while ($fs/exists? target)
     (let ending $"-${suffix}")
     (let base (byte_prefix name (- 64 ($str/byte_size ending))))
-    (set target ($path/join manager/archive $"${base}${ending}"))
+    (set target ($fs/path/join manager/archive $"${base}${ending}"))
     (set suffix (+ suffix 1)))
   target)
 
@@ -319,14 +319,14 @@
         ($fs/rename entry/dir chosen)
         chosen)))
   (manager_forget_status manager entry/id)
-  {^id entry/id ^status "archived" ^archived ($path/name target)})
+  {^id entry/id ^status "archived" ^archived ($fs/path/name target)})
 
 (fn manager_restore [manager, values]
   (let name (existing_name values/name))
-  (let source ($path/join manager/archive name))
+  (let source ($fs/path/join manager/archive name))
   (if (|| (! ($fs/exists? source)) (!= ((Path "kind") ($fs/info source)) "directory") ((Path "symlink") ($fs/info source)))
     (manager_error "not_found" $"No archived workspace named ${name}."))
-  (let target ($path/join manager/workspaces name))
+  (let target ($fs/path/join manager/workspaces name))
   (with_stopped_workspace source "restoring"
     (fn []
       (if ($fs/exists? target)
@@ -369,7 +369,7 @@
         (?? ($os/env? "GENE_BINARY") ($os/executable_path))
         "run"
         "--log-config"
-        ($path/join manager/installation "src" "runtime" "console-logging.gene")
+        ($fs/path/join manager/installation "src" "runtime" "console-logging.gene")
         "--snapshot"
         manager/entry
         "web"
@@ -432,14 +432,14 @@
   (let root ($fs/real_path entry/dir))
   # Only a direct child of ROOT/workspaces is deletable, and never one that
   # contains the home directory or the running installation.
-  (if (!= ($path/parent root) ($fs/real_path manager/workspaces))
+  (if (!= ($fs/path/parent root) ($fs/real_path manager/workspaces))
     (manager_error "protected_directory" "Only a workspace directly under the manager's workspaces directory can be deleted."))
   (let protected
     [
       ($fs/real_path ($os/get_env "HOME" "/"))
       manager/root
       ($fs/real_path manager/installation)
-      ($fs/real_path ($path/parent ($os/executable_path)))])
+      ($fs/real_path ($fs/path/parent ($os/executable_path)))])
   (for path in protected
     (if (contains_directory? root path)
       (manager_error

@@ -78,7 +78,7 @@
           (set_test_provider f/harness/runtime (fn [request]
             (calls .set (+ calls/.get 1))
             (if (== calls/.get 1) "(Outcome ^prompt \"Finish the task.\")" else "(Outcome ^^done ^reply \"Done.\")")))
-          (let filename ($path/join workspace ".gene-harness/config.gene"))
+          (let filename ($fs/path/join workspace ".gene-harness/config.gene"))
           (let config ($serde/read_data ($fs/read_text filename)))
           (config .put "turn_limit" 1) ($fs/write_text filename ($serde/write_data config))
           (let root (receive f "Ev1" "1.000001" "<@UBOT> Start."))
@@ -120,7 +120,7 @@
           (let admitted (drain_session f/channels root/session))
           (wait_round f/harness root/session)
           ($assert (== (/state (round_receipt f/harness/runtime/services/values/controller root/session admitted/receipt/id)) "done"))
-          ($assert (== ($fs/read_text ($path/join workspace "slack-live-proof.txt")) "executed"))
+          ($assert (== ($fs/read_text ($fs/path/join workspace "slack-live-proof.txt")) "executed"))
           ($assert (== calls/.get 1)))))))
 
   (it "makes an oversized whole batch visible without starting the model" []
@@ -157,7 +157,7 @@
           ($assert (== metadata/channel/thread "1.000001"))
           (drain_session f/channels session)
           (wait_round f/harness session)
-          ($assert ($fs/exists? ($path/join workspace "channel-service-proof.txt")))
+          ($assert ($fs/exists? ($fs/path/join workspace "channel-service-proof.txt")))
           (project_events f/channels session)
           (let outputs (pending_output f/harness/runtime/services/values/channel_queues))
           ($assert (== outputs/.size 1))
@@ -307,7 +307,7 @@
             (if (== requests/.get/.size 1)
               "(Outcome ^prompt \"OLD_PAUSED_PENDING_TASK\" ^reply \"Paused work.\")"
               else "(Outcome ^^done ^reply \"Queued work complete.\")")))
-          (let filename ($path/join workspace ".gene-harness" "config.gene"))
+          (let filename ($fs/path/join workspace ".gene-harness" "config.gene"))
           (let config ($serde/read_data ($fs/read_text filename)))
           (config .put "turn_limit" 1) ($fs/write_text filename ($serde/write_data config))
           (let root (receive f "Ev1" "1.000001" "<@UBOT> Original work."))

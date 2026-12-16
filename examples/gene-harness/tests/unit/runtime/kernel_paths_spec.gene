@@ -4,11 +4,11 @@
 (describe "Harness construction and composition hooks"
   (it "loads source from the package default root even when launched in another directory" []
     (let application ($pkg/application))
-    (let scratch ($path/join ($os/launch_dir) "tmp" ($to_str "kernel-paths-" ($crypto/random_hex 8))))
+    (let scratch ($fs/path/join ($os/launch_dir) "tmp" ($to_str "kernel-paths-" ($crypto/random_hex 8))))
     ($fs/make_dir scratch)
     (try
       (let checked (await ($os/exec_async ($os/executable_path) "run"
-        ($path/join application/source_root "tests/fixtures/kernel_paths.gene")
+        ($fs/path/join application/source_root "tests/fixtures/kernel_paths.gene")
         ^dir scratch ^timeout_ms 20000 ^max_bytes 1048576)))
       ($assert (== checked/status 0) ($to_str checked/stdout checked/stderr))
     ensure ($fs/remove_dir scratch)))

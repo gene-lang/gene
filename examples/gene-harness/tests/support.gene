@@ -9,7 +9,7 @@
 (import start_delegation_host ^from "../src/runtime/delegations")
 (import open_session_service ^from "../src/web/session_service")
 
-(let package_root ($path/parent ($path/parent this_mod/.path)))
+(let package_root ($fs/path/parent ($fs/path/parent this_mod/.path)))
 (let application ($pkg/application))
 (let source_root application/source_root)
 (let active_workspace ($cell nil))
@@ -72,13 +72,13 @@
   service)
 
 (fn package_path [path : Str] : Str
-  ($path/join package_root path))
+  ($fs/path/join package_root path))
 
 (fn source_path [path : Str] : Str
-  ($path/join source_root path))
+  ($fs/path/join source_root path))
 
 (fn fixture_path [name : Str] : Str
-  ($path/join source_root $"tests/fixtures/${name}.gene"))
+  ($fs/path/join source_root $"tests/fixtures/${name}.gene"))
 
 # `$fs` has no recursive delete. Walk entries are preorder, so removing them in
 # reverse empties each directory before it is removed; symlinks are removed,
@@ -101,27 +101,27 @@
 (fn isolated [spec_path : Str, name : Str, body, ^timeout_ms timeout_ms : Int = 120000]
   (let selected active_workspace/.get)
   (if ($present? selected) (return (body selected)))
-  (let workspace ($path/join source_root $"tmp/spec-${($crypto/random_hex 12)}"))
+  (let workspace ($fs/path/join source_root $"tmp/spec-${($crypto/random_hex 12)}"))
   ($fs/make_dir workspace)
   # Vendor probes must never inspect the developer's accounts or API keys.
   # These tiny executables stand in for external CLIs at the process boundary.
-  (let bin ($path/join workspace "probe-bin"))
+  (let bin ($fs/path/join workspace "probe-bin"))
   ($fs/make_dir bin)
   (for name in ["claude" "ant"]
-    (let path ($path/join bin name))
+    (let path ($fs/path/join bin name))
     ($fs/write_text path "#!/bin/sh\nexit 1\n")
     ($fs/set_mode path 493))
   # Normal supervised hosts select declared native recipes. Expose only their
   # public build tools alongside the fake vendor binaries. PATH is a prefix;
   # vendor commands and credential roots are separately overridden below.
   (let tools (test_native_tools))
-  (map_for [name path] in tools ($fs/create_symlink path ($path/join bin ($to_str name))))
+  (map_for [name path] in tools ($fs/create_symlink path ($fs/path/join bin ($to_str name))))
   (let environment
-    {^GENE_HARNESS_ROOT ($path/join workspace "manager-root")
-     ^GENE_HARNESS_CLAUDE_COMMAND ($path/join bin "claude")
-     ^GENE_HARNESS_ANT_COMMAND ($path/join bin "ant")
-     ^GENE_HARNESS_AUTH_HOME ($path/join workspace "provider-logins")
-     ^GENE_DOCS_ROOT ($path/join package_root "tests/fixtures/docs_corpus")
+    {^GENE_HARNESS_ROOT ($fs/path/join workspace "manager-root")
+     ^GENE_HARNESS_CLAUDE_COMMAND ($fs/path/join bin "claude")
+     ^GENE_HARNESS_ANT_COMMAND ($fs/path/join bin "ant")
+     ^GENE_HARNESS_AUTH_HOME ($fs/path/join workspace "provider-logins")
+     ^GENE_DOCS_ROOT ($fs/path/join package_root "tests/fixtures/docs_corpus")
      ^GENE_C_COMPILER (?? ($os/env? "GENE_C_COMPILER") (tools .get "cc"))
      ^GENE_HARNESS_PROVIDER nil ^GENE_HARNESS_MODEL nil ^GENE_HARNESS_THINKING_EFFORT nil
      ^OPENROUTER_MODEL nil
@@ -134,7 +134,7 @@
     ($println $"Running: ${name}")
     ($io/flush_stdout))
   (let result (await ($os/exec_async ($os/executable_path)
-    "run" "--snapshot" ($path/join source_root ($path/relative spec_path package_root)) workspace name ^dir source_root
+    "run" "--snapshot" ($fs/path/join source_root ($fs/path/relative spec_path package_root)) workspace name ^dir source_root
     ^env environment ^timeout_ms timeout_ms ^max_bytes 1048576)))
   (if progress
     ($println $"Finished in ${(- ($os/monotonic_ms) started)} ms: ${name}")

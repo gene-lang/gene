@@ -45,7 +45,7 @@
 (const list_join_fix
   "There is no concat or append function. Join lists with spread, [a... b...]; add one item with (items .push item); join text with ($to_str a b) or ($str/join items sep).")
 (const push_fix "push is a message, not a function: write (items .push item).")
-(const path_fix "Path helpers live in the $path namespace: ($path/join dir name).")
+(const path_fix "Path helpers live in the $fs/path namespace: ($fs/path/join dir name).")
 (const text_size_fix "Text has no length function: ($size ($chars text)) counts characters and ($str/byte_size text) counts bytes. $size itself is for lists and maps.")
 (const float_fix "$parse has parse_int only. Read a decimal from text with (let forms (($parse/read_all text) -> $into [])) and use forms/0.")
 (const fold_fix "There is no reduce, fold or sum. Add up with a var and a loop: (do (var total 0) (for x in items (set total (+ total x))) total).")

@@ -17,7 +17,7 @@
         (try
           (let root service/runtime/root)
           (let name "race.gene")
-          (let path ($path/join root name))
+          (let path ($fs/path/join root name))
           ($fs/write_text path "old\n")
           (let base ($crypto/sha256 ($fs/read_bytes path)))
           (let entered ($channel ^capacity 1))

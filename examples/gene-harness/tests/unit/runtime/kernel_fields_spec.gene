@@ -53,8 +53,8 @@
       ($assert (! (private_harness_path? forms ["plugin_errors" "publishing"])) source)))
 
   (it "confines sticky failure state to the composition bridge" []
-    (let root ($path/join this_pkg/root "src"))
-    (let owner ($path/join root "kernel/composition_bridge.gene"))
+    (let root ($fs/path/join this_pkg/root "src"))
+    (let owner ($fs/path/join root "kernel/composition_bridge.gene"))
     (for entry in ($fs/walk root)
       (if (|| (!= entry/kind "file") (! ($str/ends_with? entry/path ".gene")) (== entry/path owner)) (continue))
       (for form in ($parse/read_all ($fs/read_text entry/path))

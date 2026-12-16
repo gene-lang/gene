@@ -11,7 +11,7 @@
 (fn main [args]
   (let w (tensor [1 1] [1]))
   (let b (tensor [1] [0]))
-  (let session (open ($path/join this_pkg/root "build" "gene_torch.dylib") w b w b))
+  (let session (open ($fs/path/join this_pkg/root "build" "gene_torch.dylib") w b w b))
   (try
     (for rows in [1024 16384 65536]
       (let input (tensor [rows 1] (($buffer F32 rows) .to_list)))

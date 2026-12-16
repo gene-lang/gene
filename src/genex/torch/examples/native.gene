@@ -4,7 +4,7 @@
 (fn main [args]
   (let model (train 100))
   (let device (?? args/0 "cpu"))
-  (let path ($path/join this_pkg/root "build" "gene_torch.dylib"))
+  (let path ($fs/path/join this_pkg/root "build" "gene_torch.dylib"))
   (let session (open path model/w1 model/b1 model/w2 model/b2 ^device device))
   (try
     (let ref (predict model inputs))

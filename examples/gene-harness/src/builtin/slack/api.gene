@@ -10,9 +10,9 @@
 
 (fn secret_path [filename : Str] : Str
   (if (filename .starts_with? "~/")
-    ($path/join ($os/get_env "HOME") ($str/slice_bytes filename 2 (- filename/.byte_size 2)))
-    elif (filename .starts_with? "/") ($path/normalize filename)
-    else ($path/join ($os/launch_dir) filename)))
+    ($fs/path/join ($os/get_env "HOME") ($str/slice_bytes filename 2 (- filename/.byte_size 2)))
+    elif (filename .starts_with? "/") ($fs/path/normalize filename)
+    else ($fs/path/join ($os/launch_dir) filename)))
 
 (fn unquote_secret [text : Str] : Str
   (let value text/.trim)

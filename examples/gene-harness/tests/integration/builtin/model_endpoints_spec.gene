@@ -17,7 +17,7 @@
      ^models [{^id "model" ^window window ^input ["text"] ^efforts ["low" "high"] ^default_effort "low"}]}]})
 
 (fn write_settings [root, config]
-  ($fs/make_dir ($path/join root ".gene-harness"))
+  ($fs/make_dir ($fs/path/join root ".gene-harness"))
   ($fs/write_text_atomic (models_path root) ($serde/write_data config)))
 
 (fn ready [runtime]
@@ -35,7 +35,7 @@
       "replaces endpoints under real turn leases and keeps the file watcher independent of the picker"
       (fn [workspace]
         (let server (listen ^host "127.0.0.1" ^port 0))
-        (let manager ($path/join workspace "manager"))
+        (let manager ($fs/path/join workspace "manager"))
         (let base $"http://127.0.0.1:${server/port}")
         (write_settings manager (settings $"${base}/one/v1"))
         (let entered ($cell false)) (let released ($cell false))
@@ -129,7 +129,7 @@
       "keeps an unchanged connection ready across catalog replacement while freezing round metadata"
       (fn [workspace]
         (let server (listen ^host "127.0.0.1" ^port 0))
-        (let manager ($path/join workspace "manager"))
+        (let manager ($fs/path/join workspace "manager"))
         (let base $"http://127.0.0.1:${server/port}/v1")
         (write_settings manager (settings base))
         (let entered ($cell false)) (let released ($cell false)) (let block_discovery ($cell false))
@@ -187,7 +187,7 @@
   (it "expires matching connections across catalog generations without expiring a replacement" []
     (isolated this_mod/.path "expires matching connections across catalog generations without expiring a replacement"
       (fn [workspace]
-        (let manager ($path/join workspace "manager"))
+        (let manager ($fs/path/join workspace "manager"))
         (let config (settings "http://127.0.0.1:1/v1"))
         (set config/providers/0/discover false)
         (write_settings manager config)
@@ -217,7 +217,7 @@
   (it "reports conflicting entries, blocks their default and leaves activation-free recovery independent" []
     (isolated this_mod/.path "reports conflicting entries, blocks their default and leaves activation-free recovery independent"
       (fn [workspace]
-        (let manager ($path/join workspace "manager"))
+        (let manager ($fs/path/join workspace "manager"))
         (let value {^version 1 ^default {^provider "chatgpt" ^model "typed"}
           ^providers [{^name "chatgpt" ^adapter "openai_chat" ^base_url "http://127.0.0.1:1/v1"}
                       {^name "custom" ^adapter "openai_chat" ^base_url "http://127.0.0.1:1/v1"

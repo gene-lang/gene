@@ -18,7 +18,7 @@
     (isolated this_mod/.path "binds exact browser tabs and converts screenshot pixels without accepting stale refs"
       (fn [workspace]
         (let sent ($cell nil))
-        (let driver (open_driver ($path/join workspace "driver") ^transport (fn [name args]
+        (let driver (open_driver ($fs/path/join workspace "driver") ^transport (fn [name args]
           (if (== name "get_browser_state")
             (if ($present? args/pid)
               (return
@@ -60,7 +60,7 @@
     (isolated this_mod/.path "cleans unused grants locally and releases a contacted session only once"
       (fn [workspace]
         (let calls ($cell []))
-        (let driver (open_driver ($path/join workspace "driver")
+        (let driver (open_driver ($fs/path/join workspace "driver")
           ^transport (fn [name args]
             (calls/.get .push name)
             {^structuredContent {^snapshot_id "s00000001"} ^content []})))
@@ -85,7 +85,7 @@
             (return {^structuredContent {^snapshot_id "s00000001" ^capture_id "capture-1"} ^content []}))
           (if fail_next/.get (fail (Error ^_msg "connection lost after dispatch")))
           {^content [{^type "text" ^text "dispatched"}]}))
-        (let driver (open_driver ($path/join workspace "driver") ^transport transport))
+        (let driver (open_driver ($fs/path/join workspace "driver") ^transport transport))
         (let target (grant_window driver "alice" 123 456))
         ($assert (== (targets driver "bob") []))
         ($assert (== (try (observe driver "bob" target/id) "accepted" catch ComputerError "rejected") "rejected"))
@@ -107,7 +107,7 @@
         ($assert (== unknown/state "unknown"))
         ($assert (== calls/.get/3/args/capture_id "capture-1"))
         (let count calls/.get/.size)
-        (let reopened (open_driver ($path/join workspace "driver") ^transport transport))
+        (let reopened (open_driver ($fs/path/join workspace "driver") ^transport transport))
         ($assert (== (action_receipt reopened "alice" "uncertain") unknown))
         ($assert (== (try (action_receipt reopened "bob" "uncertain") "accepted" catch ComputerError "rejected") "rejected"))
         ($assert (== (action reopened "alice" target/id refreshed/observation "click" {^x 10 ^y 20} "uncertain") unknown))
@@ -131,7 +131,7 @@
           (started .set true)
           ($sleep 60000)
           {^content []}))
-        (let driver (open_driver ($path/join workspace "driver") ^transport transport))
+        (let driver (open_driver ($fs/path/join workspace "driver") ^transport transport))
         (let target (grant_window driver "alice" 123 456))
         (let observed (observe driver "alice" target/id))
         (let params {^element_token "s00000001:1"})

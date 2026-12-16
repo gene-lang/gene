@@ -41,7 +41,7 @@
    ^files ["ports/cordis/p/plugins/clock.gene" "ports/cordis/p/plugins/counter_type.gene"
            "ports/cordis/p/plugins/clock_impl.gene"]}])
 
-(fn package_root [] ($path/parent ($path/parent ($fs/real_path this_mod/.path))))
+(fn package_root [] ($fs/path/parent ($fs/path/parent ($fs/real_path this_mod/.path))))
 
 (fn occurrences [text needle]
   (- ((text .split needle) .size) 1))

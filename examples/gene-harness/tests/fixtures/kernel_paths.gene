@@ -3,13 +3,13 @@
   ^from "../../src/kernel")
 
 (fn main [args]
-  (let generated ($path/join this_pkg/root "plugins/generated"))
-  (let parent ($path/parent generated))
+  (let generated ($fs/path/join this_pkg/root "plugins/generated"))
+  (let parent ($fs/path/parent generated))
   (let had_parent ($fs/exists? parent))
   (let had_generated ($fs/exists? generated))
   ($fs/make_dir generated)
   (let filename ($to_str "kernel_paths_" ($crypto/random_hex 8) ".gene"))
-  (let path ($path/join generated filename))
+  (let path ($fs/path/join generated filename))
   (let text ($to_str (quote (mod plugin
     (import Plugin PluginHost ^from "src/plugin_api.gene")
     (fn init [descriptor]

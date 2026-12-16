@@ -26,7 +26,7 @@
         (for mode in ["normal" "recovery"]
           (let is_recovery (== mode "recovery"))
           (let names [])
-          (let baseline (open_runtime ($path/join root mode "baseline") "default" profile
+          (let baseline (open_runtime ($fs/path/join root mode "baseline") "default" profile
             ^mode mode ^service_event (fn [phase, name]
               (if (== phase "after") (names .push name)))))
           (if is_recovery
@@ -37,14 +37,14 @@
           (close_runtime baseline)
           (close_runtime baseline)
           (if_not is_recovery
-            (let saved (open_event_store ($path/join baseline/state_root "events")))
+            (let saved (open_event_store ($fs/path/join baseline/state_root "events")))
             (try
               ($assert (== (/closed (plugin_state saved "workspace" "workspace" "marker")) true)
                 "Plugin cleanup could not commit while its event store was still open.")
             ensure (close_event_store saved)))
           (let count_before activated/.get)
           (for target in names
-            (let workspace ($path/join root mode target))
+            (let workspace ($fs/path/join root mode target))
             (let closed [])
             ($assert (try
               (open_runtime workspace "default" profile ^mode mode
@@ -75,8 +75,8 @@
   (it "keeps caller-owned event storage usable after a partial-open failure" []
     (isolated this_mod/.path "keeps caller-owned event storage usable after a partial-open failure"
       (fn [root]
-        ($fs/make_dir ($path/join root ".gene-harness" "events"))
-        (let events (open_event_store ($path/join root ".gene-harness" "events")))
+        ($fs/make_dir ($fs/path/join root ".gene-harness" "events"))
+        (let events (open_event_store ($fs/path/join root ".gene-harness" "events")))
         (try
           ($assert (try
             (open_runtime root "default" (Profile ^name "borrowed" ^plugins []) ^events events

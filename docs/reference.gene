@@ -27,6 +27,7 @@
   {^id "lib/gene/ffi" ^doc "Load shared libraries and bind their C functions as native callables."}
   {^id "lib/gene/ffi/Library" ^doc "A loaded shared library and its bound functions."}
   {^id "lib/gene/fs" ^doc "Filesystem operations: reading, writing, directories, links, metadata, locking, and watching."}
+  {^id "lib/gene/fs/path" ^doc "Path strings: joining, normalization, parents, extensions, and relative paths."}
   {^id "lib/gene/html" ^doc "HTML nodes, escaping, and rendering."}
   {^id "lib/gene/io" ^doc "Reader and writer protocols and the helpers that copy, flush, and open streams."}
   {^id "lib/gene/io/testing" ^doc "In-memory readers and writers for testing I/O code."}
@@ -41,7 +42,7 @@
   {^id "lib/gene/order" ^doc "Ordering: comparison and stable sorting."}
   {^id "lib/gene/os" ^doc "Operating-system access: environment, processes, signals, clocks, and standard input."}
   {^id "lib/gene/parse" ^doc "Parsing helpers for integers and Gene source."}
-  {^id "lib/gene/path" ^doc "Path strings: joining, normalization, parents, extensions, and relative paths."}
+  {^id "lib/gene/path" ^doc "Paths as values: segments, guards, Predicates, queries, and the selectors `children`, `props`, and `descendants`."}
   {^id "lib/gene/pkg" ^doc "The package model: manifests, dependencies, materialized resources, and native products."}
   {^id "lib/gene/regex" ^doc "Regular expressions: matching, finding, replacing, and splitting."}
   {^id "lib/gene/repl" ^doc "REPL sessions: opening, evaluating, binding, formatting, and closing."}

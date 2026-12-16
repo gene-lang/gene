@@ -57,10 +57,10 @@
         ($assert (== (manager_root_path ^environment "/configured") "/configured"))
         ($assert
           (== (manager_root_path ^explicit "relative" ^environment "")
-              ($path/join ($os/launch_dir) "relative")))
+              ($fs/path/join ($os/launch_dir) "relative")))
         ($assert
           (== (manager_root_path ^environment "")
-              ($path/join ($os/get_env "HOME" "") ".gene-harness-root")))
+              ($fs/path/join ($os/get_env "HOME" "") ".gene-harness-root")))
         (let chosen $"${root}/manager")
         (let created (initialize_manager_workspace ^root chosen))
         ($assert (== created ($fs/real_path chosen)))

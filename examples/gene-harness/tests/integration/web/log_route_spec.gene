@@ -30,7 +30,7 @@
         (let host (start_host workspace))
         (try
           (let client (connect workspace))
-          (let path ($path/join workspace ".gene-harness/host.log.gene"))
+          (let path ($fs/path/join workspace ".gene-harness/host.log.gene"))
           ($fs/write_text path
             ($str/join
               [(record_line "turn/start" "info" {^workspace workspace ^session "s1" ^round "r" ^turn 1} "start")
@@ -79,7 +79,7 @@
         (let host (start_host workspace))
         (try
           (let client (connect workspace))
-          ($assert (! ($fs/exists? ($path/join workspace ".gene-harness" "host.log.gene"))))
+          ($assert (! ($fs/exists? ($fs/path/join workspace ".gene-harness" "host.log.gene"))))
           (let unfiltered (api client "GET" "/logs?source=host&cursor="))
           ($assert (== unfiltered/state "ok") ($to_str unfiltered))
           (let types ($map unfiltered/records (fn [record] record/type)))

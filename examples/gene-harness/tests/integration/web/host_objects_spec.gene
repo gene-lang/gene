@@ -246,7 +246,7 @@
           (let manager (/manager service/runtime/h/objects/.get))
           ($assert (! manager/.running?))
           ($assert (== manager/root ($os/get_env "GENE_HARNESS_ROOT" "")))
-          ($fs/make_dir ($path/join manager/root "workspaces" "alpha"))
+          ($fs/make_dir ($fs/path/join manager/root "workspaces" "alpha"))
           (let listed manager/.workspaces)
           ($assert (== listed/workspaces/.size 1))
           ($assert (== listed/workspaces/0/id "alpha"))

@@ -73,7 +73,7 @@
       "quarantines binding conflicts after the model response and keeps the exclusion through restart"
       (fn [root]
         (for conflict in ["host" "function"]
-          (let workspace ($path/join root conflict))
+          (let workspace ($fs/path/join root conflict))
           (let runtime (open_runtime workspace "default" (profile)))
           (if (== conflict "host")
             (contribute runtime/h native_owner "turn_participants"
@@ -181,7 +181,7 @@
     (isolated this_mod/.path "contains public pre-model panics deadlines and request failures without bypassing the failed turn"
       (fn [root]
         (for mode in ["panic" "timeout" "request_error" "unnamed_error"]
-          (let runtime (open_runtime ($path/join root mode) "default"
+          (let runtime (open_runtime ($fs/path/join root mode) "default"
             (profile ^limits (ExecutionLimits ^max_memory_mb 128 ^timeout_ms 400))))
           (register_plugin ^^replace runtime/workspace runtime/h "faulty" (fault_source mode))
           (let calls ($cell 0))

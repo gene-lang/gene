@@ -2,7 +2,7 @@
 (describe "Harness state shape"
   (it "keeps product state outside the kernel with only injected plugin callbacks" []
     (var fields nil)
-    (for form in ($parse/read_all ($fs/read_text ($path/join this_pkg/root "src/kernel/registry.gene")))
+    (for form in ($parse/read_all ($fs/read_text ($fs/path/join this_pkg/root "src/kernel/registry.gene")))
       (if (&& (== ($to_str ($head form)) "type") (== ($to_str form/0) "Harness"))
         (set fields form/props)))
     ($assert (== ($map_size fields) 22))

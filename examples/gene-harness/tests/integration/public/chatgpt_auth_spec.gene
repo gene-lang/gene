@@ -44,7 +44,7 @@
   (it "does not exchange credentials when the source host has no verifier" []
     (isolated this_mod/.path "does not exchange credentials when the source host has no verifier"
       (fn [workspace]
-        (let root ($path/join workspace "no-verifier"))
+        (let root ($fs/path/join workspace "no-verifier"))
         (let account (save_chatgpt_account root (expired_record)))
         (let server (listen ^host "127.0.0.1" ^port 0)) (let calls ($cell 0))
         (let runner (spawn ^lane root (try
@@ -62,7 +62,7 @@
   (it "preserves credentials through malformed responses and omitted replacement tokens" []
     (isolated this_mod/.path "preserves credentials through malformed responses and omitted replacement tokens"
       (fn [workspace]
-        (let root ($path/join workspace "response-recovery"))
+        (let root ($fs/path/join workspace "response-recovery"))
         (let server (listen ^host "127.0.0.1" ^port 0)) (let calls ($cell 0)) (let mode ($cell "html"))
         (let runner (spawn ^lane root (try
           (let url $"http://127.0.0.1:${server/port}/token")
@@ -114,7 +114,7 @@
   (it "refuses to spend a refresh token from a bounded caller without a host executor" []
     (isolated this_mod/.path "refuses to spend a refresh token from a bounded caller without a host executor"
       (fn [workspace]
-        (let root ($path/join workspace "unowned-refresh"))
+        (let root ($fs/path/join workspace "unowned-refresh"))
         (save_chatgpt_account root (expired_record))
         (let server (listen ^host "127.0.0.1" ^port 0)) (let calls ($cell 0))
         (let runner (spawn ^lane root (try
@@ -137,7 +137,7 @@
     (isolated this_mod/.path "persists rotation across verification failures and cancelled discovery without replaying a spent token"
       (fn [workspace]
         (let runtime (open_runtime workspace "default" (baseline_profile)))
-        (let root ($path/join workspace "rotation"))
+        (let root ($fs/path/join workspace "rotation"))
         (let server (listen ^host "127.0.0.1" ^port 0))
         (let phase ($cell "verification")) (let calls ($cell 0)) (let verified ($cell 0))
         (let verify (fn [tokens client nonce, ^refresh refresh : Bool = false]
@@ -246,7 +246,7 @@
   (it "uses issued clients and verified identities without activating failed or declined sign-ins" []
     (isolated this_mod/.path "uses issued clients and verified identities without activating failed or declined sign-ins"
       (fn [workspace]
-        (let root ($path/join workspace "auth-test"))
+        (let root ($fs/path/join workspace "auth-test"))
         (let server (listen ^host "127.0.0.1" ^port 0)) (let pending ($cell nil))
         (let mode ($cell "success")) (let exchanges ($cell 0)) (let validated ($cell 0))
         (let callback $"http://127.0.0.1:${server/port}/auth/callback")
@@ -333,7 +333,7 @@
   (it "serializes rotating refresh tokens across processes and rereads the winning record" []
     (isolated this_mod/.path "serializes rotating refresh tokens across processes and rereads the winning record"
       (fn [workspace]
-        (let root ($path/join workspace "refresh-test"))
+        (let root ($fs/path/join workspace "refresh-test"))
         (let saved (save_chatgpt_account root (expired_record)))
         (let server (listen ^host "127.0.0.1" ^port 0)) (let calls ($cell 0))
         (let runner (spawn ^lane root (try
@@ -365,7 +365,7 @@
   (it "honors refresh timing and stops revoked sessions without changing the selected account" []
     (isolated this_mod/.path "honors refresh timing and stops revoked sessions without changing the selected account"
       (fn [workspace]
-        (let root ($path/join workspace "refresh-errors"))
+        (let root ($fs/path/join workspace "refresh-errors"))
         (let initial (expired_record))
         (initial .put "expires_at" (+ (/ ($os/wall_ms) 1000) 20))
         (initial .put "earliest_refresh_at" (+ (/ ($os/wall_ms) 1000) 600))
@@ -403,7 +403,7 @@
   (it "retries revocation, clears only one account and reports unconfirmed remote revocation" []
     (isolated this_mod/.path "retries revocation, clears only one account and reports unconfirmed remote revocation"
       (fn [workspace]
-        (let root ($path/join workspace "signout-test"))
+        (let root ($fs/path/join workspace "signout-test"))
         (let first (save_chatgpt_account root (expired_record)))
         (let another (expired_record)) (another .put "client_id" "oaiapp_another")
         (let second (save_chatgpt_account root another))

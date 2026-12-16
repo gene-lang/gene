@@ -17,10 +17,10 @@
   (if ($present? configured) (return configured))
   (let home (nonempty ($os/env? "HOME")))
   (if ($absent? home) (fail (ProviderError ^_msg "HOME is required to locate Harness sign-in records")))
-  ($path/join home ".config" "gene-harness"))
+  ($fs/path/join home ".config" "gene-harness"))
 
 (fn openrouter_record_path [root = nil] : Str
-  ($path/join (login_root root) "openrouter" "login.json"))
+  ($fs/path/join (login_root root) "openrouter" "login.json"))
 
 (fn read_openrouter_record [root = nil]
   (let path (openrouter_record_path root))
@@ -36,8 +36,8 @@
 (fn write_openrouter_record [root, key : Str]
   (require_login_key key)
   (let path (openrouter_record_path root))
-  ($fs/make_dir ($path/parent path))
-  ($fs/set_mode ($path/parent path) 448)
+  ($fs/make_dir ($fs/path/parent path))
+  ($fs/set_mode ($fs/path/parent path) 448)
   ($fs/write_text_atomic ^^owner_only path ($json/stringify {^version 1 ^key key})))
 
 (fn pkce_challenge [verifier : Str] : Str

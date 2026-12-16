@@ -1,6 +1,6 @@
 # Native SDK compilation is the platform bootstrap; the driver remains Gene.
 (fn main [args] : Int
-  (let directory ($path/parent this_mod/.path))
+  (let directory ($fs/path/parent this_mod/.path))
   (let output $"${($os/launch_dir)}/tmp/harness-speech-mac")
   (let sdk (?? ($os/env? "GENE_MAC_SPEECH_SDK")
     ($str/trim (/stdout ($os/exec "xcrun" "--sdk" "macosx" "--show-sdk-path")))))

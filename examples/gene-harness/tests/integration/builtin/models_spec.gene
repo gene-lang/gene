@@ -97,7 +97,7 @@
   (it "publishes the new account before returning and stops an older round selection" []
     (isolated this_mod/.path "publishes the new account before returning and stops an older round selection"
       (fn [workspace]
-        (let auth_root ($path/join workspace "provider-logins"))
+        (let auth_root ($fs/path/join workspace "provider-logins"))
         ($assert (== ($os/get_env "GENE_HARNESS_AUTH_HOME") auth_root))
         (let first {^version 1 ^issuer "https://auth.openai.com" ^client_id "oaiapp_a" ^subject "a"
           ^scopes ["resource.invoke" "chatgpt.tokens.use.direct"] ^expires_at (+ (/ ($os/wall_ms) 1000) 3600)
@@ -119,7 +119,7 @@
           (while (!= (/account (/connection (/chatgpt (/providers (catalog/snapshot))))) a/id)
             ($assert (< ($os/monotonic_ms) deadline)) ($sleep 1))
           (let before (select_provider runtime {^provider "chatgpt" ^model "fake"}))
-          ($fs/write_text ($path/join auth_root "chatgpt" "active.json") "broken")
+          ($fs/write_text ($fs/path/join auth_root "chatgpt" "active.json") "broken")
           ($assert ($present? (/error (list_chatgpt_accounts auth_root))))
           (catalog/account_action b/id "select")
           ($assert (== (/active (list_chatgpt_accounts auth_root)) b/id) "choosing an account did not repair corrupt active.json")

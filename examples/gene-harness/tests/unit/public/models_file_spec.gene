@@ -3,7 +3,7 @@
 
 (describe "Shared models configuration"
   (it "accepts the book's inert configuration example without dropping entries" []
-    (let document ($fs/read_text ($path/join this_pkg/root "docs" "book" "providers.md")))
+    (let document ($fs/read_text ($fs/path/join this_pkg/root "docs" "book" "providers.md")))
     (let blocks ($filter ($str/split document "```gene\n") (fn [block] ($str/starts_with? block "(serde_v1"))))
     (let example ($str/split blocks/0 "```"))
     (let configuration ($serde/read_data example/0))

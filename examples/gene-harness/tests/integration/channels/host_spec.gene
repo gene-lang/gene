@@ -46,7 +46,7 @@
         (let service (test_service ^workspace root ^channel_options options
           ^provider (fn [request] "(Outcome ^^done ^reply \"unused\")")))
         (try
-          (let credentials ($path/join root "fake-slack-credentials"))
+          (let credentials ($fs/path/join root "fake-slack-credentials"))
           ($fs/write_text credentials "Bot user oauth token: xoxb-test\nApp token: xapp-test\nChannel id: C12345678\n")
           (configure_account service/runtime/services/values/channels/owner "test" ^config {^secret_file credentials ^library "/fixture"}
             {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})

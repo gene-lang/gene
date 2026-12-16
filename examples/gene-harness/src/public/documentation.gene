@@ -18,7 +18,7 @@
       (for segment in ($str/split rest "/")
         (if (|| (== segment "") (== segment ".") (== segment ".."))
           (fail (ServiceError ^code "invalid_request" ^_msg $"Unknown bundled documentation path: ${relative_path}"))))
-      (let resolved ($path/join root rest))
+      (let resolved ($fs/path/join root rest))
       # A link inside the package must not lead out of it either. A file that does
       # not exist yet has nothing to resolve; reading it fails later.
       (if (&& ($fs/exists? resolved)

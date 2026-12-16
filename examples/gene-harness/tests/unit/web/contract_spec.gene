@@ -11,11 +11,11 @@
 
 (fn check_wire_literals [directory : Str]
   (for name in ($fs/list_dir directory)
-    (let path ($path/join directory name))
+    (let path ($fs/path/join directory name))
     (let info ($fs/info path))
     (if (== info/kind "directory")
       (check_wire_literals path)
-      else (if (&& ($str/ends_with? name ".gene") (!= path ($path/join this_pkg/root "src/web/contract.gene")))
+      else (if (&& ($str/ends_with? name ".gene") (!= path ($fs/path/join this_pkg/root "src/web/contract.gene")))
              (let source ($fs/read_text path))
              (for version in ($regex/find_all #"(?:https?://[^/\" ]+)?/api/v[0-9]+" source)
                (let url version/text)
@@ -33,5 +33,5 @@
     ($assert (== (api_path ["sessions" "session-id" "rounds"]) $"${(api_root)}/sessions/session-id/rounds"))
     ($assert (> ($str/byte_size voice_subprotocol) 0))
     ($assert (> client_record_limit history_page_limit))
-    (check_wire_literals ($path/join this_pkg/root "src"))
-    (check_wire_literals ($path/join this_pkg/root "client"))))
+    (check_wire_literals ($fs/path/join this_pkg/root "src"))
+    (check_wire_literals ($fs/path/join this_pkg/root "client"))))

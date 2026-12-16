@@ -5999,7 +5999,7 @@ suite "spec — pattern destructuring from design":
       discard run(compileSource("(for [k v] in {^a 1} nil)"),
                   newGlobalScope())
     check_eval("(var acc []) " &
-               "(for x in ($range 0 4 2 true) (set acc [acc... x])) " &
+               "(for x in ($range 0 4 2 ^^include_end) (set acc [acc... x])) " &
                "acc",
                "[0 2 4]")
     check_eval("[(for item in nil item) " &
@@ -6109,10 +6109,10 @@ suite "spec — Range type":
                "[(r .start) (r .stop) (r .step) " &
                " (r .inclusive?) (r .size)]",
                "[2 8 2 false 3]")
-    check_eval("(var r ($range 0 4 2 true)) " &
+    check_eval("(var r ($range 0 4 2 ^^include_end)) " &
                "[(r .inclusive?) (r .size) r]",
                "[true 3 (range 0 4 2 true)]")
-    check_eval("(($range -9223372036854775808 9223372036854775807 1 true) .size)",
+    check_eval("(($range -9223372036854775808 9223372036854775807 1 ^^include_end) .size)",
                "18446744073709551616")
 
   test "range streams lazily and for iterates ranges":
@@ -6120,7 +6120,7 @@ suite "spec — Range type":
                "[0 1 2 3 4]")
     check_eval("($into ($to_stream ($range 5 0 -2)) [])",
                "[5 3 1]")
-    check_eval("($into ($to_stream ($range 0 4 2 true)) [])",
+    check_eval("($into ($to_stream ($range 0 4 2 ^^include_end)) [])",
                "[0 2 4]")
     check_eval("(var sum 0) " &
                "(for x in ($range 0 5) " &
@@ -7453,7 +7453,7 @@ suite "spec — binding forms from design §12.1":
                "(var k `n) (set t/%k 7) t/n", "7")
     check_runtime_error("(type T ^props {^n Int}) (var t (T ^n 1)) " &
                         "(fn f [x] x) (set t/%f 1)",
-                        "set path segment must be a Sym, Str, or Int")
+                        "set path segment must be a name")
     check_compile_error("(var t {^n 1}) (set t/.size 1)",
                         "cannot assign through a message segment")
 
@@ -8283,15 +8283,16 @@ suite "spec — streams from design":
                "[((Path ^default fallback \"name\") {^age 37}) " &
                " ((Path ^default fallback \"name\") {^name nil})]",
                "[\"unknown\" nil]")
+    # `^strict` was retired: a `!` guard says the same where it is written.
     check_eval("(try ((Path ^^strict \"name\") {^age 37}) " &
                "catch Fault $err/.message)",
-               "\"Path lookup failed at segment: \\\"name\\\"\"")
-    check_eval("(try ((Path ^^strict ^default \"unknown\" \"name\") {^age 37}) " &
-               "catch Fault $err/.message)",
-               "\"Path lookup failed at segment: \\\"name\\\"\"")
-    check_eval("(try ((Path ^^strict \"name\") {^age 37}) " &
-               "catch PathMissing $err/segment)",
-               "\"name\"")
+               "\"Path ^strict was retired; end the path with ! to require a value\"")
+    check_eval("(try ((Path \"name\" \"!\") {^age 37}) " &
+               "catch PathMissing $err/found)",
+               "\"missing\"")
+    check_eval("(try ((Path \"name\" \"!\") {^name nil}) " &
+               "catch PathMissing $err/found)",
+               "\"nil\"")
 
   test "list path sends expose behavior while selectors stay generic":
     check_eval("(var xs [10 20 30]) " &
@@ -10318,7 +10319,7 @@ suite "spec — core value protocol admission":
     check selected.typeCoreWitness(cvEqual).kind == vkFunction
     check selected.typeCoreWitness(cvHash).kind == vkFunction
 
-  test "file-module activation seals all five core protocols together":
+  test "file-module activation seals all core protocols together":
     let dir = getTempDir() / "gene_spec_core_value_activation"
     if dirExists(dir): removeDir(dir)
     createDir(dir)
@@ -10329,11 +10330,19 @@ suite "spec — core value protocol admission":
       "(impl ValueHash for VectorBox (message hash [] : Int 1)) " &
       "(impl ValueOrder for VectorBox " &
       " (message compare [other : VectorBox] : Int 0)) " &
-      "(impl IndexRead for VectorBox " &
+      "(impl ListLike for VectorBox " &
       " (message size [] : Int 0) " &
-      " (message at [index : Int] : Any nil)) " &
-      "(impl IndexWrite for VectorBox " &
-      " (message put_at [index : Int value : Any] : Any value))")
+      " (message get [index : Int] : Any nil) " &
+      " (message set [index : Int value : Any] : Any value) " &
+      " (message insert [index : Int value : Any] : Any value) " &
+      " (message delete [index : Int] : Any nil)) " &
+      "(impl MapLike for VectorBox " &
+      " (message get [key : Str] : Any nil) " &
+      " (message size [] : Int 0) " &
+      " (message set [key : Str value : Any] : Any value) " &
+      " (message has? [key : Str] : Bool false) " &
+      " (message delete [key : Str] : Any nil) " &
+      " (message keys [] : List []))")
     let module = newApplication(dir).loadFileModule(dir / "value.gene")
     let moduleScope = module.moduleRootNamespace.nsScope
     moduleScope.materializeMirroredVars()
@@ -10415,14 +10424,16 @@ suite "spec — core value protocol admission":
       " (message equal [other : PendingKey] : Bool true)) status",
       "\"PendingKey\"")
 
-  test "hash and indexed writes require their paired read contracts":
+  test "hash requires its paired equality contract":
     check_eval_error("(type Key ^props {}) " &
       "(impl ValueHash for Key (message hash [] : Int 1))",
       "ValueHash requires ValueEq")
+  test "a ListLike impl must supply every message":
     check_eval_error("(type Buffer ^props {}) " &
-      "(impl IndexWrite for Buffer " &
-      " (message put_at [index : Int value : Any] : Any value))",
-      "IndexWrite requires IndexRead")
+      "(impl ListLike for Buffer " &
+      " (message size [] : Int 0) " &
+      " (message get [index : Int] : Any nil))",
+      "is missing message")
 
   test "a derived protocol cannot implicitly extend a core VM fallback":
     check_eval_error("(protocol CustomEq ^inherit [ValueEq] " &
@@ -10562,14 +10573,15 @@ suite "spec — semantic equality and hashing":
 
 suite "spec — indexed value witnesses":
   let ringDecl = "(type Ring ^props {^items List}) " &
-    "(impl IndexRead for Ring " &
+    "(impl ListLike for Ring " &
     " (message size [] : Int ($size self/items)) " &
-    " (message at [index : Int] : Any self/items/%index)) " &
-    "(impl IndexWrite for Ring " &
-    " (message put_at [index : Int value : Any] : Any " &
-    "   (set self/items/%index value))) "
+    " (message get [index : Int] : Any self/items/%index) " &
+    " (message set [index : Int value : Any] : Any " &
+    "   (set self/items/%index value)) " &
+    " (message insert [index : Int value : Any] : Any nil) " &
+    " (message delete [index : Int] : Any nil)) "
 
-  test "paths, selector calls, size, and set share IndexRead/Write":
+  test "paths, selector calls, size, and set share ListLike":
     check_eval(ringDecl &
       "(var r (Ring ^items [10 20 30])) " &
       "(var i 1.0) " &
@@ -10581,7 +10593,7 @@ suite "spec — indexed value witnesses":
       "(var r (Ring ^items [(quote (item ^n 1))])) " &
       "(set r/0/n 9) r/0/n", "9")
 
-  test "huge and fractional reads are absent; invalid writes do not call put_at":
+  test "huge and fractional reads are absent; invalid writes do not call set":
     check_eval(ringDecl &
       "(var r (Ring ^items [1 2])) " &
       "(var huge 18446744073709551616) " &
@@ -10592,52 +10604,60 @@ suite "spec — indexed value witnesses":
       " (try (set r/%fractional 9) catch Fault \"bad\") r/items]",
       "[nil nil nil nil nil \"bad\" [1 2]]")
     check_eval("(type HugeIndex ^props {}) " &
-      "(impl IndexRead for HugeIndex " &
+      "(impl ListLike for HugeIndex " &
       " (message size [] : Int 18446744073709551617) " &
-      " (message at [index : Int] : Any index)) " &
+      " (message get [index : Int] : Any index) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(let h (HugeIndex)) (let i 18446744073709551616) " &
       "[h/%i h/-1]",
       "[18446744073709551616 18446744073709551616]")
 
   test "read-only and immutable Nodes reject indexed writes":
     let readOnly = "(type Snapshot ^body [Int...]) " &
-      "(impl IndexRead for Snapshot " &
+      "(impl ListLike for Snapshot " &
       " (message size [] : Int 1) " &
-      " (message at [index : Int] : Any 42)) "
+      " (message get [index : Int] : Any 42) " &
+      " (message set [index : Int value : Any] : Any (fail \"snapshot is read-only\")) " &
+      " (message insert [index : Int value : Any] : Any (fail \"snapshot is read-only\")) " &
+      " (message delete [index : Int] : Any (fail \"snapshot is read-only\"))) "
     check_eval(readOnly & "(let s (Snapshot 7)) [s/0 s/-1 ($size s)]",
       "[42 42 1]")
     check_eval_error(readOnly & "(var s (Snapshot 7)) (set s/0 9)",
-      "IndexWrite is required")
+      "snapshot is read-only")
     check_eval_error(ringDecl &
       "(var r #(Ring ^items [1])) (set r/0 9)",
       "cannot mutate immutable Node")
 
-  test "nil reaches the IndexWrite callback as nil":
+  test "nil reaches the ListLike set callback as nil":
     check_eval(ringDecl &
       "(var r (Ring ^items [1])) (set r/0 nil) r/items/0", "nil")
 
-  test "IndexRead size must be a nonnegative Int":
+  test "ListLike size must be a nonnegative Int":
     check_eval_error("(type BadSize ^props {}) " &
-      "(impl IndexRead for BadSize " &
+      "(impl ListLike for BadSize " &
       " (message size [] : Int -1) " &
-      " (message at [index : Int] : Any 1)) " &
-      "(var b (BadSize)) b/0", "IndexRead:size must return a nonnegative Int")
+      " (message get [index : Int] : Any 1) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      "(var b (BadSize)) b/0", "ListLike:size must return a nonnegative Int")
     check_eval("(type Hole ^props {}) " &
-      "(impl IndexRead for Hole " &
+      "(impl ListLike for Hole " &
       " (message size [] : Int 1) " &
-      " (message at [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any nil) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(var h (Hole)) h/0", "nil")
 
   test "a recursive indexed read raises instead of exhausting the VM stack":
     check_eval_error("(type LoopRead ^props {}) " &
-      "(impl IndexRead for LoopRead " &
+      "(impl ListLike for LoopRead " &
       " (message size [] : Int 1) " &
-      " (message at [index : Int] : Any self/%index)) " &
+      " (message get [index : Int] : Any self/%index) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(var r (LoopRead)) r/0", "ValueOperationReentry")
     check_eval_error("(type AsyncIndex ^props {}) " &
-      "(impl IndexRead for AsyncIndex " &
+      "(impl ListLike for AsyncIndex " &
       " (message size [] : Int (await (spawn 1))) " &
-      " (message at [index : Int] : Any 1)) " &
+      " (message get [index : Int] : Any 1) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(var r (AsyncIndex)) r/0",
       "cannot suspend or run the scheduler inside a value witness")
 
@@ -13691,7 +13711,7 @@ suite "spec — application event bus (archive/docs/stdlib.md)":
 
 suite "spec — lexical path library":
   test "joining and normalizing preserve relative parents":
-    check_eval("(import $path/[join normalize]) " &
+    check_eval("(import $fs/path/[join normalize]) " &
                "[(join \"a\" \"b\" \"..\" \"c\") " &
                " (normalize \"a//./b/../c\") " &
                " (normalize \"../../a\") " &
@@ -13699,7 +13719,7 @@ suite "spec — lexical path library":
                "[\"a/c\" \"a/c\" \"../../a\" \"/a\"]")
 
   test "components and relative paths are lexical":
-    check_eval("(import $path/[parent name extension relative]) " &
+    check_eval("(import $fs/path/[parent name extension relative]) " &
                "[(parent \"a/b\") (parent \"/\") " &
                " (name \"a/b/\") (name \"/\") " &
                " (extension \".bashrc\") (extension \"a.txt\") " &
@@ -13707,7 +13727,7 @@ suite "spec — lexical path library":
                "[\"a\" \"/\" \"b\" \"\" \"\" \".txt\" \"../b/c\"]")
 
   test "incompatible roots and absolute later components fail before work":
-    check_eval("(import $path/[join relative PathError]) " &
+    check_eval("(import $fs/path/[join relative PathError]) " &
                "[(try (join \"a\" \"/b\") false catch PathError true) " &
                " (try (relative \"a\" \"/a\") false catch PathError true) " &
                " (try (relative \"../a\" \"b\") false catch PathError true)]",
@@ -14101,26 +14121,29 @@ suite "spec — node collection families":
       "($map_map m (fn [v] (* v 10)))]",
       "[2 false {^x 10 ^y 20}]")
 
-  test "indexed types use IndexRead for list-family operations":
+  test "indexed types use ListLike for list-family operations":
     check_eval("(type Ring ^props {^items List}) " &
-      "(impl IndexRead for Ring " &
+      "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message at [index : Int] : Any self/items/%index)) " &
+      " (message get [index : Int] : Any self/items/%index) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(var r (Ring ^items [10 20 30])) " &
       "[(r .get 0) (r .get -1) (== (r .get 9) nil) " &
       " ($size r) ($first r) ($last r) ($map r (fn [x] (+ x 1))) " &
       " ($map_size r) (r .size) r/.map_size]",
       "[10 30 true 3 10 30 [11 21 31] 1 3 1]")
     check_eval("(type Ring ^props {^items List}) " &
-      "(impl IndexRead for Ring " &
+      "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message at [index : Int] : Any self/items/%index)) " &
+      " (message get [index : Int] : Any self/items/%index) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(var r (Ring ^items [10 20 30])) (var out []) " &
       "(for x in r (out .push x)) out", "[10 20 30]")
     check_eval("(type Ring ^props {^items List}) " &
-      "(impl IndexRead for Ring " &
+      "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message at [index : Int] : Any self/items/%index)) " &
+      " (message get [index : Int] : Any self/items/%index) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(let r (Ring ^items [10 20 30])) " &
       "[($respond_to? r \"size\") ($respond_to? r \"map_map\")]",
       "[true true]")
@@ -14128,9 +14151,10 @@ suite "spec — node collection families":
   test "indexed count and empty avoid materializing items":
     check_eval("(var size_calls 0) (var at_calls 0) " &
       "(type Counted ^props {^items List}) " &
-      "(impl IndexRead for Counted " &
+      "(impl ListLike for Counted " &
       " (message size [] : Int (set size_calls (+ size_calls 1)) ($size self/items)) " &
-      " (message at [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i)) " &
+      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(let r (Counted ^items [10 20 30])) " &
       "[(do (let n ($size r)) [n size_calls at_calls]) " &
       " (do (set size_calls 0) (set at_calls 0) " &
@@ -14138,16 +14162,18 @@ suite "spec — node collection families":
       "[[3 1 0] [false 1 0]]")
     check_eval("(var size_calls 0) (var at_calls 0) " &
       "(type Counted ^props {^items List}) " &
-      "(impl IndexRead for Counted " &
+      "(impl ListLike for Counted " &
       " (message size [] : Int (set size_calls (+ size_calls 1)) ($size self/items)) " &
-      " (message at [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i)) " &
+      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(let r (Counted ^items [10 20 30])) " &
       "[($map r (fn [x] (+ x 1))) size_calls at_calls]",
       "[[11 21 31] 1 3]")
     check_eval("(type Huge ^props {}) " &
-      "(impl IndexRead for Huge " &
+      "(impl ListLike for Huge " &
       " (message size [] : Int 18446744073709551617) " &
-      " (message at [i : Int] : Any i)) " &
+      " (message get [i : Int] : Any i) " &
+      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
       "(let h (Huge)) " &
       "[($size h) ($empty? h) " &
       " (try ($map h (fn [x] x)) catch Fault \"too large\")]",

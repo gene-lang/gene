@@ -15,7 +15,7 @@
     (isolated this_mod/.path "uses each wire protocol, resolves credentials only at transport boundaries and buffers completion"
       (fn [workspace]
         (let server (listen ^host "127.0.0.1" ^port 0))
-        (let counter ($path/join workspace "credential-reads"))
+        (let counter ($fs/path/join workspace "credential-reads"))
         (let credential {^command [($os/executable_path) "run" (fixture_path "credential_probe") "count" counter]})
         (let paid ($cell 0))
         (let tester (spawn ^lane root

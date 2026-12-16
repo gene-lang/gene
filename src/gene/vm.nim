@@ -823,6 +823,20 @@ const tailTraceWindow = 64
 
 var gScalarTypes: array[ValueKind, Value]
 var gPathType: Value
+var gPredicateType: Value
+  ## The `$path/Predicate` type: a segment of this type is a guard.
+var gPathChildren, gPathProps, gPathDescendants: Value
+  ## The `$path/children`, `props`, and `descendants` natives, which a Path
+  ## recognizes by identity as selectors (path_eval.nim).
+
+proc installPathMessages(methods: var Table[string, Value])
+proc registerPathBuiltins(root: Scope)
+proc validatePathSegments(body: openArray[Value])
+proc installPathWriteMessages(methods: var Table[string, Value])
+proc pathSegmentNeedsWriteEngine(seg: Value): bool
+proc runSetPathThroughEngine(stack: var seq[Value], baseIndex,
+                             segCount: int): Value
+proc raiseSetPathMissing(segment: Value) {.noreturn.}
 
 var gBuiltinSurfaceTypes: HashSet[uint64]
   ## Identities of every built-in surface type. Read by `isBuiltinSurfaceType`
@@ -2850,7 +2864,10 @@ proc biPathConstruct(args: openArray[Value], call: ptr NativeCall): Value {.nimc
         else:
           parts.add message
         continue
-    parts.add part
+    # A Symbol and a Str with the same text are the same segment, so a Path
+    # built from either is equal and prints alike (path-design.md §5.2).
+    parts.add (if part.kind == vkSymbol: newStr(part.symVal) else: part)
+  validatePathSegments(parts)
   newNode(newSym("Path"), props = props, body = parts)
 
 proc isSelectorKeySegment(v: Value): bool =
@@ -3394,7 +3411,7 @@ proc biNe(args: openArray[Value]): Value {.nimcall.} =
 
 proc biContains(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   ## Structural-equality membership. Together with the other list-family
-  ## operations, an IndexRead node is read through its logical items.
+  ## operations, a ListLike node is read through its logical items.
   if args.len != 2:
     raise newException(GeneError,
       "contains? expects (collection, item), got " & $args.len & " arguments")
@@ -5760,21 +5777,42 @@ proc requireRangeArgCount(name: string, args: openArray[Value]) =
   if args.len < 2 or args.len > 4:
     raise newException(GeneError, name & " expects 2..4 arguments, got " & $args.len)
 
-proc biRange(args: openArray[Value]): Value {.nimcall.} =
+proc biRange(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
+  ## `($range start stop)` and `($range start stop step)`. The start is
+  ## included and the stop excluded; `^^include_end` includes the stop and
+  ## `^!include_start` skips the start (path-design.md §5.3).
   requireRangeArgCount("range", args)
-  let start = requireInt64("range start", args[0])
+  if args.len > 3:
+    raise newException(GeneError,
+      "range expects 2..3 arguments, got " & $args.len &
+      "; write ^^include_end instead of a fourth argument")
+  var includeStart = true
+  var includeEnd = false
+  if call != nil:
+    for i, name in call.namedNames:
+      let value = call.namedValues[i]
+      case name
+      of "include_start", "include_end":
+        if value.kind != vkBool:
+          raise newException(GeneError, "range ^" & name & " expects a Bool")
+        if name == "include_start": includeStart = value.boolVal
+        else: includeEnd = value.boolVal
+      else:
+        raise newException(GeneError,
+          "range got unexpected named argument: " & name)
+  var start = requireInt64("range start", args[0])
   let stop = requireInt64("range stop", args[1])
   let step =
     if args.len >= 3: requireInt64("range step", args[2])
     else: 1'i64
-  let inclusive =
-    if args.len >= 4:
-      if args[3].kind != vkBool:
-        raise newException(GeneError, "range inclusive expects a Bool")
-      args[3].boolVal
-    else:
-      false
-  newRange(start, stop, step, inclusive)
+  if not includeStart:
+    # An Int range steps by whole positions, so skipping the start begins one
+    # step later.
+    if (step > 0 and start > high(int64) - step) or
+        (step < 0 and start < low(int64) - step):
+      raise newException(GeneError, "range start overflows with ^!include_start")
+    start += step
+  newRange(start, stop, step, includeEnd)
 
 proc unsignedDistanceGreater(a, b: int64): uint64 =
   ## Distance from b to a, where a >= b. Written to avoid signed overflow when
@@ -7382,10 +7420,10 @@ proc invokeIndexedWitness(witness: Value, args: openArray[Value], name: string):
   applyCall(witness, args, NamedArgs())
 
 proc indexReadSize(target, witness: Value): Value =
-  result = invokeIndexedWitness(witness, [target], "IndexRead:size")
+  result = invokeIndexedWitness(witness, [target], "ListLike:size")
   if result.kind != vkInt or intCompare(result, newInt(0)) < 0:
     raise newException(GeneError,
-      "IndexRead:size must return a nonnegative Int")
+      "ListLike:size must return a nonnegative Int")
 
 proc normalizeNumericIndex(segment, size: Value, writing: bool): Value =
   ## Return MISSING for an absent read. Keep arbitrary Int indices wide until the
@@ -7437,12 +7475,12 @@ proc readIndexedValue(target, segment: Value): Value =
   if target.kind == vkNode and target.head.kind == vkType:
     let sizeFn = target.head.readyCoreWitness(cvSize)
     if sizeFn.kind != vkNil:
-      let atFn = target.head.readyCoreWitness(cvAt)
+      let atFn = target.head.readyCoreWitness(cvGet)
       let index = normalizeNumericIndex(segment,
         indexReadSize(target, sizeFn), false)
       if index.isMissing:
         return MISSING
-      return invokeIndexedWitness(atFn, [target, index], "IndexRead:at")
+      return invokeIndexedWitness(atFn, [target, index], "ListLike:get")
   # The items are read in place. Binding them to a local through an `if`
   # expression copied the whole list — a retain per element — for every
   # single index read, which made `xs/%i` in a loop quadratic.
@@ -7464,25 +7502,64 @@ proc isIndexedNode(v: Value): bool =
     if "ValueProtocolPending" in error.msg: false
     else: raise
 
+proc coreWitnessOrNil(typ: Value, operation: CoreValueMethod): Value =
+  ## The type's witness for `operation`, or nil. A plain typed value has no
+  ## witness plan at all; only a genuinely pending declaration is surfaced.
+  try:
+    typ.readyCoreWitness(operation)
+  except GeneError as error:
+    if "ValueProtocolPending" in error.msg: NIL
+    else: raise
+
+proc isMapLikeNode(v: Value): bool =
+  ## A typed value whose type implements `MapLike`: its names are read, written,
+  ## and removed through the protocol (path-design.md §6).
+  v.kind == vkNode and v.head.kind == vkType and
+    v.head.coreWitnessOrNil(cvMapGet).kind != vkNil
+
+proc typeDeclaresFieldName(typ: Value, name: string): bool =
+  for field in typ.typeFields:
+    if field.name == name: return true
+  false
+
+proc mapLikeLookup(target: Value, key: string): Value =
+  ## `MapLike:get` for a name the type stores nowhere else; MISSING when
+  ## `MapLike:has?` says there is no such entry.
+  let hasFn = target.head.coreWitnessOrNil(cvMapHas)
+  let present = invokeIndexedWitness(hasFn, [target, newStr(key)], "MapLike:has?")
+  if present.kind != vkBool or not present.boolVal:
+    return MISSING
+  invokeIndexedWitness(target.head.coreWitnessOrNil(cvMapGet),
+                       [target, newStr(key)], "MapLike:get")
+
+proc mapLikeKeys(target: Value): seq[string] =
+  let keys = invokeIndexedWitness(target.head.coreWitnessOrNil(cvMapKeys),
+                                  [target], "MapLike:keys")
+  if keys.kind != vkList:
+    raise newException(GeneError, "MapLike:keys must return a List")
+  for key in keys.listItems:
+    if key.kind notin {vkString, vkSymbol}:
+      raise newException(GeneError, "MapLike:keys must return names")
+    result.add(if key.kind == vkString: key.strVal else: key.symVal)
 proc indexedItemsView(v: Value): Value =
-  ## A snapshot of the items an IndexRead type exposes. This is deliberately
+  ## A snapshot of the items a ListLike type exposes. This is deliberately
   ## separate from the raw node body: patterns and spread keep reading `body`.
   ## The size witness runs once; every position is then read through the
   ## already-resolved `at` witness.
   let sizeFn = v.head.readyCoreWitness(cvSize)
-  let atFn = v.head.readyCoreWitness(cvAt)
+  let atFn = v.head.readyCoreWitness(cvGet)
   if atFn.kind == vkNil:
     raise newException(GeneError,
-      "IndexRead requires at for " & v.head.typeName)
+      "ListLike requires get for " & v.head.typeName)
   let count = indexReadSize(v, sizeFn)
   if not count.intFitsInt64 or count.intVal > int64(high(int)):
     raise newException(GeneError,
-      "IndexRead:size result is too large to snapshot for " & v.head.typeName)
+      "ListLike:size result is too large to snapshot for " & v.head.typeName)
   let n = int(count.intVal)
   var items = newSeqOfCap[Value](n)
   var i = 0
   while i < n:
-    let item = invokeIndexedWitness(atFn, [v, newInt(i)], "IndexRead:at")
+    let item = invokeIndexedWitness(atFn, [v, newInt(i)], "ListLike:get")
     items.add(if item.isMissing: NIL else: item)
     inc i
   newList(items, immutable = v.nodeImmutable)
@@ -8618,6 +8695,11 @@ proc setCheckedNodeProp(node: Value, keyId: int32, value: Value): Value =
       node.setNodePropById(keyId, result)
       return
 
+  if node.isMapLikeNode:
+    # A name the type declares nowhere is a `MapLike` entry.
+    discard invokeIndexedWitness(typ.coreWitnessOrNil(cvMapSet),
+      [node, newStr(propKeyText(keyId)), value], "MapLike:set")
+    return value
   raise newException(GeneError,
     typ.typeName & " has no field '" & propKeyText(keyId) & "'")
 
@@ -8661,8 +8743,7 @@ proc readSetPathChild(target, segment: Value): Value =
     else:
       readUpdateChild("set", target, segment)
   if result.isMissing:
-    raise newException(GeneError,
-      "set path segment '" & segment.print() & "' is missing")
+    raiseSetPathMissing(segment)
 
 proc setMutableChild(target, segment, value: Value): Value
 proc biNodePushBodyBang(args: openArray[Value]): Value {.nimcall.}
@@ -8721,7 +8802,7 @@ proc biNodeAssoc(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.
     if isIndexedNode(args[0]):
       raise newException(GeneError,
         "assoc cannot update index " & args[1].print() & " of " &
-        args[0].head.typeName & ": it indexes through IndexRead; use " &
+        args[0].head.typeName & ": it indexes through ListLike; use " &
         "(set value/" & args[1].print() & " new) or " &
         "($assoc_in value /items/" & args[1].print() & " new)")
     if args[0].head.kind == vkType and not args[0].nodeConstructing:
@@ -8774,6 +8855,29 @@ proc biNodeSet(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
   if args[1].kind notin {vkInt, vkFloat}:
     raise newException(GeneError, "set takes an index, not a name")
   setMutableChild(args[0], args[1], args[2])
+
+proc biNodeSetHead(args: openArray[Value]): Value {.nimcall.} =
+  ## `(node .set_head x)`: replace the head in place and return it. A typed
+  ## node's new head goes through the checks construction makes.
+  if args.len != 2:
+    raise newException(GeneError,
+      "Node/set_head expects 2 arguments, got " & $args.len)
+  requireNode("Node/set_head", args[0])
+  rejectCallerEnvEscape("Node/set_head", args[1])
+  if args[0].nodeImmutable:
+    raise newException(GeneError, "cannot mutate immutable Node")
+  if args[0].head.kind == vkType and args[0].head.isNativeWrapperType and
+      not args[0].nodeConstructing:
+    rejectNativeWrapperWrite("Node/set_head cannot modify " &
+                             args[0].head.typeName)
+  let head = strengthenStoredValue(args[1])
+  if head.kind == vkType:
+    rejectNativeWrapperConstruction(head, "Node/set_head")
+    var props = copyEntries(args[0].props)
+    var body = copyItems(args[0].body)
+    validateTypedNodeParts(head, props, body, tnvmMutation)
+  args[0].setNodeHead(head)
+  head
 
 proc biNodePush(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 2:
@@ -8937,20 +9041,31 @@ proc setMutableChild(target, segment, value: Value): Value =
           raise newException(GeneError, "cannot mutate immutable Node")
         if target.head.isNativeWrapperType and not target.nodeConstructing:
           rejectNativeWrapperWrite("set cannot modify " & target.head.typeName)
-        let putFn = target.head.readyCoreWitness(cvPutAt)
+        let putFn = target.head.readyCoreWitness(cvSet)
         if putFn.kind == vkNil:
           raise newException(GeneError,
-            "IndexWrite is required to set an indexed " & target.head.typeName)
+            "ListLike is required to set an indexed " & target.head.typeName)
         let index = normalizeNumericIndex(segment,
           indexReadSize(target, sizeFn), true)
         let stored = value
         return invokeIndexedWitness(putFn, [target, index, stored],
-                                    "IndexWrite:put_at")
+                                    "ListLike:set")
     case segment.kind
     of vkSymbol, vkString:
-      # Props keep their own checked writer, which already owns immutability,
-      # the closed schema, and boundary adaptation.
-      result = setCheckedNodeProp(target, keySegmentId("set", segment), value)
+      let name = keySegment("set", segment)
+      if target.isMapLikeNode and not target.props.hasKey(name) and
+          not target.head.typeDeclaresFieldName(name):
+        # A name the type stores nowhere is written through `MapLike:set`.
+        if target.nodeImmutable:
+          raise newException(GeneError, "cannot mutate immutable Node")
+        discard invokeIndexedWitness(target.head.coreWitnessOrNil(cvMapSet),
+                                     [target, newStr(name), value],
+                                     "MapLike:set")
+        result = value
+      else:
+        # Props keep their own checked writer, which already owns
+        # immutability, the closed schema, and boundary adaptation.
+        result = setCheckedNodeProp(target, keySegmentId("set", segment), value)
     of vkInt, vkFloat:
       if target.nodeImmutable:
         raise newException(GeneError, "cannot mutate immutable Node")
@@ -9011,6 +9126,10 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     let segment {.cursor.} = stack[baseIndex + 1]
     if not value.isManaged and base.isNodeValue and segment.isSymbolValue:
       return setCheckedNodeProp(base, segment.symbolId, value)
+  for i in 0 ..< segCount:
+    # A guard, a Range, a List, a Regex, ... : the Path write engine takes it.
+    if stack[baseIndex + 1 + i].pathSegmentNeedsWriteEngine:
+      return runSetPathThroughEngine(stack, baseIndex, segCount)
   var target = stack[baseIndex]
   for i in 0 ..< segCount - 1:
     target = readSetPathChild(target, stack[baseIndex + 1 + i])
@@ -10936,18 +11055,45 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
       "(fn compare [self other : Self] : Int nil)", @["self", "other"])],
     scope = result)
   result.define("ValueOrder", valueOrder)
-  let indexRead = newProtocol("IndexRead", ["size", "at"], signatures = [
-    coreRequirement("IndexRead:size",
+  # `ListLike` and `MapLike` replace `IndexRead` and `IndexWrite`
+  # (path-design.md §6). A value is reached by position through `ListLike`
+  # and by name through `MapLike`; paths, the list family, and the writes all
+  # read these two, so a user type that implements one works with every
+  # matching segment. A read-only value implements the writing messages by
+  # raising.
+  let listLike = newProtocol("ListLike",
+    ["get", "size", "set", "insert", "delete"], signatures = [
+    coreRequirement("ListLike:get",
+      "(fn get [self index : Int] : Any nil)", @["self", "index"]),
+    coreRequirement("ListLike:size",
       "(fn size [self] : Int nil)", @["self"]),
-    coreRequirement("IndexRead:at",
-      "(fn at [self index : Int] : Any nil)", @["self", "index"])],
+    coreRequirement("ListLike:set",
+      "(fn set [self index : Int value : Any] : Any nil)",
+      @["self", "index", "value"]),
+    coreRequirement("ListLike:insert",
+      "(fn insert [self index : Int value : Any] : Any nil)",
+      @["self", "index", "value"]),
+    coreRequirement("ListLike:delete",
+      "(fn delete [self index : Int] : Any nil)", @["self", "index"])],
     scope = result)
-  result.define("IndexRead", indexRead)
-  let indexWrite = newProtocol("IndexWrite", ["put_at"], signatures = [
-    coreRequirement("IndexWrite:put_at",
-      "(fn put_at [self index : Int value : Any] : Any nil)",
-      @["self", "index", "value"])], scope = result)
-  result.define("IndexWrite", indexWrite)
+  result.define("ListLike", listLike)
+  let mapLike = newProtocol("MapLike",
+    ["get", "size", "set", "has?", "delete", "keys"], signatures = [
+    coreRequirement("MapLike:get",
+      "(fn get [self key : Str] : Any nil)", @["self", "key"]),
+    coreRequirement("MapLike:size",
+      "(fn size [self] : Int nil)", @["self"]),
+    coreRequirement("MapLike:set",
+      "(fn set [self key : Str value : Any] : Any nil)",
+      @["self", "key", "value"]),
+    coreRequirement("MapLike:has?",
+      "(fn has? [self key : Str] : Bool nil)", @["self", "key"]),
+    coreRequirement("MapLike:delete",
+      "(fn delete [self key : Str] : Any nil)", @["self", "key"]),
+    coreRequirement("MapLike:keys",
+      "(fn keys [self] : List nil)", @["self"])],
+    scope = result)
+  result.define("MapLike", mapLike)
   let runtimeError = newType("RuntimeFault", faultRoot,
     @[],
     @[], result)
@@ -11002,13 +11148,31 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
                            @[],
                            @[], result)
   result.define("MatchFault", matchError)
-  let selectorMissing = newType("PathMissing", matchError,
+  # `!` raises PathMissing and a create over an existing key raises PathExists.
+  # Both are Errors, not Faults: the usual case is outside data (JSON, config)
+  # that a caller wants to handle (path-design.md §5.7, §11).
+  let selectorMissing = newType("PathMissing", errorRoot,
                                 @[
-                                  TypeField(name: "segment", optional: false,
+                                  TypeField(name: "path", optional: true,
+                                            typeExpr: newSym("Any"), scope: result),
+                                  TypeField(name: "at", optional: true,
+                                            typeExpr: newSym("Any"), scope: result),
+                                  TypeField(name: "found", optional: true,
+                                            typeExpr: newSym("Any"), scope: result),
+                                  TypeField(name: "segment", optional: true,
                                             typeExpr: newSym("Any"), scope: result)
                                 ],
                                 @[], result)
   result.define("PathMissing", selectorMissing)
+  let selectorExists = newType("PathExists", errorRoot,
+                               @[
+                                 TypeField(name: "path", optional: true,
+                                           typeExpr: newSym("Any"), scope: result),
+                                 TypeField(name: "key", optional: true,
+                                           typeExpr: newSym("Any"), scope: result)
+                               ],
+                               @[], result)
+  result.define("PathExists", selectorExists)
   let compileError = newType("CompileError", errorRoot,
                              @[TypeField(name: "source", optional: true,
                                          typeExpr: newSym("Str"), scope: result),
@@ -11161,6 +11325,8 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
         methods["props"] = propsFn
         methods["body"] = bodyFn
         methods["meta"] = metaFn
+        installPathMessages(methods)
+        installPathWriteMessages(methods)
         gPathType = newType("Path", NIL, @[], @[], nil, messages = methods)
         gPathType.setTypeNativeCtor(ctor)
         gBuiltinTypeSingletons["Path"] = gPathType
@@ -11194,7 +11360,7 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
                     builtinNativeFn("regex/replace_all", biRegexReplaceAll))
   regexScope.define("split", builtinNativeFn("regex/split", biRegexSplit))
   result.define("regex", newNamespace("regex", regexScope))
-  result.define("range", builtinNativeFn("range", biRange))
+  result.define("range", builtinNativeCallFn("range", biRange))
   result.defineBuiltinType(vkRange, "Range", {
     "start": builtinNativeFn("Range/start", biRangeStart, acceptsOnePositional = true),
     "stop": builtinNativeFn("Range/stop", biRangeStop, acceptsOnePositional = true),
@@ -11367,6 +11533,7 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
     "get": builtinNativeFn("Map/get", biMapGet),
     "has_key?": hasKeyFn,
     "put": builtinNativeFn("Map/put", biMapPutBang),
+    "set": builtinNativeFn("Map/set", biMapPutBang),
     "delete": builtinNativeFn("Map/delete", biMapDeleteBang),
     "size": mapSizeFn,
     "empty?": mapEmptyFn,
@@ -11397,6 +11564,7 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
     "delete": builtinNativeFn("Node/delete", biNodeDeleteBang),
     "has_key?": hasKeyFn,
     "set_body": builtinNativeFn("Node/set_body", biNodeSetBodyBang),
+    "set_head": builtinNativeFn("Node/set_head", biNodeSetHead),
     "head": headFn,
     "props": propsFn,
     "body": bodyFn,
@@ -14955,7 +15123,7 @@ proc inheritedImplMessage(ancestors: openArray[ProtocolImpl], message: Value):
 proc coreValueProtocolName(app: Application, protocol: Value): string =
   if protocol.kind != vkProtocol: return ""
   let root = app.builtinsScope()
-  for name in ["ValueEq", "ValueHash", "ValueOrder", "IndexRead", "IndexWrite"]:
+  for name in ["ValueEq", "ValueHash", "ValueOrder", "ListLike", "MapLike"]:
     let core = root.vars.getOrDefault(name, NIL)
     if same(protocol, core): return name
     if core.kind == vkProtocol and protocol.protocolIsOrInherits(core):
@@ -15025,9 +15193,21 @@ proc coreWitnessPlans(scope: Scope, onlyTyp: Value = NIL): seq[CoreWitnessPlan] 
             of "ValueEq": cvEqual
             of "ValueHash": cvHash
             of "ValueOrder": cvCompare
-            of "IndexRead":
-              if entry.message.protocolMessageName == "size": cvSize else: cvAt
-            of "IndexWrite": cvPutAt
+            of "ListLike":
+              case entry.message.protocolMessageName
+              of "get": cvGet
+              of "size": cvSize
+              of "set": cvSet
+              of "insert": cvInsert
+              else: cvDelete
+            of "MapLike":
+              case entry.message.protocolMessageName
+              of "get": cvMapGet
+              of "size": cvMapSize
+              of "set": cvMapSet
+              of "has?": cvMapHas
+              of "delete": cvMapDelete
+              else: cvMapKeys
             else: raise newException(FieldDefect, "unknown core value protocol")
           witnesses[operation] = functionForScopeStorage(entry.fn, typ.typeScope)
     # Replacing equality invalidates an inherited hash. A child can supply a
@@ -15037,10 +15217,8 @@ proc coreWitnessPlans(scope: Scope, onlyTyp: Value = NIL): seq[CoreWitnessPlan] 
     if witnesses[cvHash].kind != vkNil and witnesses[cvEqual].kind == vkNil:
       raise newException(GeneError,
         "ValueHash requires ValueEq for " & typ.typeName)
-    if witnesses[cvPutAt].kind != vkNil and
-        (witnesses[cvSize].kind == vkNil or witnesses[cvAt].kind == vkNil):
-      raise newException(GeneError,
-        "IndexWrite requires IndexRead for " & typ.typeName)
+    # `ListLike` and `MapLike` require every message, so each one is whole or
+    # absent; nothing to cross-check between slots.
     result.add (typ: typ, witnesses: witnesses)
 
 proc sealCoreWitnessPlans(scope: Scope, plans: seq[CoreWitnessPlan]) =
@@ -16176,7 +16354,7 @@ proc builtinReceiverMessage(scope: Scope, receiver: Value, name: string): Value 
     # already the `Node` type, so `receiverType` resolved it. An instance is
     # structurally a node, so the same table answers its anatomy projections
     # and mutators — one table, two receiver classes. List-family messages are
-    # additionally available when the type implements IndexRead; they reuse
+    # additionally available when the type implements ListLike; they reuse
     # the List table's shared natives, which then read the items view.
     let nodeMessage = typeDirectMessage(gScalarTypes[vkNode], name)
     if nodeMessage.kind != vkNil:
@@ -23091,8 +23269,12 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           if inst[].intArg > 0:
             for i in countdown(inst[].intArg - 1, 0):
               body[i] = spop()
-          for item in body:
-            rejectCallerEnvEscape("selector construction", item)
+          for i in 0 ..< body.len:
+            rejectCallerEnvEscape("selector construction", body[i])
+            # A Symbol and a Str with the same text are the same segment.
+            if body[i].kind == vkSymbol:
+              body[i] = newStr(body[i].symVal)
+          validatePathSegments(body)
           spush newNode(newSym("Path"), body = body)
         of opApplySelector:
           if sp < 2:
@@ -31145,6 +31327,14 @@ proc raisePathNoFields(target: Value, key: string) =
       message.add "; for the message write value/." & key
   raise newException(GeneError, message)
 
+proc raiseUnsupportedPathSegment(segment: Value) =
+  ## A segment of a kind a Path cannot interpret. It must fail loudly: reading
+  ## it as a miss would hide the mistake (path-design.md Appendix A, defect 1).
+  raise newException(GeneError,
+    "Path segment " & segment.print() & " is not supported; a segment is an " &
+    "Int, a name, a List of segments, a Range, a Regex, a Predicate, a " &
+    "callable, a message, or a nested Path")
+
 proc raisePathNotIndexable(target, segment: Value) =
   ## An Int segment on a value that has no positions a path can read.
   var message = pathTypeLabel(target) & " cannot be indexed through a path"
@@ -31152,6 +31342,10 @@ proc raisePathNotIndexable(target, segment: Value) =
     message.add "; a Map has no positions, so read a key with (m .get k)"
   elif target.kind == vkStream:
     message.add "; to index each item write ($map stream /" & segment.print() & ")"
+  elif target.kind == vkString:
+    message.add "; to read characters write s/.chars/1"
+  elif target.kind == vkBytes:
+    message.add "; use $binary/get, $binary/slice, or $binary/to_list"
   raise newException(GeneError, message)
 
 proc errorReadsOpen(target: Value): bool =
@@ -31226,10 +31420,22 @@ proc staticLookup(target, segment: Value): Value =
         elif head.typeDeclaresFieldId(keyId):
           # An omitted declared field, the common miss: no name is built.
           MISSING
+        elif target.isMapLikeNode:
+          # A name the type does not store itself is answered by `MapLike`.
+          mapLikeLookup(target, key)
         else:
           typedFieldMiss(target, keyId, key)
-    of vkNil, vkHashMap, vkEnumVariant:
+    of vkNil, vkEnumVariant:
       MISSING
+    of vkHashMap:
+      # A name segment is the Str key with that text; exact-value lookups
+      # (a Sym or an Int key) go through `$path/as_key` (path-design.md §5.2).
+      var found = MISSING
+      for entry in target.hashMapEntries:
+        if entry.key.kind == vkString and entry.key.strVal == key:
+          found = entry.val
+          break
+      found
     of vkList:
       raisePathNoFields(target, key)
       MISSING
@@ -31294,8 +31500,10 @@ proc staticLookup(target, segment: Value): Value =
   of vkNode:
     if segment.head.isSymbol("unquote"):
       raise newException(GeneError, "Path contains an unresolved dynamic segment")
+    raiseUnsupportedPathSegment(segment)
     MISSING
   else:
+    raiseUnsupportedPathSegment(segment)
     MISSING
 
 proc staticLookupValue(target, segment: Value): Value =
@@ -31445,35 +31653,8 @@ proc applySelectorCallStage(stage, target: Value): Value =
       callArgs.add stage.body[i]
     applyCall(stage.body[0], callArgs, NamedArgs())
 
-proc selectorStrict(selector: Value): bool =
-  if not selector.props.hasKey("strict"):
-    return false
-  let value = selector.props["strict"]
-  if value.kind != vkBool:
-    raise newException(GeneError, "Path ^strict must be Bool")
-  value.boolVal
-
-proc raisePathMissing(segment: Value) =
-  let message = "Path lookup failed at segment: " & segment.print()
-  var props = initPropTable()
-  props["_msg"] = newStr(message)
-  props["segment"] = segment
-  var head = newSym("PathMissing")
-  let root = builtinsScope()
-  var missingType: Value
-  if builtinTypeBinding(root, "PathMissing", missingType) and
-      missingType.kind == vkType:
-    head = missingType
-  var e: ref GeneError
-  new(e)
-  e.msg = message
-  e.errVal = newNode(head, props = props)
-  e.hasErrVal = true
-  raise e
-
-proc selectorMissingResult(selector: Value, segment: Value): Value =
-  if selector.selectorStrict:
-    raisePathMissing(segment)
+proc selectorMissingResult(selector: Value): Value =
+  ## What a Path answers when nothing completes it: its `^default`, else nil.
   if selector.props.hasKey("default"):
     selector.props["default"]
   else:
@@ -31547,6 +31728,14 @@ proc applyPathHeldMessage(segment, target: Value, scope: Scope): Value =
   var args = [target]
   applyCall(callee, args, NamedArgs(), boundScope)
 
+include ./path_eval
+include ./path_write
+
+proc rejectRetiredPathProps(selector: Value) =
+  if selector.props.hasKey("strict"):
+    raise newException(GeneError,
+      "Path ^strict was retired; end the path with ! to require a value")
+
 proc applySelector(selector, target: Value, dispatchScope: Scope,
                    keepMissing: bool): Value =
   let scope = if dispatchScope != nil: dispatchScope
@@ -31555,15 +31744,27 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
   if not keepMissing and selector.props.len == 0 and selector.body.len == 1:
     let segment = selector.body[0]
     case segment.kind
-    of vkInt, vkSymbol:
+    of vkInt:
       return staticLookupValue(target, segment)
+    of vkSymbol:
+      if not segment.symVal.isSpecialPathText:
+        return staticLookupValue(target, segment)
     of vkString:
-      if not segment.strVal.startsWith(".") and
-          not segment.strVal.startsWith("?."):
+      if not segment.strVal.isSpecialPathText:
         return staticLookupValue(target, segment)
     else:
       discard
-  let strict = selector.selectorStrict
+  if selector.props.len > 0:
+    selector.rejectRetiredPathProps()
+  if selector.pathNeedsEngine:
+    # A segment that fans out, guards, or needs classifying: the walker
+    # answers the first value that completes the whole Path.
+    let found = pathFirst(selector, target, scope)
+    if found.isMissing:
+      if keepMissing:
+        return MISSING
+      return selector.selectorMissingResult()
+    return found
   result = target
   for segment in selector.body:
     result =
@@ -31584,7 +31785,7 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
           applyCall(segment, callArgs, NamedArgs(), scope)
       of vkNode:
         if segment.isSelectorKeySegment:
-          staticLookup(result, segment.body[0])
+          lookupAsKey(result, segment.body[0])
         elif segment.isSelectorCallStage:
           applySelectorCallStage(segment, result)
         elif segment.isSelector:
@@ -31596,11 +31797,9 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
       else:
         staticLookup(result, segment)
     if result.isMissing:
-      if strict:
-        raisePathMissing(segment)
       if keepMissing:
         return MISSING
-      return selector.selectorMissingResult(segment)
+      return selector.selectorMissingResult()
 
 proc ensureNoInteriorNul(name: string, text: string) =
   for ch in text:

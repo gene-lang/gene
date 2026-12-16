@@ -17,7 +17,7 @@
 (let tokens [(quote $println) (quote $print) (quote $eprintln)])
 
 (fn source_files [] : Any
-  (let stream ($fs/walk ($path/join this_pkg/root "src") ^max_depth 20))
+  (let stream ($fs/walk ($fs/path/join this_pkg/root "src") ^max_depth 20))
   (var files [])
   (try
     (for entry in stream

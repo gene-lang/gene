@@ -226,14 +226,14 @@
 # ---------------------------------------------------------------------------
 
 (var temp_sequence 0)
-(let demo_dir ($path/parent this_mod/.path))
-(let temp_dir ($path/join demo_dir "tmp"))
-(let fixtures_dir ($path/join demo_dir "fixtures"))
+(let demo_dir ($fs/path/parent this_mod/.path))
+(let temp_dir ($fs/path/join demo_dir "tmp"))
+(let fixtures_dir ($fs/path/join demo_dir "fixtures"))
 
 (fn helper_path [] : Str
   # Next to the executable first, then PATH — the CLI's own lookup order. The
   # PATH case is left to exec, which resolves it the same way `gene view` does.
-  (var sibling ($path/join ($path/parent ($os/executable_path)) "gene-viewer"))
+  (var sibling ($fs/path/join ($fs/path/parent ($os/executable_path)) "gene-viewer"))
   (if ($fs/exists? sibling) sibling else "gene-viewer"))
 
 (fn helper_on_path? [] : Bool
@@ -255,7 +255,7 @@
   (var version (int_of request/version 0))
   (var source_name (text request/name "draft.gene"))
   (var body (text request/text ""))
-  (var path ($path/join temp_dir
+  (var path ($fs/path/join temp_dir
     $"draft-${($os/process_id)}-${temp_sequence}.gene"))
   ($fs/write_text path body)
   (var args : (List Str) ["--machine" mode
@@ -338,7 +338,7 @@
 # ---------------------------------------------------------------------------
 
 (var demo_client
-  ($web/load ($path/join demo_dir "client.gene")))
+  ($web/load ($fs/path/join demo_dir "client.gene")))
 
 (var page_css
   ($str/join
@@ -464,7 +464,7 @@
 # ---------------------------------------------------------------------------
 
 (fn seed_fixture [name : Str] : Nil
-  (var path ($path/join fixtures_dir name))
+  (var path ($fs/path/join fixtures_dir name))
   (if ($fs/exists? path)
     (add_document name name ($fs/read_bytes path) $"fixture ${name}")
     else ($println $"fixture not found: ${path}")))

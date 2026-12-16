@@ -39,7 +39,7 @@
     ^provider (fn [request] "(Outcome ^^done ^reply \"New answer.\")")))
   (let channels harness/runtime/services/values/channels)
   (try
-    (let credentials ($path/join workspace "fake-slack-credentials"))
+    (let credentials ($fs/path/join workspace "fake-slack-credentials"))
     ($fs/write_text credentials "Bot user oauth token: xoxb-test\nApp token: xapp-test\nChannel id: C12345678\n")
     (configure_account channels/owner "dobi" ^config {^secret_file credentials ^library "/adapter.so"}
       {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})

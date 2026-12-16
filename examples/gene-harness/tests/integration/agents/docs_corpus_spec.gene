@@ -7,7 +7,7 @@
 (import close_runtime open_runtime ^from "../../../src/runtime/bootstrap")
 (import baseline_profile ^from "../../../src/profiles/baseline")
 
-(let fixture ($path/join this_pkg/root "tests/fixtures/harness_corpus"))
+(let fixture ($fs/path/join this_pkg/root "tests/fixtures/harness_corpus"))
 
 (describe "The Harness documentation corpus"
   (it "serves the index, a section and an entry by id, and still serves registered chapters" []
@@ -52,15 +52,15 @@
         (try
           # A corpus directory with a page beside `md/` that no id may reach, and a
           # link inside `md/` that points at it.
-          (let corpus ($path/join workspace "corpus"))
+          (let corpus ($fs/path/join workspace "corpus"))
           ($fs/make_dir corpus)
-          ($fs/make_dir ($path/join corpus "md"))
-          ($fs/make_dir ($path/join corpus "md/book"))
-          ($fs/write_text ($path/join corpus "llms.txt") "# Boundary corpus")
-          ($fs/write_text ($path/join corpus "md/book/overview.md") "Boundary overview")
-          ($fs/write_text ($path/join corpus "md/book/styling.md") "Boundary styling")
-          ($fs/write_text ($path/join corpus "outside.md") "OUTSIDE SECRET")
-          ($fs/create_symlink ($path/join corpus "outside.md") ($path/join corpus "md/book/linked.md"))
+          ($fs/make_dir ($fs/path/join corpus "md"))
+          ($fs/make_dir ($fs/path/join corpus "md/book"))
+          ($fs/write_text ($fs/path/join corpus "llms.txt") "# Boundary corpus")
+          ($fs/write_text ($fs/path/join corpus "md/book/overview.md") "Boundary overview")
+          ($fs/write_text ($fs/path/join corpus "md/book/styling.md") "Boundary styling")
+          ($fs/write_text ($fs/path/join corpus "outside.md") "OUTSIDE SECRET")
+          ($fs/create_symlink ($fs/path/join corpus "outside.md") ($fs/path/join corpus "md/book/linked.md"))
           (withdraw_seam runtime/h "core" "docs/corpus")
           (provide runtime/h "core" "docs/corpus" (open_docs_corpus runtime/state_root ^dir corpus))
           ($assert ($str/contains? (doc runtime/h "book/overview") "Boundary overview"))
@@ -71,14 +71,14 @@
           (let linked (try (doc runtime/h "book/linked") catch Error $err/.message))
           ($assert ($str/contains? linked "unknown documentation") $"a link out of md/ was followed: ${linked}")
           # `md/` itself linked out of the corpus, and the index linked out of it.
-          ($fs/write_text ($path/join workspace "elsewhere_index.txt") "OUTSIDE INDEX")
-          ($fs/make_dir ($path/join workspace "elsewhere"))
-          ($fs/make_dir ($path/join workspace "elsewhere/book"))
-          ($fs/write_text ($path/join workspace "elsewhere/book/overview.md") "OUTSIDE MD")
-          (let linked_root ($path/join workspace "linked_corpus"))
+          ($fs/write_text ($fs/path/join workspace "elsewhere_index.txt") "OUTSIDE INDEX")
+          ($fs/make_dir ($fs/path/join workspace "elsewhere"))
+          ($fs/make_dir ($fs/path/join workspace "elsewhere/book"))
+          ($fs/write_text ($fs/path/join workspace "elsewhere/book/overview.md") "OUTSIDE MD")
+          (let linked_root ($fs/path/join workspace "linked_corpus"))
           ($fs/make_dir linked_root)
-          ($fs/create_symlink ($path/join workspace "elsewhere") ($path/join linked_root "md"))
-          ($fs/create_symlink ($path/join workspace "elsewhere_index.txt") ($path/join linked_root "llms.txt"))
+          ($fs/create_symlink ($fs/path/join workspace "elsewhere") ($fs/path/join linked_root "md"))
+          ($fs/create_symlink ($fs/path/join workspace "elsewhere_index.txt") ($fs/path/join linked_root "llms.txt"))
           (withdraw_seam runtime/h "core" "docs/corpus")
           (provide runtime/h "core" "docs/corpus" (open_docs_corpus runtime/state_root ^dir linked_root))
           (for id in ["book/overview" "index"]
@@ -95,12 +95,12 @@
           ($assert ($str/contains? missed "book/styling") $"book/styling was not suggested: ${missed}")
           # An id the Harness corpus lacks but the Gene docs have is pointed at $docs/show,
           # whatever its prefix. The test environment's Gene docs hold `book/overview`.
-          (let narrow ($path/join workspace "narrow"))
+          (let narrow ($fs/path/join workspace "narrow"))
           ($fs/make_dir narrow)
-          ($fs/make_dir ($path/join narrow "md"))
-          ($fs/make_dir ($path/join narrow "md/book"))
-          ($fs/write_text ($path/join narrow "llms.txt") "# Narrow corpus")
-          ($fs/write_text ($path/join narrow "md/book/styling.md") "Narrow styling")
+          ($fs/make_dir ($fs/path/join narrow "md"))
+          ($fs/make_dir ($fs/path/join narrow "md/book"))
+          ($fs/write_text ($fs/path/join narrow "llms.txt") "# Narrow corpus")
+          ($fs/write_text ($fs/path/join narrow "md/book/styling.md") "Narrow styling")
           (withdraw_seam runtime/h "core" "docs/corpus")
           (provide runtime/h "core" "docs/corpus" (open_docs_corpus runtime/state_root ^dir narrow))
           (let gene_page (try (doc runtime/h "book/overview") catch Error $err/.message))
@@ -117,45 +117,45 @@
   (it "changes with an edit that keeps the file size, and is stable otherwise" []
     (isolated this_mod/.path "changes with an edit that keeps the file size, and is stable otherwise"
       (fn [workspace]
-        (let package ($path/join workspace "package"))
+        (let package ($fs/path/join workspace "package"))
         ($fs/make_dir package)
-        ($fs/make_dir ($path/join package "docs"))
-        ($fs/make_dir ($path/join package "src"))
-        ($fs/write_text ($path/join package "docs/page.md") "abc")
-        ($fs/write_text ($path/join package "src/mod.gene") "(mod m)")
+        ($fs/make_dir ($fs/path/join package "docs"))
+        ($fs/make_dir ($fs/path/join package "src"))
+        ($fs/write_text ($fs/path/join package "docs/page.md") "abc")
+        ($fs/write_text ($fs/path/join package "src/mod.gene") "(mod m)")
         (let first (corpus_key package))
         ($assert (== first (corpus_key package)) "the key is not stable for unchanged sources")
-        ($fs/write_text ($path/join package "docs/page.md") "xyz")
+        ($fs/write_text ($fs/path/join package "docs/page.md") "xyz")
         (let second (corpus_key package))
         ($assert (!= first second) "a same-size edit kept the corpus key")
-        ($fs/write_text ($path/join package "docs/page.md") "abc")
+        ($fs/write_text ($fs/path/join package "docs/page.md") "abc")
         ($assert (== first (corpus_key package)) "restoring the content did not restore the key"))))
 
   (it "changes with the manifest alone and with the builder alone" []
     (isolated this_mod/.path "changes with the manifest alone and with the builder alone"
       (fn [workspace]
-        (let package ($path/join workspace "package"))
+        (let package ($fs/path/join workspace "package"))
         ($fs/make_dir package)
-        ($fs/make_dir ($path/join package "docs"))
-        ($fs/make_dir ($path/join package "src"))
-        ($fs/write_text ($path/join package "docs/page.md") "abc")
-        ($fs/write_text ($path/join package "src/mod.gene") "(mod m)")
-        ($fs/write_text ($path/join package "package.gene") "{^name \"a\" ^library {^root \"src\"}}")
-        (let builder_a ($path/join workspace "builder_a"))
-        (let builder_b ($path/join workspace "builder_b"))
+        ($fs/make_dir ($fs/path/join package "docs"))
+        ($fs/make_dir ($fs/path/join package "src"))
+        ($fs/write_text ($fs/path/join package "docs/page.md") "abc")
+        ($fs/write_text ($fs/path/join package "src/mod.gene") "(mod m)")
+        ($fs/write_text ($fs/path/join package "package.gene") "{^name \"a\" ^library {^root \"src\"}}")
+        (let builder_a ($fs/path/join workspace "builder_a"))
+        (let builder_b ($fs/path/join workspace "builder_b"))
         ($fs/write_text builder_a "build one")
         ($fs/write_text builder_b "build two")
         (let base (corpus_key package ^program builder_a))
         ($assert (== base (corpus_key package ^program builder_a)) "the key is not stable")
         # Only the manifest changes: the same pages might now come from other source roots.
-        ($fs/write_text ($path/join package "package.gene") "{^name \"a\" ^library {^root \"docs\"}}")
+        ($fs/write_text ($fs/path/join package "package.gene") "{^name \"a\" ^library {^root \"docs\"}}")
         ($assert (!= base (corpus_key package ^program builder_a)) "a manifest-only change kept the corpus key")
-        ($fs/write_text ($path/join package "package.gene") "{^name \"a\" ^library {^root \"src\"}}")
+        ($fs/write_text ($fs/path/join package "package.gene") "{^name \"a\" ^library {^root \"src\"}}")
         ($assert (== base (corpus_key package ^program builder_a)) "restoring the manifest did not restore the key")
         # Only the builder changes: another builder can emit other page ids and signatures.
         ($assert (!= base (corpus_key package ^program builder_b)) "a builder-only change kept the corpus key")
         # A lock file appearing is an input change too.
-        ($fs/write_text ($path/join package "package.gene.lock") "{}")
+        ($fs/write_text ($fs/path/join package "package.gene.lock") "{}")
         ($assert (!= base (corpus_key package ^program builder_a)) "a new lock file kept the corpus key")))))
 
 (describe "The Harness documentation corpus build"
@@ -175,7 +175,7 @@
           ($assert ($str/contains? idioms "(if c a else b)") idioms)
           (let entry (doc runtime/h "lib/src/api/media/media_list"))
           ($assert ($str/contains? entry "media_list"))
-          (let kept ($fs/list_dir ($path/join runtime/state_root "docs")))
+          (let kept ($fs/list_dir ($fs/path/join runtime/state_root "docs")))
           ($assert (== ($size kept) 1) $"expected one corpus directory, found ${kept}")
           ($assert (! ($str/contains? (?? (kept .get 0) "") ".building")))
         ensure
@@ -188,9 +188,9 @@
   (it "lists a page with or without a summary and strips its size" []
     (isolated this_mod/.path "lists a page with or without a summary and strips its size"
       (fn [workspace]
-        (let corpus ($path/join workspace "corpus"))
+        (let corpus ($fs/path/join workspace "corpus"))
         ($fs/make_dir corpus)
-        ($fs/write_text ($path/join corpus "llms.txt")
+        ($fs/write_text ($fs/path/join corpus "llms.txt")
           ($str/join [
             "# Index"
             "- [Plain](md/book/plain.md) (844 B)"

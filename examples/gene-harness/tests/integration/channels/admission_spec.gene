@@ -34,7 +34,7 @@
 
 (fn fixture [workspace, provider, body]
   (let service (test_service ^workspace workspace ^provider provider ^channel_options {^start false}))
-  (let owner (open_authority ($path/join workspace "test-authority")))
+  (let owner (open_authority ($fs/path/join workspace "test-authority")))
   (try
     (configure_account owner "dobi" ^config {^secret_file "/credential-reference" ^library "/adapter.so"}
       {^transport "slack" ^team "T123" ^app "A123" ^bot "B123" ^bot_user "UBOT" ^operator "UOWNER"})
@@ -72,7 +72,7 @@
           (calls .set (+ calls/.get 1))
           (if (== calls/.get 1) "(Outcome ^prompt \"Pending work.\")" else "(Outcome ^^done ^reply \"Done.\")"))
           (fn [f]
-            (let filename ($path/join workspace ".gene-harness" "config.gene"))
+            (let filename ($fs/path/join workspace ".gene-harness" "config.gene"))
             (let config ($serde/read_data ($fs/read_text filename)))
             (config .put "turn_limit" 1) ($fs/write_text filename ($serde/write_data config))
             (let admitted (drain f)) (wait_round f/service f/session)
@@ -93,7 +93,7 @@
     (isolated this_mod/.path "forces each admission ordering and preserves the losing request"
       (fn [workspace]
         (for winner in ["browser" "channel"]
-          (let root ($path/join workspace winner))
+          (let root ($fs/path/join workspace winner))
           (let entered ($cell false)) (let attempted ($cell false))
           (let admission ($channel ^capacity 1)) (let model ($channel ^capacity 1))
           (fixture root (fn [request] model/.recv "(Outcome ^^done ^reply \"Done.\")")
@@ -172,7 +172,7 @@
           (requests/.get .push request)
           "($fs/write_text \"channel-proof.txt\" \"executed\") (Outcome ^^done ^reply \"Channel task finished.\")")
           (fn [f]
-            ($fs/write_text ($path/join workspace "STAGED_FOR_BROWSER.txt") "browser-only attachment")
+            ($fs/write_text ($fs/path/join workspace "STAGED_FOR_BROWSER.txt") "browser-only attachment")
             (let staged (command f/service f/session "/view STAGED_FOR_BROWSER.txt"))
             (f/service/runtime/services/values/commands/watchers/.get .get $"${f/session}:${staged/id}"; .join)
             (let admitted (drain f))
@@ -181,7 +181,7 @@
             ($assert ($absent? admitted/receipt/deadline_ms))
             (wait_round f/service f/session)
             ($assert (== (/state (round_receipt f/service/runtime/services/values/controller f/session admitted/receipt/id)) "done"))
-            ($assert ($fs/exists? ($path/join workspace "channel-proof.txt")))
+            ($assert ($fs/exists? ($fs/path/join workspace "channel-proof.txt")))
             ($assert ($str/contains? ($to_str requests/.get/0/messages) "Build the requested feature."))
             ($assert (! ($str/contains? ($to_str requests/.get/0/messages) "browser-only attachment")))
             ($assert (> ($size (/attached (command_state f/service/runtime f/session))) 0))
@@ -214,7 +214,7 @@
           (if (== calls/.get 1) "(Outcome ^prompt \"Pending channel work.\" ^reply \"Inspected.\")"
             else "(Outcome ^^done ^reply \"Finished.\")"))
           (fn [f]
-            (let file ($path/join workspace ".gene-harness" "config.gene"))
+            (let file ($fs/path/join workspace ".gene-harness" "config.gene"))
             (let config ($serde/read_data ($fs/read_text file)))
             (config .put "turn_limit" 1)
             ($fs/write_text file ($serde/write_data config))

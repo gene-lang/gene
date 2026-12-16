@@ -24,7 +24,7 @@
   ($assert (! ($fs/exists? output)) "output directory must be new")
   (let samples ($parse/parse_int (?? ($os/env? "GENE_BENCH_SAMPLES") "5")))
   ($assert (&& (>= samples 3) (<= samples 100)) "samples must be in 3..100")
-  (let source ($path/join ($path/parent this_mod/.path) "ops.gene"))
+  (let source ($fs/path/join ($fs/path/parent this_mod/.path) "ops.gene"))
   (let source_text ($fs/read_text source))
   (let source_hash ($crypto/sha256 source_text))
   (let variants [])

@@ -1,0 +1,34 @@
+(mod path_lib @doc "The Predicate combinators of $path: head, not, and, or.")
+
+# A Predicate (the native `$path/Predicate` type, bound here before this module
+# runs) wraps a one-argument callback that answers a strict Bool. A Path uses it
+# as a guard: the value passes through when the callback answers true and the
+# branch ends when it answers false. These combinators build Predicates from
+# Predicates, so they can be written in Gene; the closures they need are exactly
+# what a native function cannot carry.
+
+(fn head [h]
+  @doc "A Predicate that accepts a Node whose head is `h`, such as `($path/head (quote fn))`. Any other value is rejected."
+  (Predicate (fn [v] (== ($head v) h))))
+
+(fn negate [p : Predicate]
+  @doc "A Predicate that accepts what `p` rejects."
+  (Predicate (fn [v] (! (p/callback v)))))
+
+(fn all_of [ps...]
+  @doc "A Predicate that accepts what every given Predicate accepts. It stops at the first rejection."
+  (Predicate (fn [v]
+    (var ok true)
+    (for p in ps
+      (if ok
+        (set ok (p/callback v))))
+    ok)))
+
+(fn any_of [ps...]
+  @doc "A Predicate that accepts what at least one given Predicate accepts. It stops at the first acceptance."
+  (Predicate (fn [v]
+    (var found false)
+    (for p in ps
+      (if (! found)
+        (set found (p/callback v))))
+    found)))

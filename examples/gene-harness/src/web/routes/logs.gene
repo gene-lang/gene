@@ -117,8 +117,8 @@
   (let cursor (field ^default "" params "cursor"))
   (let result
     (read_log source
-      ($path/join root ".gene-harness/host.log.gene")
-      ($path/join root ".gene-harness/host.log.1.gene")
+      ($fs/path/join root ".gene-harness/host.log.gene")
+      ($fs/path/join root ".gene-harness/host.log.1.gene")
       cursor
       options
       (fn [text : Str] : Str (redact_secrets root text))))

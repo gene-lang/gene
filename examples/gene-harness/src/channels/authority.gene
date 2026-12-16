@@ -49,7 +49,7 @@
   (required_text workspace "workspace directory" ^max_bytes 4096)
   (if_not (workspace .starts_with? "/")
     (channel_error "invalid_request" "The routed workspace must be an absolute directory."))
-  (let canonical ($path/normalize workspace))
+  (let canonical ($fs/path/normalize workspace))
   (mutate owner (fn [state]
     (let selected (state/accounts .get account))
     (if ($absent? selected) (channel_error "not_found" "Channel account not found."))

@@ -1,22 +1,56 @@
 (mod path)
 
-(fn extension [path : Str] : Str
-  ^errors []
-  @doc "Returns a path's extension with its dot, such as `\".txt\"`, or `\"\"` when there is none."
-  @see ["book/io/paths"]
-  @for "gene/path/extension"
+(type Predicate
+  @doc "A guard for a Path: wraps a callback that answers a Bool. Built as `(Predicate f)` or `(Predicate ^callback f)`; `f` must accept one argument. As a segment it passes the value through when the callback answers `true` and ends the branch when it answers `false`."
+  @see ["book/names/guards_and_filters"]
+  @for "gene/path/Predicate"
   nil)
 
-(fn join [path : Str, more...] : Str
-  ^errors [PathError]
-  @doc "Joins path components with `/`, without touching the filesystem."
-  @see ["book/io/paths"]
-  @for "gene/path/join"
+(fn children [value]
+  ^errors []
+  @doc "The children of a Node, a List, or a Stream, in order. As a Path segment it is the same as `*`."
+  @see ["book/names/selecting_many_values"]
+  @for "gene/path/children"
   nil)
 
-(fn relative [target : Str, base : Str] : Str
+(fn props [value]
   ^errors []
-  @doc "Returns a path relative to a base directory, such as `\"b/c\"` for `\"/a/b/c\"` from `\"/a\"`."
-  @see ["book/io/paths"]
-  @for "gene/path/relative"
+  @doc "The prop values of a Node, in key order. As a Path segment it selects each of them."
+  @see ["book/names/selecting_many_values"]
+  @for "gene/path/props"
+  nil)
+
+(fn descendants [value]
+  ^errors []
+  @doc "Every value below a List, Map, HashMap, or Node, depth first in document order. As a Path segment it selects each of them."
+  @see ["book/names/selecting_many_values"]
+  @for "gene/path/descendants"
+  nil)
+
+(fn as_key [key]
+  ^errors []
+  @doc "A Path segment that is always a key, even when its text looks like a message, a guard, or `*`."
+  @see ["book/names/paths_as_values"]
+  @for "gene/path/as_key"
+  nil)
+
+(fn match [pattern : Regex]
+  ^errors []
+  @doc "A Path segment that yields the Match of a Regex on a Str, and ends the branch when it does not match."
+  @see ["book/names/selecting_many_values"]
+  @for "gene/path/match"
+  nil)
+
+(fn exists? [path value] : Bool
+  ^errors []
+  @doc "Tells whether a Path finds a value in `value`, even a stored `nil` or `false`."
+  @see ["book/names/paths_as_values"]
+  @for "gene/path/exists?"
+  nil)
+
+(fn traversal [value] : Map
+  ^errors []
+  @doc "Reports how a Path can reach `value`: `^list` and `^map` say whether it is read by position or by name, with `^list_size` and `^map_size` (`-1` when unknown) for each view it has."
+  @see ["book/names/paths_as_values"]
+  @for "gene/path/traversal"
   nil)

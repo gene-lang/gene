@@ -29,7 +29,7 @@
     (isolated this_mod/.path "stops a running round before a new billing class or account receives its next call"
       (fn [workspace]
         (for changed in ["billing" "account"]
-          (let root ($path/join workspace changed)) ($fs/make_dir root)
+          (let root ($fs/path/join workspace changed)) ($fs/make_dir root)
           (let entered ($cell false)) (let released ($cell false)) (let calls ($cell 0))
           (let cache ($cell (connection_cache "plan" "account-a")))
           (let plugin (identity_provider (fn [call]
@@ -55,7 +55,7 @@
   (it "uses replacement code and a refreshed token while retaining the same round identity" []
     (isolated this_mod/.path "uses replacement code and a refreshed token while retaining the same round identity"
       (fn [workspace]
-        (let token_path ($path/join workspace "fake-token"))
+        (let token_path ($fs/path/join workspace "fake-token"))
         ($fs/write_text token_path "FAKE_TOKEN_ONE")
         (let credential {^command [($os/executable_path) "run" (fixture_path "credential_file") token_path]})
         (let entered ($cell false)) (let released ($cell false)) (let calls ($cell []))

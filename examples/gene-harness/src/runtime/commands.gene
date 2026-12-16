@@ -180,7 +180,7 @@
   (var relative specification)
   (var first 1)
   (var last 400)
-  (if (&& (> pieces/.size 1) (! ($fs/exists? ($path/join ctx/runtime/root specification))))
+  (if (&& (> pieces/.size 1) (! ($fs/exists? ($fs/path/join ctx/runtime/root specification))))
     (let suffix ($last pieces))
     (if ($present? (#"^[0-9]+(-[0-9]+)?$" .match suffix))
       (let range ($str/split suffix "-"))
@@ -193,7 +193,7 @@
           (- ($str/byte_size specification) (+ ($str/byte_size suffix) 1))))))
   (if (|| ($str/starts_with? relative "/") (($str/split relative "/") .contains? ".."))
     (fail (CommandError ^code "invalid_path" ^_msg "view needs a workspace-relative path")))
-  (let path ($path/join ctx/runtime/root relative))
+  (let path ($fs/path/join ctx/runtime/root relative))
   (let info ($fs/info path))
   (if (== info/kind "directory")
     (return

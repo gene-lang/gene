@@ -30,15 +30,16 @@ suite "value operations — backend boundaries":
         check actual == fixture["text"].getStr()
 
   let eq = "(impl ValueEq for Key (message equal [other : Key] : Bool true)) "
-  let indexed = "(impl IndexRead for Key (message size [] : Int 1) " &
-                "(message at [index : Int] : Any nil)) "
+  let indexed = "(impl ListLike for Key (message size [] : Int 1) " &
+                "(message get [index : Int] : Any nil) " &
+                "(message set [index : Int value : Any] : Any value) " &
+                "(message insert [index : Int value : Any] : Any value) " &
+                "(message delete [index : Int] : Any nil)) "
   let declarations = @[
     ("ValueEq", eq),
     ("ValueHash", eq & "(impl ValueHash for Key (message hash [] : Int 7)) "),
     ("ValueOrder", "(impl ValueOrder for Key (message compare [other : Key] : Int 0)) "),
-    ("IndexRead", indexed),
-    ("IndexWrite", indexed & "(impl IndexWrite for Key " &
-     "(message put_at [index : Int value : Any] : Any value)) ")]
+    ("ListLike", indexed)]
 
   test "web emission refuses unavailable canonical value witnesses":
     for (name, declaration) in declarations:
@@ -59,7 +60,7 @@ suite "value operations — backend boundaries":
         of "ValueEq": "(== a a)"
         of "ValueHash": "($hash a)"
         of "ValueOrder": "(< a a)"
-        of "IndexRead": "a/0"
+        of "ListLike": "a/0"
         else: "(set a/0 1)"
       let returnType = if name in ["ValueEq", "ValueOrder"]: "Bool" else: "Int"
       let source = "(ffi/struct Raw ^fields []) " &

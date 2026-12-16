@@ -33,7 +33,7 @@
     (argv .push driver/socket))
   (let capture (&& (["get_window_state" "get_browser_state"] .contains? tool)
     (== args/include_screenshot true)))
-  (let image_path ($path/join driver/root $"capture-${($crypto/random_hex 16)}.png"))
+  (let image_path ($fs/path/join driver/root $"capture-${($crypto/random_hex 16)}.png"))
   (if capture
     (argv .push "--screenshot-out-file")
     (argv .push image_path))
@@ -118,7 +118,7 @@
   ensure (driver/gate .set false)))
 
 (fn receipt_path [driver : Driver, owner : Str, request : Str] : Str
-  ($path/join driver/root $"${($crypto/sha256 ($serde/write_data [owner request]))}.gene"))
+  ($fs/path/join driver/root $"${($crypto/sha256 ($serde/write_data [owner request]))}.gene"))
 
 (fn action_receipt [driver : Driver, owner : Str, request : Str]
   (let path (receipt_path driver owner request))

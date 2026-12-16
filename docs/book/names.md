@@ -118,6 +118,101 @@ or computed receiver keeps the explicit send (`([1 2] .size)`,
 > `List/push expects 2 arguments, got 1`. The `/.` shortcut takes no
 > arguments.
 
+## Selecting many values
+
+A segment can select more than one value:
+
+- `*` selects every child of a Node, a List, or a Stream;
+- a List of segments, such as `[0 2]`, selects each of its parts;
+- a Range, such as `($range 1 -1)`, selects a slice of positions;
+- a Regex selects the values whose key matches.
+
+A path answers **the first value that completes it**, depth first and left
+to right. A branch that finds nothing ends, and the search moves on:
+
+```gene runnable
+(let data {^users [{^name "Grace"} {^name "Ada" ^email "ada@x.org"}]})
+[data/users/*/name data/users/*/email]
+# ["Grace" "ada@x.org"]
+```
+
+Grace has no `email`, so the second path skips her and answers Ada's. Send
+`.all` to read every value. It answers a lazy Stream, which stops walking when
+you stop pulling:
+
+```gene runnable
+(let data {^users [{^name "Grace"} {^name "Ada" ^email "ada@x.org"}]})
+[($into (/users/*/name .all data) []) ($into (/users/*/email .all data) [])]
+# [["Grace" "Ada"] ["ada@x.org"]]
+```
+
+A List, a Range, and a Regex cannot be written inside a slash path. Bind the
+value and splice it with `%`, or build the Path with `Path`:
+
+```gene runnable
+(let xs [10 20 30 40])
+(let tail ($range 1 -1 ^^include_end))
+(let picks [0 2])
+(let config {^db_host "db.local" ^db_port 5432 ^name "app"})
+(let db #"^db_")
+[xs/%tail
+ ($into ((Path tail) .all xs) [])
+ ($into ((Path picks) .all xs) [])
+ ($into ((Path db) .all config) [])]
+# [20 [20 30 40] [10 30] ["db.local" 5432]]
+```
+
+A Range slices the way JSONPath does: negative bounds count from the end,
+bounds are clipped to the size, and a negative step walks backward. The stop
+is excluded unless you write `^^include_end`, and `^!include_start` skips
+the start. Inside a path, `($range 1 -1)` stops before the last item and
+`($range 1 -1 ^^include_end)` runs to it.
+
+`$path/descendants` selects every value below a value, depth first, through
+Lists, Maps, and Nodes. With `$path/head` it finds forms in code:
+
+```gene runnable
+(let code (quote (do (fn a [] 1) (if ok (fn b [] 2)))))
+($into ((Path $path/descendants ($path/head ($to_sym "fn"))) .all code) [])
+# [(fn a [] 1) (fn b [] 2)]
+```
+
+## Guards and filters
+
+`?` and `!` are guards: whole segments that pass a value through or stop the
+path. `?` ends the branch when the value is `nil` or missing. `!` raises
+`PathMissing`, an `Error` that carries `^path`, `^at`, and `^found`:
+
+```gene runnable
+(let user {^name "Ada" ^nick nil})
+[user/name/?
+ user/nick/?
+ (try user/nick/! catch PathMissing $err/found)
+ (try user/age/! catch PathMissing $err/found)]
+# ["Ada" nil "nil" "missing"]
+```
+
+`?` also guards what `?.` cannot: a callable, or a message that would act on
+`nil`. In a plural path it drops absent values, where the plain path keeps a
+stored `nil`. `?.size` is the same as `/?/.size`.
+
+A `Predicate` filters by a function that answers a Bool. It never changes the
+value, so it is a guard. Combine them with `$path/not`, `and`, and `or`:
+
+```gene runnable
+(import $path/[Predicate not])
+(let data {^todos [{^title "a" ^done true} {^title "b" ^done false}]})
+(let done? (Predicate (fn [t] (== t/done true))))
+[($into ((Path "todos" "*" done? "title") .all data) [])
+ ($into ((Path "todos" "*" (not done?) "title") .all data) [])]
+# [["a"] ["b"]]
+```
+
+A plain function in a path is a transform instead: it maps the value to a
+new one. It must accept one argument, and `Path` checks that when it builds
+the Path. A function marked `^^generator` is a plural transform and fans out
+each value it yields.
+
 ## Missing and wrong reads
 
 A path step that finds nothing reads `nil`: a missing key, a position past
@@ -131,7 +226,11 @@ cannot be right raises a `Fault` instead:
 - a name segment through a value with no fields, such as an Int, a Str, or
   a List;
 - an Int segment on a Map, which has no positions;
-- any segment on a Stream.
+- a name or an Int segment on a Stream (`*` and a Range read one);
+- an Int segment on a Str: a Str is one value, so `s/0` is not its first
+  character;
+- a segment that is not a name, an Int, a List, a Range, a Regex, a message,
+  a callable, a Predicate, or a Path.
 
 ```gene runnable
 (type P ^props {^name Str ^age Int?})
@@ -152,6 +251,66 @@ for a key without raising. A Map's keys are read by message, as in
 > the `nil` was used. Raising at the read points at the typo. A `Fault` marks
 > a defect, so `catch Error` does not catch it.
 
+## Writing through paths
+
+`set` writes the value a path reaches. A Path value writes with messages, and
+each says what must already be there:
+
+- `create` adds a key that is absent, and raises `PathExists` otherwise;
+- `update` replaces a value that is present, and raises `PathMissing`
+  otherwise;
+- `set` updates what is present and creates what is absent;
+- `delete` removes what is there and does nothing for a missing child.
+
+```gene runnable
+(let data {^users [{^name "Grace"} {^name "Ada"}]})
+(set data/users/0/email "grace@x.org")
+((Path "users" 1 "email") .create data "ada@x.org")
+((Path "users" 0 "email") .update data "grace@new.org")
+((Path "users" 1 "email") .delete data)
+data
+# {^users [{^name "Grace" ^email "grace@new.org"} {^name "Ada"}]}
+```
+
+The parent must exist: a write through a missing parent raises
+`PathMissing`, unless a `?` in the parent part makes it do nothing. A guard
+after the last segment tests the current value first, so `(set a/b/! v)` only
+overwrites a present value. These writes change the data in place;
+`$assoc_in`, `$update_in`, and `$dissoc_in` ([Collections and
+streams](collections.md)) return a new value instead.
+
+To compute the new value from the old one, use `update_with` (the value must
+be there) or `set_with` (a missing value arrives as `nil`). The function takes
+the key or position and the old value:
+
+```gene runnable
+(let stats {^visits {}})
+(let bump (fn [_ n] (if (== n nil) 1 else (+ n 1))))
+((Path "visits" "home") .set_with stats bump)
+((Path "visits" "home") .set_with stats bump)
+stats
+# {^visits {^home 2}}
+```
+
+`set` stores a function as an ordinary value; only the `_with` messages call
+one.
+
+A write can go through a Range, a List of segments, or a Regex, and writes
+every location it selects. `*`, `$path/props`, `$path/descendants`, and a
+Predicate are read-only for now, and a write through one raises a `Fault`:
+
+```gene runnable
+(let data {^xs [10 20 30 40] ^users [{^name "Grace"} {^name "Ada"}]})
+(let every ($range 0 -1 ^^include_end))
+(set data/users/%every/active true)
+((Path "xs" [0 1]) .delete data)
+data
+# {^xs [30 40] ^users [{^name "Grace" ^^active} {^name "Ada" ^^active}]}
+```
+
+Deleting positions resolves them against the list first and removes the
+highest first, so `[0 1]` removes the first two items.
+
 ## Paths as values
 
 A path with a leading slash is a `Path` value. It is callable, and it works
@@ -165,6 +324,28 @@ anywhere a function does:
 ```
 
 `(Path "a" "b" 1)` builds the same Path from its segments.
+
+A Path value answers messages. `.first` is the same as calling it, `.all` reads
+every value as a Stream, and `.has?` tells whether anything completes the
+path, even a stored `nil`. `.segments`, `.size`, `.parent`, `.last`,
+`.append`, `.concat`, and `.singular?` describe it, and
+`($path/exists? path value)` is `.has?` as a function:
+
+```gene runnable
+(let data {^a nil})
+[(/a .has? data) (/b .has? data) ((Path "a" "*") .singular?) ($path/exists? /a data)]
+# [true false false true]
+```
+
+The `$path` namespace holds what a Path needs: `children`, `props`, and
+`descendants` (the selectors that `*` and friends name), `Predicate` with
+`head`, `not`, `and`, and `or`, `match`, `exists?`, and `as_key`. The
+filesystem path functions moved to `$fs/path` ([Input and output](io.md)).
+
+> **Watch out:** a segment is a name, and a name is its text. `*`, `?`, `!`,
+> and text starting with `.` are not keys. To read a key that looks like one,
+> write `($path/as_key "*")`. A Symbol and a Str with the same text are the
+> same segment.
 
 ## Namespaces
 

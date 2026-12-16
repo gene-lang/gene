@@ -12,7 +12,7 @@
   "src/consumers/preview.gene" "src/consumers/export.gene"
   "src/baseline/dispatch.gene" "src/baseline/plain.gene" "src/baseline/compact.gene"])
 
-(fn package_root [] ($path/parent ($path/parent ($fs/real_path this_mod/.path))))
+(fn package_root [] ($fs/path/parent ($fs/path/parent ($fs/real_path this_mod/.path))))
 
 (fn manifest_lines []
   (let root (package_root))

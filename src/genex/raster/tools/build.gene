@@ -3,8 +3,8 @@
 (import checked ^from "../src/raster")
 (fn main [argv]
   (let words ($body argv))
-  (let root ($path/parent ($path/parent this_mod/.path)))
-  (let out (if (> words/.size 0) words/0 else ($path/join root "build")))
+  (let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
+  (let out (if (> words/.size 0) words/0 else ($fs/path/join root "build")))
   ($fs/make_dir out)
   (let pkg (?? ($os/env? "PKG_CONFIG") "pkg-config"))
   (let flags ($filter ($str/split (checked pkg ["--cflags" "--libs" "cairo" "libpng"]) " ")
@@ -12,13 +12,13 @@
   (for [source name] in [["worker_v1.cpp" "raster-worker"] ["worker.cpp" "raster-worker-v2"]]
     # Keep a previously certified v1 executable intact. A clean installation
     # can build the frozen source; restoring an old profile requires its binary.
-    (if_not (&& (== name "raster-worker") ($fs/exists? ($path/join out name)))
-      (let temporary ($path/join out $"${name}.new"))
+    (if_not (&& (== name "raster-worker") ($fs/exists? ($fs/path/join out name)))
+      (let temporary ($fs/path/join out $"${name}.new"))
       (let args ["-std=c++17" "-O2" "-fno-fast-math" "-ffp-contract=off"
-        ($path/join root "native" source) "-o" temporary])
+        ($fs/path/join root "native" source) "-o" temporary])
       (for flag in flags (args .push flag))
       (args .push "-lz")
       (checked (?? ($os/env? "CXX") "clang++") args ^timeout_ms 120000)
-      ($fs/rename temporary ($path/join out name)))
-    ($println ($path/join out name)))
+      ($fs/rename temporary ($fs/path/join out name)))
+    ($println ($fs/path/join out name)))
   0)

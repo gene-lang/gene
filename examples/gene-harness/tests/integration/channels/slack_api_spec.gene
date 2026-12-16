@@ -12,7 +12,7 @@
   (it "reads recognized credential fields without exposing secret values in validation errors" []
     (isolated this_mod/.path "reads recognized credential fields without exposing secret values in validation errors"
       (fn [workspace]
-        (let path ($path/join workspace "slack-credentials"))
+        (let path ($fs/path/join workspace "slack-credentials"))
         ($fs/write_text path "User oauth token: xoxp-test-user\nBot user oauth token: `xoxb-test-bot`\nApp token: xapp-test-app\n\n#team-dobi channel id: C12345678\n")
         ($assert ($fs/exists? (secret_path path)) "credential fixture path was not resolved")
         (let found (read_slack_credentials path))

@@ -37,6 +37,9 @@ tests/*
 tests/fixtures/docs/build/
 !tests/profiles/
 !tests/profiles/**
+# Gene specs for the standard library, run by `gene test`.
+!tests/stdlib/
+!tests/stdlib/**
 !tests/lifetime/
 !tests/lifetime/**
 

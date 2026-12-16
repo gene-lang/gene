@@ -5,11 +5,11 @@
 
 (fn cached_extraction [store, key : Str, extract]
   (extraction_gate (fn []
-    (let root ($path/join store/root "extracted"))
+    (let root ($fs/path/join store/root "extracted"))
     ($fs/make_dir root)
-    (let path ($path/join root $"${key}.gene"))
+    (let path ($fs/path/join root $"${key}.gene"))
     (if ($fs/exists? path) (return ($serde/read_data ($fs/read_text path))))
-    (let result (extract ($path/join store/root "converting")))
+    (let result (extract ($fs/path/join store/root "converting")))
     ($fs/write_text_atomic ^^owner_only path ($serde/write_data result))
     result)))
 

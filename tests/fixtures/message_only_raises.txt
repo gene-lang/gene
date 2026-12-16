@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 396	src/gene/compiler.nim
+# 402	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -24,11 +24,13 @@
 # 5	src/gene/macro_runtime.nim
 # 47	src/gene/native_api.nim
 # 187	src/gene/native_managed.nim
-# 244	src/gene/stdlib.nim
+# 25	src/gene/path_eval.nim
+# 14	src/gene/path_write.nim
+# 266	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
-# 61	src/gene/types.nim
-# 817	src/gene/vm.nim
+# 63	src/gene/types.nim
+# 827	src/gene/vm.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -279,6 +281,12 @@ src/gene/compiler.nim	macro requires a parameter vector
 src/gene/compiler.nim	match ^exhaustive requires a literal Bool
 src/gene/compiler.nim	match is not exhaustive; add else, a binding arm, or ^!exhaustive
 src/gene/compiler.nim	match only accepts ^exhaustive
+src/gene/compiler.nim	message 
+src/gene/compiler.nim	message 
+src/gene/compiler.nim	message 
+src/gene/compiler.nim	message 
+src/gene/compiler.nim	message 
+src/gene/compiler.nim	message 
 src/gene/compiler.nim	message names may not contain '/'; qualify a protocol as .ns/Proto:message 
 src/gene/compiler.nim	message names may not end in !; trailing ! is reserved for fexpr calls: 
 src/gene/compiler.nim	message requires a name and parameter vector
@@ -851,13 +859,55 @@ src/gene/native_managed.nim	typed foreign Task failure needs a root-lane adapter
 src/gene/native_managed.nim	typed foreign Task failure needs a root-lane adapter
 src/gene/native_managed.nim	wrapper field requires a name
 src/gene/native_managed.nim	wrapper type requires a name
+src/gene/path_eval.nim	$path/exists? expects a Path and a value
+src/gene/path_eval.nim	$path/match expects a Regex
+src/gene/path_eval.nim	$path/match expects a Str, got 
+src/gene/path_eval.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
+src/gene/path_eval.nim	<expr pathTypeLabel(target) & " has no " & what & " for a path to>
+src/gene/path_eval.nim	<expr pathTypeLabel(v) & " has no keys, so a Regex segment cannot>
+src/gene/path_eval.nim	Path contains an unresolved dynamic segment
+src/gene/path_eval.nim	Path segment 
+src/gene/path_eval.nim	Path segment 
+src/gene/path_eval.nim	Path/append expects a Path receiver
+src/gene/path_eval.nim	Path/concat expects two Paths
+src/gene/path_eval.nim	Path/last expects a Path receiver
+src/gene/path_eval.nim	Path/parent expects a Path receiver
+src/gene/path_eval.nim	Path/segments expects a Path receiver
+src/gene/path_eval.nim	Path/selector? expects a Path receiver
+src/gene/path_eval.nim	Path/singular? expects a Path receiver
+src/gene/path_eval.nim	Path/size expects a Path receiver
+src/gene/path_eval.nim	Predicate expects one callback, got 
+src/gene/path_eval.nim	Predicate got the callback both positionally and by name
+src/gene/path_eval.nim	Predicate got unexpected named argument: 
+src/gene/path_eval.nim	Predicate requires a callback: (Predicate f) or (Predicate ^callback f)
+src/gene/path_eval.nim	a Predicate callback must answer a Bool, got 
+src/gene/path_eval.nim	a Predicate callback must be a function that accepts one argument
+src/gene/path_eval.nim	a Range over a Stream reads forward: its bounds and step must not be negative
+src/gene/path_eval.nim	path/exists? expects 2 arguments, got 
+src/gene/path_write.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
+src/gene/path_write.nim	<expr op.writeOpName & " expects a callback that accepts two argum>
+src/gene/path_write.nim	<expr op.writeOpName & " needs a non-empty Path")>
+src/gene/path_write.nim	<expr pathTypeLabel(parent) & " has no keys, so a Regex segment ca>
+src/gene/path_write.nim	a write Path must end in a selector, not 
+src/gene/path_write.nim	a write Path must end in a selector, not 
+src/gene/path_write.nim	a write cannot go through 
+src/gene/path_write.nim	a write through $path/as_key needs a name, got 
+src/gene/path_write.nim	cannot mutate immutable Node
+src/gene/path_write.nim	cannot mutate immutable Node
+src/gene/path_write.nim	create needs a name; to add to a List use insert
+src/gene/path_write.nim	delete cannot remove a key from 
+src/gene/path_write.nim	set index out of range: 
+src/gene/path_write.nim	set path segment must be a name, an Int, a List, a Range, or a Regex 
 src/gene/stdlib.nim	<expr if ctx.message.len > 0: ctx.message>
 src/gene/stdlib.nim	<expr label & " expects a web_module or web/load asset")>
 src/gene/stdlib.nim	<expr message & ": " & path)>
+src/gene/stdlib.nim	<expr name & " ^radix must be an Int in 2..36, got " & value.print>
+src/gene/stdlib.nim	<expr name & " accepts only ^radix as a named argument, got ^" & k>
 src/gene/stdlib.nim	<expr name & " cannot emit LogLevel/off")>
 src/gene/stdlib.nim	<expr name & " expects (bytes, offset)")>
 src/gene/stdlib.nim	<expr name & " expects 2 arguments, got " & $args.len)>
 src/gene/stdlib.nim	<expr name & " expects 2 arguments, got " & $args.len)>
+src/gene/stdlib.nim	<expr name & " expects 2..3 arguments, got " & $args.len)>
 src/gene/stdlib.nim	<expr name & " expects Bytes, got " & $v.kind)>
 src/gene/stdlib.nim	<expr name & " expects a Float, got " & $args[0].kind)>
 src/gene/stdlib.nim	<expr name & " expects a LogLevel")>
@@ -869,6 +919,7 @@ src/gene/stdlib.nim	<expr name & " expects an Int, got " & $args[0].kind)>
 src/gene/stdlib.nim	<expr name & " expects an Int, got " & $v.kind)>
 src/gene/stdlib.nim	<expr name & " expects one value")>
 src/gene/stdlib.nim	<expr name & " expects one value")>
+src/gene/stdlib.nim	<expr name & " fill must be a one-character Str, got " & $fill.run>
 src/gene/stdlib.nim	<expr name & " got an unknown LogLevel")>
 src/gene/stdlib.nim	<expr name & " got unexpected named argument: " & actual)>
 src/gene/stdlib.nim	<expr name & " offset must be an Int")>
@@ -880,6 +931,7 @@ src/gene/stdlib.nim	<expr name & " shift count must be in 0..63")>
 src/gene/stdlib.nim	<expr name & " value out of range " & $lo & ".." & $hi & ": " & $v>
 src/gene/stdlib.nim	<expr name & " watcher belongs to another application")>
 src/gene/stdlib.nim	<expr name & " watcher is owned by another lane")>
+src/gene/stdlib.nim	<expr name & " width must be non-negative")>
 src/gene/stdlib.nim	<expr name & ": Session is closed")>
 src/gene/stdlib.nim	<expr operation & " expects (conn, sql, callback)")>
 src/gene/stdlib.nim	<expr publicName & " expects (Logger, message)")>
@@ -952,6 +1004,8 @@ src/gene/stdlib.nim	css/scoped canonical serialization rejects
 src/gene/stdlib.nim	css/scoped expects a Str label followed by CSS node data
 src/gene/stdlib.nim	css/scoped expects a scoped CSS node
 src/gene/stdlib.nim	curl_easy_init failed
+src/gene/stdlib.nim	division by zero
+src/gene/stdlib.nim	division by zero
 src/gene/stdlib.nim	duplicate log payload key: 
 src/gene/stdlib.nim	each expects 2 arguments, got 
 src/gene/stdlib.nim	fetching 
@@ -979,6 +1033,7 @@ src/gene/stdlib.nim	fs/write_bytes_atomic expects (path, bytes)
 src/gene/stdlib.nim	fs/write_bytes_atomic expects Bytes, got 
 src/gene/stdlib.nim	fs/write_text expects (path, text)
 src/gene/stdlib.nim	fs/write_text_atomic ^owner_only expects a Bool
+src/gene/stdlib.nim	fs/write_text_atomic ^parents expects a Bool
 src/gene/stdlib.nim	fs/write_text_atomic expects (path, text)
 src/gene/stdlib.nim	fs/write_text_atomic got unexpected named argument: 
 src/gene/stdlib.nim	html/render expects a Symbol or Str node head
@@ -1042,6 +1097,10 @@ src/gene/stdlib.nim	os/process_id takes no arguments
 src/gene/stdlib.nim	os/read_line takes no arguments
 src/gene/stdlib.nim	os/read_line_async requires a POSIX host
 src/gene/stdlib.nim	os/read_line_async takes no arguments
+src/gene/stdlib.nim	os/set_env expects 2 arguments, got 
+src/gene/stdlib.nim	os/set_env name must be non-empty and contain no '=' or NUL
+src/gene/stdlib.nim	os/set_env value expects a Str or nil
+src/gene/stdlib.nim	os/set_env value must not contain NUL
 src/gene/stdlib.nim	os/stdin_tty? takes no arguments
 src/gene/stdlib.nim	os/stdout_tty? takes no arguments
 src/gene/stdlib.nim	os/take_interrupt takes no arguments
@@ -1076,11 +1135,21 @@ src/gene/stdlib.nim	stdin already has a pending line read
 src/gene/stdlib.nim	store/fs/open expects no positional arguments
 src/gene/stdlib.nim	str/contains? expects 2 arguments, got 
 src/gene/stdlib.nim	str/ends_with? expects 2 arguments, got 
+src/gene/stdlib.nim	str/from_int expects an Int
 src/gene/stdlib.nim	str/from_utf8 element 
 src/gene/stdlib.nim	str/from_utf8 element 
 src/gene/stdlib.nim	str/from_utf8 expects a (Buffer U8), got 
+src/gene/stdlib.nim	str/index_of expects 2 arguments, got 
 src/gene/stdlib.nim	str/join expects 1..2 arguments, got 
 src/gene/stdlib.nim	str/join expects a list-like value, got 
+src/gene/stdlib.nim	str/repeat count must be non-negative
+src/gene/stdlib.nim	str/repeat expects 2 arguments, got 
+src/gene/stdlib.nim	str/repeat result is too large
+src/gene/stdlib.nim	str/replace expects 3 arguments, got 
+src/gene/stdlib.nim	str/replace old must not be empty
+src/gene/stdlib.nim	str/slice expects 3 arguments, got 
+src/gene/stdlib.nim	str/slice start and end must be non-negative
+src/gene/stdlib.nim	str/slice start must not exceed end
 src/gene/stdlib.nim	str/slice_bytes expects 3 arguments, got 
 src/gene/stdlib.nim	str/slice_bytes start and max_bytes must be non-negative
 src/gene/stdlib.nim	str/slice_bytes start exceeds string byte size
@@ -1131,9 +1200,11 @@ src/gene/types.nim	cannot close a C pointer while a native call borrows it
 src/gene/types.nim	cannot close a borrowed C pointer
 src/gene/types.nim	cannot mutate immutable List
 src/gene/types.nim	cannot mutate immutable List
+src/gene/types.nim	cannot mutate immutable List
 src/gene/types.nim	cannot mutate immutable Map
 src/gene/types.nim	cannot mutate immutable Map
 src/gene/types.nim	cannot mutate immutable Map
+src/gene/types.nim	cannot mutate immutable Node
 src/gene/types.nim	cannot mutate immutable Node
 src/gene/types.nim	cannot mutate immutable Node
 src/gene/types.nim	cannot mutate immutable Node
@@ -1233,6 +1304,7 @@ src/gene/vm.nim	<expr message)>
 src/gene/vm.nim	<expr name & " /body expects a list value")>
 src/gene/vm.nim	<expr name & " /meta expects a map value")>
 src/gene/vm.nim	<expr name & " /props expects a map value")>
+src/gene/vm.nim	<expr name & " ^parents expects a Bool")>
 src/gene/vm.nim	<expr name & " cannot copy an in-progress " & target.head.typeName>
 src/gene/vm.nim	<expr name & " cannot remove a List element")>
 src/gene/vm.nim	<expr name & " cannot remove a List element")>
@@ -1260,6 +1332,7 @@ src/gene/vm.nim	<expr name & " expects a Date")>
 src/gene/vm.nim	<expr name & " expects a DateTime")>
 src/gene/vm.nim	<expr name & " expects a Duration")>
 src/gene/vm.nim	<expr name & " expects a List")>
+src/gene/vm.nim	<expr name & " expects a Map or a node, got " & receiverDisplayTyp>
 src/gene/vm.nim	<expr name & " expects a Map or a node, got " & receiverDisplayTyp>
 src/gene/vm.nim	<expr name & " expects a Map or a node, got " &>
 src/gene/vm.nim	<expr name & " expects a Map or a node, got " &>
@@ -1303,6 +1376,7 @@ src/gene/vm.nim	<expr name & " expects an integer list path segment")>
 src/gene/vm.nim	<expr name & " expects numbers, got " & $a.kind)>
 src/gene/vm.nim	<expr name & " generation belongs to another application")>
 src/gene/vm.nim	<expr name & " generation is owned by another lane")>
+src/gene/vm.nim	<expr name & " got unexpected named argument: " & option)>
 src/gene/vm.nim	<expr name & " index out of range: " & $rawIndex)>
 src/gene/vm.nim	<expr name & " invalid timezone offset")>
 src/gene/vm.nim	<expr name & " is out of " & label & " range")>
@@ -1414,21 +1488,22 @@ src/gene/vm.nim	FFI callable '
 src/gene/vm.nim	FFI callable '
 src/gene/vm.nim	FFI callable '
 src/gene/vm.nim	FFI returned null for non-null pointer result
-src/gene/vm.nim	IndexRead requires at for 
-src/gene/vm.nim	IndexRead:size must return a nonnegative Int
-src/gene/vm.nim	IndexRead:size result is too large to snapshot for 
-src/gene/vm.nim	IndexWrite is required to set an indexed 
-src/gene/vm.nim	IndexWrite requires IndexRead for 
 src/gene/vm.nim	List/assoc expects 3 arguments, got 
 src/gene/vm.nim	List/get expects 2 arguments, got 
 src/gene/vm.nim	List/push expects 2 arguments, got 
 src/gene/vm.nim	List/set expects 3 arguments, got 
+src/gene/vm.nim	ListLike is required to set an indexed 
+src/gene/vm.nim	ListLike requires get for 
+src/gene/vm.nim	ListLike:size must return a nonnegative Int
+src/gene/vm.nim	ListLike:size result is too large to snapshot for 
 src/gene/vm.nim	Map/assoc expects 3 arguments, got 
 src/gene/vm.nim	Map/assoc expects a Map
 src/gene/vm.nim	Map/delete expects 2 arguments, got 
 src/gene/vm.nim	Map/dissoc expects 2 arguments, got 
 src/gene/vm.nim	Map/get expects 2 arguments, got 
 src/gene/vm.nim	Map/put expects 3 arguments, got 
+src/gene/vm.nim	MapLike:keys must return a List
+src/gene/vm.nim	MapLike:keys must return names
 src/gene/vm.nim	Namespace/lookup expects 2 arguments, got 
 src/gene/vm.nim	Node/assoc expects 3 arguments, got 
 src/gene/vm.nim	Node/assoc expects a Sym, Str, or Int key, got 
@@ -1444,12 +1519,14 @@ src/gene/vm.nim	Node/put expects 3 arguments, got
 src/gene/vm.nim	Node/set expects 3 arguments, got 
 src/gene/vm.nim	Node/set_body expects 2 arguments, got 
 src/gene/vm.nim	Node/set_body expects a List
+src/gene/vm.nim	Node/set_head expects 2 arguments, got 
 src/gene/vm.nim	Node/set_prop expects 3 arguments, got 
-src/gene/vm.nim	Path ^strict must be Bool
+src/gene/vm.nim	Path ^strict was retired; end the path with ! to require a value
 src/gene/vm.nim	Path call stage requires a callee
 src/gene/vm.nim	Path calls do not accept named arguments
 src/gene/vm.nim	Path contains an unresolved dynamic segment
 src/gene/vm.nim	Path message segment requires a name
+src/gene/vm.nim	Path segment 
 src/gene/vm.nim	Regex ^flags expects a Str
 src/gene/vm.nim	Regex expects 1 pattern argument, got 
 src/gene/vm.nim	Regex got unexpected named argument: 
@@ -1600,6 +1677,8 @@ src/gene/vm.nim	cannot commit a discarded SandboxTransaction
 src/gene/vm.nim	cannot discard a committed SandboxTransaction
 src/gene/vm.nim	cannot dispatch '
 src/gene/vm.nim	cannot mutate immutable List
+src/gene/vm.nim	cannot mutate immutable Node
+src/gene/vm.nim	cannot mutate immutable Node
 src/gene/vm.nim	cannot mutate immutable Node
 src/gene/vm.nim	cannot mutate immutable Node
 src/gene/vm.nim	cannot mutate immutable Node
@@ -1865,7 +1944,10 @@ src/gene/vm.nim	protocol message '
 src/gene/vm.nim	put takes a name, not an index
 src/gene/vm.nim	qualified Path message construction requires a lexical scope
 src/gene/vm.nim	quasiquote produced more than one direct '_' pipeline slot
-src/gene/vm.nim	range inclusive expects a Bool
+src/gene/vm.nim	range ^
+src/gene/vm.nim	range expects 2..3 arguments, got 
+src/gene/vm.nim	range got unexpected named argument: 
+src/gene/vm.nim	range start overflows with ^!include_start
 src/gene/vm.nim	read_all ^locs expects Bool
 src/gene/vm.nim	read_all got unexpected named argument: 
 src/gene/vm.nim	read_one expects one form, got 
@@ -1933,7 +2015,6 @@ src/gene/vm.nim	set index must be an Int or Float
 src/gene/vm.nim	set index out of range: 
 src/gene/vm.nim	set of undefined symbol: 
 src/gene/vm.nim	set of undefined symbol: 
-src/gene/vm.nim	set path segment '
 src/gene/vm.nim	set path segment must be a Sym, Str, or Int (or integral Float)
 src/gene/vm.nim	set takes an index, not a name
 src/gene/vm.nim	set the error checking mode before compiling modules

@@ -65,17 +65,17 @@
     (isolated this_mod/.path
       "reads, saves, conflicts, and verifies selections against the same bytes"
       (fn [root]
-        (let lf_path ($path/join root "lf.gene"))
+        (let lf_path ($fs/path/join root "lf.gene"))
         (let lf_text "(mod lf)\n(var value 1)\n")
         ($fs/write_text lf_path lf_text)
         ($fs/set_mode lf_path 384)
         (let crlf_raw ($binary/concat
           [($binary/from_list [239 187 191])
            ($binary/from_str "(mod crlf)\r\n(var value 2)\r\n")]))
-        ($fs/write_bytes ($path/join root "crlf.gene") crlf_raw)
-        ($fs/write_text ($path/join root "mixed.gene") "one\r\ntwo\n")
-        ($fs/write_bytes ($path/join root "bad.gene") ($binary/from_list [255 254]))
-        ($fs/create_symlink "lf.gene" ($path/join root "link.gene"))
+        ($fs/write_bytes ($fs/path/join root "crlf.gene") crlf_raw)
+        ($fs/write_text ($fs/path/join root "mixed.gene") "one\r\ntwo\n")
+        ($fs/write_bytes ($fs/path/join root "bad.gene") ($binary/from_list [255 254]))
+        ($fs/create_symlink "lf.gene" ($fs/path/join root "link.gene"))
 
         (let host (start_host root))
         (try
@@ -139,7 +139,7 @@
           (let crlf_saved (save client "crlf.gene" next_crlf
             read_crlf/document/revision ^line_endings "crlf" ^bom true))
           ($assert (== crlf_saved/status 200) ($to_str crlf_saved/status " " crlf_saved/body))
-          (let crlf_after ($fs/read_bytes ($path/join root "crlf.gene")))
+          (let crlf_after ($fs/read_bytes ($fs/path/join root "crlf.gene")))
           ($assert (== ($binary/get crlf_after 0) 239) "the BOM is preserved")
           ($assert (== ($binary/get crlf_after 1) 187))
           ($assert (== ($binary/get crlf_after 2) 191))
@@ -180,7 +180,7 @@
             read_link/document/revision))
           ($assert (== linked/status 200) ($to_str linked/status " " linked/body))
           ($assert (== ($fs/read_text lf_path) linked_text))
-          (let link_info ($fs/info ($path/join root "link.gene") ^!follow))
+          (let link_info ($fs/info ($fs/path/join root "link.gene") ^!follow))
           ($assert (== link_info/symlink true) "the link is still a link")
 
           # --- selection verification --------------------------------------
@@ -203,7 +203,7 @@
           # A malformed range must be a 400, not a fault or a silent
           # truncation. The client sends helper spans, but the route owns the
           # byte-boundary check.
-          ($fs/write_text ($path/join root "unicode.gene") "a😀b\n")
+          ($fs/write_text ($fs/path/join root "unicode.gene") "a😀b\n")
           (let unicode_read (download client "unicode.gene"))
           (let unicode_revision unicode_read/document/revision)
           (let valid_unicode (post_route client "/p/editor/selection"
@@ -255,9 +255,9 @@
           ($assert (== editor_state "ready") $"editor plugin state: ${editor_state}")
 
           # --- host log tail ----------------------------------------------
-          (let log_path ($path/join root ".gene-harness/host.log.gene"))
+          (let log_path ($fs/path/join root ".gene-harness/host.log.gene"))
           (let web_secret
-            (try ($str/trim ($fs/read_text ($path/join root ".gene-harness/web_secret")))
+            (try ($str/trim ($fs/read_text ($fs/path/join root ".gene-harness/web_secret")))
               catch Error ""))
           (let marker (if (== web_secret "")
             "editor-route-marker\n"

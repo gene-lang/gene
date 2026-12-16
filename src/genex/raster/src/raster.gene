@@ -1,6 +1,6 @@
 (mod raster)
 (type RasterError : Error ^props {^timed_out Bool?})
-(let root ($path/parent ($path/parent this_mod/.path)))
+(let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
 
 (fn checked [command : Str, args, ^dir dir = nil, ^timeout_ms timeout_ms = 30000]
   (let result (if ($absent? dir)
@@ -14,8 +14,8 @@
 
 (fn default_worker [^version version = 1] : Str
   (if (== version 2)
-    (?? ($os/env? "GENE_RASTER_WORKER_V2") ($path/join root "build" "raster-worker-v2"))
-    else (?? ($os/env? "GENE_RASTER_WORKER") ($path/join root "build" "raster-worker"))))
+    (?? ($os/env? "GENE_RASTER_WORKER_V2") ($fs/path/join root "build" "raster-worker-v2"))
+    else (?? ($os/env? "GENE_RASTER_WORKER") ($fs/path/join root "build" "raster-worker"))))
 
 # Runtime dependency bytes enter profile identity; a version string alone
 # cannot distinguish patched builds. Resolve all Mach-O dependencies, including
@@ -67,7 +67,7 @@
     (fail (RasterError ^_msg "Raster request exceeds 8 MiB.")))
   (if (!= profile/worker_digest ($crypto/sha256 ($fs/read_bytes profile/worker)))
     (fail (RasterError ^_msg "Raster worker changed since profile admission.")))
-  ($fs/write_text ($path/join directory "request.txt") request)
+  ($fs/write_text ($fs/path/join directory "request.txt") request)
   (checked profile/worker [] ^dir directory ^timeout_ms 25000))
 
 (fn decode_png [profile, bytes : Bytes, directory : Str,
@@ -77,10 +77,10 @@
   (if (> ($binary/size bytes) 16777216) (fail (RasterError ^_msg "Reference PNG exceeds 16 MiB.")))
   (if (!= profile/worker_digest ($crypto/sha256 ($fs/read_bytes profile/worker)))
     (fail (RasterError ^_msg "Decoder worker changed since profile admission.")))
-  ($fs/write_bytes ($path/join directory "source.png") bytes)
+  ($fs/write_bytes ($fs/path/join directory "source.png") bytes)
   (let size ($str/split
     (checked profile/worker ["--decode"] ^dir directory ^timeout_ms timeout_ms) " "))
   (let width ($parse/parse_int size/0)) (let height ($parse/parse_int size/1))
-  (let pixels ($fs/read_bytes ($path/join directory "pixels.rgba")))
+  (let pixels ($fs/read_bytes ($fs/path/join directory "pixels.rgba")))
   (if (!= ($binary/size pixels) (* width height 4)) (fail (RasterError ^_msg "Invalid decoded pixel count.")))
-  {^width width ^height height ^pixels pixels ^png ($fs/read_bytes ($path/join directory "reference.png"))})
+  {^width width ^height height ^pixels pixels ^png ($fs/read_bytes ($fs/path/join directory "reference.png"))})

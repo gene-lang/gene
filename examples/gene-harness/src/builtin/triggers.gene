@@ -30,7 +30,7 @@
   (let preparation_error
     (try
       (if ($absent? client_asset/.get)
-        (client_asset .set ($web/load ($path/join this_pkg/root "client" "plugins" "triggers.gene"))))
+        (client_asset .set ($web/load ($fs/path/join this_pkg/root "client" "plugins" "triggers.gene"))))
       nil
       catch Error $err/.message))
   (let prepared_asset client_asset/.get)

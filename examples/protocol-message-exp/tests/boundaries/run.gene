@@ -31,7 +31,7 @@
 
 (fn check_all [only] : List
   (let executable ($os/executable_path))
-  (let root ($path/parent ($path/parent ($path/parent ($fs/real_path this_mod/.path)))))
+  (let root ($fs/path/parent ($fs/path/parent ($fs/path/parent ($fs/real_path this_mod/.path)))))
   (let update (== (?? ($os/env? "GENE_BOUNDARY_UPDATE") "") "1"))
   (let out (?? ($os/env? "GENE_BOUNDARY_OUT") ""))
   (if (&& (!= out "") (! ($fs/exists? out))) ($fs/make_dir out))

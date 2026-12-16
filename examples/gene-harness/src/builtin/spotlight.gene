@@ -53,4 +53,4 @@
         {^name "spotlight" ^title "Search Harness" ^asset prepared_asset ^style prepared_style}))))
 
 (fn spotlight [] : Plugin
-  (spotlight_from ($path/join this_pkg/root "client" "plugins" "spotlight.gene")))
+  (spotlight_from ($fs/path/join this_pkg/root "client" "plugins" "spotlight.gene")))

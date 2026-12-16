@@ -13,8 +13,8 @@
   ($assert (== args/.size 3) "slack_setup.gene CREDENTIAL_FILE NATIVE_LIBRARY ISOLATED_DIRECTORY")
   ($fs/make_dir args/2)
   (let root ($fs/real_path args/2))
-  (let state_root ($path/join root ".gene-harness"))
-  (let queues (open_queues ($path/join state_root "channels" "queues") root))
+  (let state_root ($fs/path/join root ".gene-harness"))
+  (let queues (open_queues ($fs/path/join state_root "channels" "queues") root))
   (let service (open_channel_service {^root root ^state_root state_root ^channel_queues queues} nil))
   (try
     (let row (/row (slack_adapter)))

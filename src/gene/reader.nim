@@ -2119,6 +2119,17 @@ proc parseForm(r: var Reader, inList = false): Value =
                    newSym(lex[colonAt + 1 .. ^1])])
         let pathSend = normalizeDotQualifiedPathMessage(message)
         finish (if pathSend.kind == vkNil: message else: pathSend)
+      if lex.len > 1 and lex[^1] == '/' and lex != "//":
+        # `a/"x"/b`, `a/#"re"`, `a/(f)`: a literal glued after `/` used to be
+        # read as a separate form, silently dropping the rest of the path.
+        let following = r.peek()
+        # `ns/[a b]` is the import list syntax, so `[` and `{` stay legal here.
+        if following.line == tok.line and following.col == tok.col + lex.len and
+            following.kind in {tkString, tkBytes, tkRegex, tkInt, tkFloat,
+                               tkChar, tkDate, tkTime, tkDateTime, tkLParen}:
+          r.raiseReadErrorAt(following,
+            "a value cannot be glued into a path after '/'; bind it and " &
+            "splice it (a/%x), or build the path with (Path ...)")
       if not inList:
         if lex.endsWith("..."):
           finish newNode(newSym("..."),

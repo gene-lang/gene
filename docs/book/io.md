@@ -38,10 +38,10 @@ owner before any content is written, which suits a secret such as a token.
 
 ## Paths
 
-`$path` works on path strings without touching the filesystem:
+`$fs/path` works on path strings without touching the filesystem:
 
 ```gene runnable
-(import $path/[extension join relative])
+(import $fs/path/[extension join relative])
 [(join "reports" "2026" "summary.csv")
  (relative "reports/2026" "reports")
  (extension "summary.csv")]
