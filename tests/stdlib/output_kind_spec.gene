@@ -1,0 +1,310 @@
+# The output-kind detector: JSON, Gene source, Markdown, or plain text.
+#
+# Each row is (text, expected kind, expected confidence). A "low" answer is
+# still a classification: callers render it as plain text with a one-click way
+# to render it, so a lone `# Title` never becomes a document by itself.
+(import $test/[describe it run])
+(import $output_kind/[code_kind detect gene_lex gene_tokens json_format json_lines_scan
+  json_scan json_tokens kind_for_fence kind_for_path])
+
+(fn expect [label : Str, text : Str, kind : Str, confidence : Str, ^hint hint : Str = "", ^path path : Str = ""]
+  (var result (detect text ^hint hint ^path path))
+  ($assert (== result/kind kind)
+    $"${label}: expected kind ${kind}, got ${result}")
+  ($assert (== result/confidence confidence)
+    $"${label}: expected confidence ${confidence}, got ${result}"))
+
+(fn joined_tokens [text : Str] : Str
+  (var out "")
+  (for token in (gene_tokens text)
+    (set out $"${out}${token/text}"))
+  out)
+
+(fn expect_reason [label : Str, text : Str, reason : Str]
+  (var result (detect text))
+  ($assert (== result/reason reason)
+    $"${label}: expected reason ${reason}, got ${result}"))
+
+(describe "JSON"
+  (it "accepts a whole object, array, minified and pretty text" []
+    (expect "object" "{\"a\": 1, \"b\": [true, null]}" "json" "high")
+    (expect "minified" "{\"a\":1,\"b\":[true,null,-2.5e3]}" "json" "high")
+    (expect "pretty" "{
+  \"a\": 1,
+  \"b\": {\"c\": [1, 2]}
+}" "json" "high")
+    (expect "nested arrays" "[[[[1]]], {\"x\": {}}]" "json" "high"))
+
+  (it "accepts unicode and a leading BOM" []
+    (expect "unicode" "{\"name\": \"héllo \\u00e9\"}" "json" "high")
+    (expect "BOM" "\u{FEFF}{\"a\": 1}" "json" "high"))
+
+  (it "rejects a syntax error rather than styling it" []
+    (expect "trailing comma" "{\"a\": 1,}" "text" "high")
+    (expect "trailing garbage" "{\"a\": 1} oops" "text" "high")
+    (expect "single quotes" "{'a': 1}" "text" "high")
+    (expect "bare key" "{a: 1}" "text" "high"))
+
+  (it "reports a truncated value as partial" []
+    (expect "cut object" "{\"a\": 1, \"b\":" "json" "medium")
+    (expect "cut string" "{\"a\": \"unfinished" "json" "medium")
+    (expect "cut number" "{\"a\": 1." "json" "medium")
+    (expect "cut literal" "{\"a\": tru" "json" "medium")
+    (expect "cut false" "[true, fals" "json" "medium")
+    (expect "cut null" "{\"a\": nul" "json" "medium"))
+
+  (it "checks the three literals by their bytes" []
+    (expect "literals" "[true, false, null, [true], {\"a\": null}]" "json" "high")
+    (expect "word too long" "[trux]" "text" "high")
+    (expect "word too short" "[tru]" "text" "high")
+    (expect "wrong word" "[nulx, 1]" "text" "high")
+    # A long array of literals is the case that was quadratic in the browser.
+    (var many : (List Str) [])
+    (repeat i in 2000 (many .push "null"))
+    (expect "many literals" ($to_str "[" ($str/join many ",") "]") "json" "high"))
+
+  (it "leaves bare scalars and empty containers to the text path" []
+    (expect "object" "42" "text" "high")
+    (expect "true" "true" "text" "high")
+    (expect "string" "\"hi\"" "text" "high")
+    (expect "null" "null" "text" "high")
+    (expect "empty object" "{}" "text" "high")
+    (expect "empty array" "[]" "text" "high"))
+
+  (it "reads JSON Lines as JSON when every line is an object or array" []
+    (expect "objects" "{\"a\":1}\n{\"b\":2}" "json" "high")
+    (expect_reason "objects reason" "{\"a\":1}\n{\"b\":2}" "json lines")
+    (expect "arrays" "[1,2]\n[3]" "json" "high")
+    (expect "blank lines" "{\"a\":1}\n\n{\"b\":2}\n" "json" "high")
+    (expect "bom first line" "\u{FEFF}{\"a\":1}\n{\"b\":2}" "json" "high")
+    ($assert (json_lines_scan "{\"a\":1}\n{\"b\":2}"))
+    ($assert (! (json_lines_scan "{\"a\":1}")))
+    ($assert (! (json_lines_scan "{\"a\":1}\nnot json")))
+    ($assert (! (json_lines_scan "1\n2")))
+    ($assert (! (json_lines_scan ""))))
+
+  (it "stops a huge value at the scan cap" []
+    # The cap matches the live-output entry cap, so one pathological page costs
+    # one bounded scan rather than seconds of work.
+    (var body ($str/repeat "1," 150000))
+    (var huge $"[${body} 1]")
+    (var scan (json_scan huge))
+    ($assert (== scan/status "partial") $"expected a capped scan, got ${scan}")
+    ($assert (<= scan/end 262144) "the scan ran past its cap"))
+
+  (it "scans a prefix without raising on broken bytes" []
+    (var text "{\"a\": 1, \"b\": [1, 2, {\"c\": \"x\"}]}")
+    (var size ($str/byte_size text))
+    (var index 0)
+    (while (<= index size)
+      (json_scan ($str/slice_bytes text 0 index))
+      (set index (+ index 1)))
+    ($assert true)))
+
+(describe "JSON rendering"
+  # Expected formatted text, written with \n so the block stays one Gene form.
+  (it "formats an object, an array and empty containers" []
+    (var expected "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"c\": {}\n}")
+    ($assert (== (json_format "{\"a\": 1, \"b\": [1, 2], \"c\": {}}") expected)
+      ($to_str (json_format "{\"a\": 1, \"b\": [1, 2], \"c\": {}}")))
+    ($assert (== (json_format "[1, 2]") "[\n  1,\n  2\n]"))
+    ($assert (== (json_format "[]") "[]")))
+
+  (it "keeps key order and number spelling" []
+    (var expected "{\n  \"z\": 1e3,\n  \"a\": -0.50,\n  \"m\": 100\n}")
+    ($assert (== (json_format "{\"z\": 1e3, \"a\": -0.50, \"m\": 100}") expected)
+      ($to_str (json_format "{\"z\": 1e3, \"a\": -0.50, \"m\": 100}"))))
+
+  (it "leaves text that is not valid JSON alone" []
+    ($assert (== (json_format "{'a': 1}") "{'a': 1}"))
+    ($assert (== (json_format "{\"a\":") "{\"a\":")))
+
+  (it "tokenizes keys, values and literals apart" []
+    (var tokens (json_tokens "{\"a\": [true, null], \"b\": \"x\"}"))
+    (var kinds : (List Str) [])
+    (for token in tokens
+      (var kind : Str token/kind)
+      (if (!= kind "") (kinds .push kind)))
+    ($assert (== kinds ["punctuation" "property" "punctuation" "punctuation"
+                       "literal" "punctuation" "literal" "punctuation"
+                       "punctuation" "property" "punctuation" "string" "punctuation"])
+      ($to_str kinds)))
+
+  (it "round-trips the text through its tokens" []
+    # A multi-byte character outside a string (invalid JSON, or text a user
+    # chose to view as JSON) is one token, so it comes back whole.
+    (for text in ["{\"a\": 1}" " [1, 2, {\"b\": null}] " "{\"u\": \"héllo\"}"
+                  "[1, é]" "x 你好 😀 {\"a\": \"é\"} é"]
+      (var out "")
+      (for token in (json_tokens text)
+        (set out $"${out}${token/text}"))
+      ($assert (== out text) $"json tokens lost text: ${text}"))))
+
+(describe "Gene"
+  (it "recognizes a model response, a bare constructor and a file" []
+    (expect "response" "(fn twice [n] (* n 2))" "gene" "high")
+    (expect "outcome" "(Outcome ^prompt \"Compare the listings.\")" "gene" "high")
+    (expect "file" "(mod x)
+
+(fn a [n] n)
+(fn b [n] (a n))" "gene" "high"))
+
+  (it "recognizes a partial form as medium confidence" []
+    (expect "cut form" "(fn foo [x]" "gene" "medium")
+    (expect "cut constructor" "(Outcome ^prompt \"x\"" "gene" "medium"))
+
+  (it "does not read comments and prose as Gene" []
+    (expect "comments only" "# note one
+# note two" "markdown" "low")
+    (expect "prose" "The build finished at 10:04." "text" "high"))
+
+  (it "separates another Lisp's head from Gene's forms" []
+    (expect "clojure" "(defn foo [x] (inc x))" "gene" "medium"))
+
+  (it "round-trips the text through its tokens" []
+    # The highlighter renders these tokens and nothing else, so a lost or
+    # re-encoded byte would change what the user sees.
+    (for text in ["(fn x [a] (+ a 1)) # hi" "{^a \"héllo\"}" "(\"multi\nline\")\n\n" "#< block ># (a)"]
+      ($assert (== (joined_tokens text) text) $"tokens lost text: ${text}")))
+
+  (it "reports balanced forms and a head keyword" []
+    (var scan (gene_lex "(fn x [a] (+ a 1))"))
+    ($assert scan/balanced)
+    ($assert (== scan/forms 2))
+    ($assert (== scan/head "fn"))
+    ($assert (== scan/head_kind "keyword"))
+    (var unbalanced (gene_lex "(fn x [a]"))
+    ($assert (! unbalanced/balanced))))
+
+(describe "Markdown"
+  (it "recognizes a README excerpt" []
+    (expect "readme" "# Notes
+
+Some prose about the build.
+
+- one thing
+- another
+
+```gene
+(+ 1 2)
+```" "markdown" "high"))
+
+  (it "scores a table, a list and weak signals" []
+    (expect "table" "| a | b |
+|---|---|
+| 1 | 2 |" "markdown" "medium")
+    (expect "list" "- one
+- two" "markdown" "low")
+    (expect "single heading" "# Title" "markdown" "low")
+    (expect "one inline span" "Run `gene test` before merging." "text" "high"))
+
+  (it "keeps a fenced document as markdown" []
+    (expect "fenced json" "The payload:
+
+```json
+{\"a\": 1}
+```" "markdown" "medium"))
+
+  (it "reads a document that opens on a link or an image" []
+    (expect "link first" "[docs](https://example.com/docs) has the details.\n\n- one\n- two" "markdown" "high")
+    (expect "image first" "![chart](chart.png)\n\n- one\n- two" "markdown" "high")
+    # A bracketed log prefix has no link and no second signal, so it stays text.
+    (expect "log prefix" "[INFO] started the build" "text" "high")
+    # A lone link is one weak signal: markdown at low confidence, shown as text.
+    (expect "link only" "[docs](https://example.com/docs)" "markdown" "low")))
+
+(describe "Ambiguous text"
+  (it "keeps command, log and patch output as text" []
+    (expect "shell" "$ ls -la
+total 0
+drwxr-xr-x  2 user staff 64 Jan  1 00:00 ." "text" "high")
+    (expect "stack trace" "Traceback (most recent call last):
+  File \"x.py\", line 3, in <module>
+RuntimeError: boom" "text" "high")
+    (expect "patch" "*** Begin Patch
+--- a/x.txt
++++ b/x.txt
+@@ -1 +1 @@
+-a
++b
+*** End Patch" "text" "high"))
+
+  (it "distinguishes a Gene list from a JSON array" []
+    (expect "gene list" "[1 2 3]" "text" "high")
+    (expect "json array" "[1, 2, 3]" "json" "high")))
+
+(describe "Hints and paths"
+  (it "lets an explicit hint beat a contrary guess" []
+    (expect "hint wins" "{\"a\": 1}" "gene" "hint" ^hint "gene")
+    (expect "hint wins over path" "plain words" "text" "hint" ^hint "text" ^path "x.json"))
+
+  (it "ignores an unknown hint" []
+    (expect "unknown hint" "The build finished at 10:04." "text" "high" ^hint "csv"))
+
+  (it "reads the extension of the last path segment" []
+    ($assert (== (kind_for_path "a/b.json") "json"))
+    ($assert (== (kind_for_path "tsconfig.jsonc") "json"))
+    ($assert (== (kind_for_path "notes.gene") "gene"))
+    ($assert (== (kind_for_path "README.md") "markdown"))
+    ($assert (== (kind_for_path "d.a/README.MD") "markdown"))
+    ($assert (== (kind_for_path "archive.tar.gz") "text"))
+    ($assert (== (kind_for_path "json") "text")))
+
+  (it "reads a fence language, leaving unknown ones open" []
+    ($assert (== (kind_for_fence "json") "json"))
+    ($assert (== (kind_for_fence "jsonc") "json"))
+    ($assert (== (kind_for_fence " Gene ") "gene"))
+    ($assert (== (kind_for_fence "md") "markdown"))
+    ($assert (== (kind_for_fence "python") ""))
+    ($assert (== (kind_for_fence "") ""))))
+
+(describe "Code bodies"
+  (it "classifies an unlabeled fence body without markdown" []
+    ($assert (== (code_kind "{\"a\": 1}") "json"))
+    ($assert (== (code_kind "(fn x [] 1)") "gene"))
+    ($assert (== (code_kind "plain words") ""))))
+
+(describe "Real corpus"
+  # The weights are tuned here rather than on invented samples. A missing
+  # checkout simply skips: these files are the project's, not the module's.
+  (it "classifies the book's chapters as markdown" []
+    (if ($fs/exists? "docs/book")
+      (for entry in ($fs/walk "docs/book")
+        (if (&& (== entry/kind "file") ($str/ends_with? entry/path ".md"))
+          (var found (detect ($fs/read_text entry/path)))
+          ($assert (== found/kind "markdown") $"${entry/path} was ${found}")))))
+
+  (it "classifies the standard library's Gene sources as gene" []
+    (if ($fs/exists? "src/gene/lib")
+      (for entry in ($fs/walk "src/gene/lib")
+        (if (&& (== entry/kind "file") ($str/ends_with? entry/path ".gene"))
+          (var found (detect ($fs/read_text entry/path)))
+          ($assert (== found/kind "gene") $"${entry/path} was ${found}"))))))
+
+(describe "Totality"
+  (it "never raises on arbitrary bytes" []
+    (var bytes : (Buffer U8) ($buffer U8 512))
+    (var seed 1234567)
+    (repeat index in 512
+      (set seed ($math/mod (+ (* seed 1103515245) 12345) 2147483648))
+      (bytes .set index ($math/mod (/ seed 65536) 256)))
+    (var text ($str/from_utf8 bytes))
+    (detect text)
+    (detect "")
+    (detect "   ")
+    (json_scan text)
+    (gene_lex text)
+    ($assert true))
+
+  (it "is idempotent for a fixed text" []
+    (var text "# Title
+
+- one
+- two")
+    (var first (detect text))
+    (var second (detect text))
+    ($assert (== first/kind second/kind))
+    ($assert (== first/confidence second/confidence))))
+
+(fn main [args] : Int
+  (run args))
