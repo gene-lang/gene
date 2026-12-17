@@ -3214,6 +3214,41 @@ suite "vm — optimized typed boundaries":
       (try (Pair 1 7) catch TypeFault $err/where)
     """, "\"body field 1 for Pair\""
 
+suite "vm — static path instructions":
+  test "a simple path or run after a send uses one constant operand":
+    for source in ["data/a/0/b/1", "data/.test/0/b"]:
+      let chunk = compileSource(source)
+      check chunk.instructions[^2].op == opGetPath
+      let path = chunk.constants[chunk.instructions[^2].intArg]
+      check path.body.len == (if source == "data/a/0/b/1": 4 else: 2)
+      for part in path.body: check part.isStaticPathSegment
+    for source in ["/a/0/b/1", "data/a/%i/b", "data/a/?/b", "data/a/*/b",
+                   "(set data/a/%i/b 1)", "(set data/a/?/b 1)"]:
+      for inst in compileSource(source).instructions:
+        check inst.op notin {opGetPath, opSetStaticPath}
+
+  test "static reads and writes roundtrip and preserve missing versus stored nil":
+    let chunk = compileSource("""
+      (let data {^rows [{^items nil}]})
+      (let absent data/rows/1/items/.size)
+      (let present (try data/rows/0/items/.size catch Fault "fault"))
+      (set data/rows/-1/items [1 2])
+      [absent present data/rows/0/items/.size]
+    """)
+    let artifact = ExecutableGir(entryIdentity: "test/static-path",
+      modules: @[CompiledModule(identity: "test/static-path", chunk: chunk,
+        compileInterface: CompileNamespaceInterface(
+          entries: initTable[string, CompileInterfaceEntry]()))])
+    let restored = decodeExecutableGir(encodeExecutableGir(artifact))
+    check run(restored.modules[0].chunk, newGlobalScope()).print() == "[nil \"fault\" 2]"
+    var write = -1
+    for inst in chunk.instructions:
+      if inst.op == opSetStaticPath: write = inst.intArg
+    require write >= 0
+    chunk.constants[write] = newNode(newSym("Path"), body = @[newSym("rows"), newSym("*")])
+    expect ValueError:
+      discard decodeExecutableGir(encodeExecutableGir(artifact))
+
 suite "vm — fused stdlib paths":
   test "static paths fuse while dynamic message and special paths keep their forms":
     let chunk = compileSource("$math/pi")

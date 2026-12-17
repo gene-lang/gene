@@ -7460,7 +7460,8 @@ proc listIndexBits(target, segment: Value): uint64 {.inline.} =
     return MISSING.bits
   target.listItems[int(index)].bits
 
-proc tryPlainPath(root: Value, segments: openArray[Value]): Value =
+proc tryPlainPath(root: Value, segments: openArray[Value],
+                  compiled: static bool = false): Value =
   ## Only follow stored children. The root keeps every intermediate alive:
   ## no calls into Gene or mutation until the result owns its reference.
   ## On any miss or special segment, replay from the root with the usual
@@ -7470,14 +7471,18 @@ proc tryPlainPath(root: Value, segments: openArray[Value]): Value =
     let parent {.cursor.} = cast[ptr Value](addr bits)[]
     if parent.isPropMap:
       var key: int32
-      if segment.isStrValue and not segment.strVal.isSpecialPathText:
-        key = segment.strLookupKeyId
-      elif segment.isSymbolValue and not segment.symVal.isSpecialPathText:
+      when compiled:
+        if not segment.isSymbolValue: return MISSING
         key = segment.symbolId
       else:
-        return MISSING
-      if key < 0:
-        return MISSING
+        if segment.isStrValue and not segment.strVal.isSpecialPathText:
+          key = segment.strLookupKeyId
+        elif segment.isSymbolValue and not segment.symVal.isSpecialPathText:
+          key = segment.symbolId
+        else:
+          return MISSING
+        if key < 0:
+          return MISSING
       bits = parent.mapEntries.valueBitsById(key, MISSING.bits)
     elif segment.isSmallInt and parent.kind == vkList:
       bits = listIndexBits(parent, segment)
@@ -7486,6 +7491,15 @@ proc tryPlainPath(root: Value, segments: openArray[Value]): Value =
     if bits == MISSING.bits:
       return MISSING
   ownedValueFromBits(bits)
+
+proc getStaticPath(root: Value, parts: openArray[Value]): Value =
+  result = tryPlainPath(root, parts, true)
+  if not result.isMissing: return
+  # Typed nodes, namespaces and other receivers retain their normal rules.
+  result = root
+  for part in parts:
+    result = staticLookup(result, part)
+    if result.isMissing: break
 
 proc readIndexedValue(target, segment: Value): Value =
   ## The indexed item, or `MISSING` when there is none. Callers that return the
@@ -9132,6 +9146,21 @@ proc setMutableChild(target, segment, value: Value): Value =
     raise newException(GeneError,
       "set cannot assign through " & declarationKind(target))
 
+proc storePathChild(target, segment, value: Value): Value {.inline.} =
+  result = setMutableChild(target, segment,
+                           if value.isManaged: strengthenStoredValue(value)
+                           else: value)
+  if result.isManaged:
+    noteFunctionStore(target, result)
+
+proc setStaticPath(root, value: Value, parts: openArray[Value]): Value =
+  var target = tryPlainPath(root, parts.toOpenArray(0, parts.high - 1), true)
+  if target.isMissing:
+    target = root
+    for i in 0 ..< parts.high:
+      target = readSetPathChild(target, parts[i])
+  storePathChild(target, parts[^1], value)
+
 proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     {.noinline.} =
   ## Out of line on purpose. The dispatch switch is I-cache sensitive — the
@@ -9163,15 +9192,7 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     target = stack[baseIndex]
     for i in 0 ..< segCount - 1:
       target = readSetPathChild(target, stack[baseIndex + 1 + i])
-  # Strengthening and recording a stored function both return at once for an
-  # unmanaged value, and the writes of a loop mostly store such values, so
-  # only a managed one makes the calls.
-  let value {.cursor.} = stack[baseIndex + segCount + 1]
-  result = setMutableChild(target, stack[baseIndex + segCount],
-                           if value.isManaged: strengthenStoredValue(value)
-                           else: value)
-  if result.isManaged:
-    noteFunctionStore(target, result)
+  storePathChild(target, stack[baseIndex + segCount], stack[baseIndex + segCount + 1])
 
 proc biNodePushBodyBang(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 2:
@@ -14340,12 +14361,12 @@ const plainLoopBodyOps = {
   opLoadLocalField, opLoadLocalFast, opLoadOuterLocal, opDefineLocal, opRedefineLocal,
   opSetLocal, opSetLocalPop, opSetOuterLocal, opMakeList, opMakeListSplice, opMakeMap,
   opMakeHashMap, opMakeNode, opMakeSelector, opApplySelector,
-  opApplySelectorTop, opCall0, opCall1, opCall2, opCall, opCallSplice,
+  opApplySelectorTop, opGetPath, opCall0, opCall1, opCall2, opCall, opCallSplice,
   opCallName0, opCallName1, opCallNameN, opCallLocal0, opCallLocal1,
   opCallLocalN, opCallParentLocal0, opCallParentLocal1, opCallOuterLocal0,
   opCallOuterLocal1, opNew, opResolveMessage, opSend, opSendLocal,
   opSendOuterLocal, opResolveQualifiedMessage,
-  opQualifiedSend, opSetPath, opPlaceSendReceiver, opIntAdd2, opIntSub2,
+  opQualifiedSend, opSetPath, opSetStaticPath, opPlaceSendReceiver, opIntAdd2, opIntSub2,
   opIntMul2, opIntLt2, opIntGt2, opIntLe2, opIntGe2, opIntAddConst,
   opIntSubConst, opIntMulConst, opIntLtConst, opIntGtConst, opIntLeConst,
   opIntGeConst, opIntFast2, opIntFastConst, opNativeFast2, opNativeFastConst,
@@ -23336,6 +23357,15 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             scope, applySelector(selector, target, scope))
           strunc(argsStart)
           spush value
+        of opGetPath:
+          if sp < 1:
+            raise newException(GeneError, "VM stack underflow in static path read")
+          let found = getStaticPath(stack[sp - 1], chunk.constants[inst[].intArg].body)
+          if found.isMissing:
+            stack[sp - 1] = NIL
+            if inst[].flag: ip = inst[].depth
+          else:
+            stack[sp - 1] = materializedModuleRefValue(scope, found)
         of opApplySelectorTop:
           if sp < 2:
             raise newException(GeneError, "VM stack underflow in selector apply")
@@ -24685,6 +24715,13 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           else:
             spush callee
           spush receiver
+        of opSetStaticPath:
+          if sp < 2:
+            raise newException(GeneError, "VM stack underflow in static path write")
+          let stored = setStaticPath(stack[sp - 2], stack[sp - 1],
+                                     chunk.constants[inst[].intArg].body)
+          strunc(sp - 2)
+          spush stored
         of opSetPath:
           # `(set base/seg…/last value)`. Operands sit on the stack in the
           # order the design fixes — base, then dynamic segments left to right,

@@ -7837,6 +7837,21 @@ proc compilePathSend(c: var Compiler, part, site: Value) =
     c.patchJump(shortCircuit)
 
 
+proc staticPathIndex(c: var Compiler, parts: openArray[Value]): int =
+  # Leave single segments to the existing fused field and index operations.
+  if parts.len < 2: return -1
+  for part in parts:
+    if not part.isStaticPathSegment or part.isPathSendSegment:
+      return -1
+  c.chunk.addConst(selectorLiteral(parts, initPropTable()))
+
+proc compilePathRun(c: var Compiler, parts: openArray[Value], beforeSend: bool): int =
+  let index = c.staticPathIndex(parts)
+  if index >= 0:
+    return c.emit(opGetPath, index, flag = beforeSend)
+  compileSelectorParts(c, parts)
+  c.emit(opApplySelectorTop, flag = beforeSend)
+
 proc compilePathSuffix(c: var Compiler, parts: seq[Value], start: int,
                        site: Value) =
   # Static path messages use the ordinary VM call path, so Gene message
@@ -7858,15 +7873,16 @@ proc compilePathSuffix(c: var Compiler, parts: seq[Value], start: int,
     if not parts[i].isPathSendSegment:
       continue
     if i > first:
-      compileSelectorParts(c, parts.toOpenArray(first, i - 1))
-      missingJumps.add c.emit(opApplySelectorTop, -1, flag = true)
+      missingJumps.add c.compilePathRun(parts.toOpenArray(first, i - 1), true)
     c.compilePathSend(parts[i], site)
     first = i + 1
   if first < parts.len:
-    compileSelectorParts(c, parts.toOpenArray(first, parts.high))
-    discard c.emit(opApplySelectorTop)
+    discard c.compilePathRun(parts.toOpenArray(first, parts.high), false)
   for missing in missingJumps:
-    c.patchJump(missing)
+    if c.chunk.instructions[missing].op == opGetPath:
+      c.chunk.instructions[missing].depth = c.chunk.instructions.len
+    else:
+      c.patchJump(missing)
 
 proc compilePath(c: var Compiler, node: Value) =
   let parts = node.body
@@ -7950,6 +7966,11 @@ proc compileSetPath(c: var Compiler, node: Value) =
       "set path assignment requires a path")
   let parts = target.body
   compileExpr(c, parts[0])
+  let index = c.staticPathIndex(parts.toOpenArray(1, parts.high))
+  if index >= 0:
+    compileExpr(c, body[1])
+    discard c.emit(opSetStaticPath, index)
+    return
   for i in 1 ..< parts.len:
     let seg = parts[i]
     if seg.isPathSendSegment:
@@ -8971,7 +8992,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
 
 const inlineForOps = {
   opNoop, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
-  opApplySelectorTop, opMakeSelector,
+  opApplySelectorTop, opGetPath, opMakeSelector,
   opLoadOuterLocal, opDefineLocal, opRedefineLocal, opSetLocal, opSetName,
   opSetOuterLocal, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
   opIntLe2, opIntGe2, opIntAddConst, opIntSubConst, opIntMulConst,

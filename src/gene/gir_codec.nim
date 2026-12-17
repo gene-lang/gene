@@ -15,7 +15,8 @@ import ./[gir, printer, reader, types]
 # Qualified calls now use ordinary call evaluation order. A function prototype
 # carries `scopelessInDefining` (which scope register its scopeless body uses),
 # so the strict object decoder needs the format to say so.
-const GirArtifactFormat* = 47
+# Static path reads and writes carry a Path constant instead of stack segments.
+const GirArtifactFormat* = 48
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.
@@ -677,6 +678,19 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
       of opApplySelectorTop:
         if inst.flag and (inst.intArg <= index or inst.intArg > chunk.instructions.len):
           raise newException(ValueError, "encoded GIR contains an invalid selector jump target")
+      of opGetPath, opSetStaticPath:
+        if inst.intArg < 0 or inst.intArg >= chunk.constants.len:
+          raise newException(ValueError, "encoded GIR contains an invalid static path index")
+        let path {.cursor.} = chunk.constants[inst.intArg]
+        if not path.isNodeValue or not path.head.isSymbolValue or
+            path.head.symVal != "Path" or path.props.len != 0 or path.body.len < 2:
+          raise newException(ValueError, "encoded GIR contains an invalid static path")
+        for part in path.body:
+          if not part.isStaticPathSegment:
+            raise newException(ValueError, "encoded GIR contains a non-static path segment")
+        if inst.flag and (inst.op != opGetPath or inst.depth <= index or
+                          inst.depth > chunk.instructions.len):
+          raise newException(ValueError, "encoded GIR contains an invalid static path jump")
       of opLoadStdlibPath:
         if inst.intArg < 0 or inst.intArg >= chunk.constants.len or
             inst.name != "gene" or inst.depth != stdlibSlots:

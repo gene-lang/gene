@@ -198,6 +198,8 @@ type
     opLoopLeave              # retire the inline loop target
     opLoadStdlibPath          # constant Path from gene; depth indexes extra cache slots
     opStoreArg                # scopeless calls: stack[curStackBase + intArg] = top; the value stays
+    opGetPath                 # target -> value; intArg: Path constant, flag: jump to depth on miss
+    opSetStaticPath           # target, value -> stored; intArg: Path constant
 
   Instruction* = object
     op*: OpCode
@@ -1278,6 +1280,10 @@ proc addDirectProtocolCall*(chunk: Chunk,
   result = chunk.directProtocolCalls.len
   chunk.directProtocolCalls.add spec
 
+proc isStaticPathSegment*(part: Value): bool {.inline.} =
+  ## Symbols serialize by name and recover their local key IDs on load.
+  part.isSmallInt or (part.isSymbolValue and not part.symVal.isSpecialPathText)
+
 proc addConst*(chunk: Chunk, value: Value): int =
   result = chunk.constants.len
   chunk.constants.add value
@@ -1649,6 +1655,9 @@ proc formatAotRepr(fn: FunctionProto): string =
 proc formatInstruction(inst: Instruction): string =
   result = $inst.op
   case inst.op
+  of opGetPath, opSetStaticPath:
+    result.add " const=" & $inst.intArg
+    if inst.flag: result.add " missing-target=" & $inst.depth
   of opPushConst:
     result.add " const=" & $inst.intArg
   of opLoadStdlibPath:
@@ -3969,7 +3978,7 @@ const scopelessOps* = {
   # context is the scope register; the VM sites enter a scopeless body only
   # when no budget or module policy applies, which is all that context
   # decides.
-  opSetPath,
+  opSetPath, opSetStaticPath,
   opExplicitReturn, opReturn, opReturnBareInt}
 
 const scopelessJumpOps* = {opJump, opJumpIfFalse, opJumpIfFalseOrPop,

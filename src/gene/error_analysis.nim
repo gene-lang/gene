@@ -1679,16 +1679,17 @@ proc analyzeBody(analysis: ErrorAnalysis, chunk: Chunk, environment: ErrorEnviro
         known = known and part.hasLiteral
         parts[i] = part.literal
       push (if known: literalValue(newNode(newSym("Path"), body = parts)) else: unknownValue())
-    of opApplySelector, opApplySelectorTop:
-      let a = state.pop()
+    of opApplySelector, opApplySelectorTop, opGetPath:
+      let a = if inst.op == opGetPath: literalValue(chunk.constants[inst.intArg])
+              else: state.pop()
       let b = state.pop()
       let selector = if inst.op == opApplySelector: b else: a
       let target = if inst.op == opApplySelector: a else: b
       let selected = analysis.selectValue(target, selector.literal, environment)
       absorb(selected)
-      if inst.op == opApplySelectorTop and inst.flag:
+      if inst.op in {opApplySelectorTop, opGetPath} and inst.flag:
         push scalarValue("Nil")
-        enqueue(inst.intArg, state)
+        enqueue((if inst.op == opGetPath: inst.depth else: inst.intArg), state)
         discard state.pop()
       push selected.value
     of opMakeFn:
