@@ -182,7 +182,7 @@ proc raisePathMissingAt(path: Value, at: int, found: string, scope: Scope,
   ## so it is the running application's own.
   let message =
     if detail.len > 0: detail
-    else: "Path ! guard failed at segment " & $at & ": the value is " &
+    else: "Path ! guard failed at segment " & $(at + 1) & ": the value is " &
       (if found == "nil": "nil" else: "missing")
   var props = initPropTable()
   props["_msg"] = newStr(message)

@@ -1,0 +1,155 @@
+# Paths: reach into nested data, read one value or all of them, and write in
+# place. Each section prints a result and checks it, so a wrong answer stops
+# the run. The book chapter is docs/book/names.md and the design is archived in
+# docs/archive/path-design.md. A user type that implements ListLike or MapLike
+# works with every segment and write; tests/stdlib/path_spec.gene shows one.
+
+(import $path/[Predicate not])
+
+(fn check [label got expected]
+  (if (== got expected)
+    ($println $"ok   ${label}: ${got}")
+  else
+    (fail $"${label}: expected ${expected}, got ${got}")))
+
+(fn fresh []
+  {^users  [{^name "Grace" ^roles []}
+            {^name "Ada"   ^email "ada@x.org"   ^roles ["admin"]}
+            {^name "Linus" ^email "linus@y.org" ^roles ["dev"]}]
+   ^config {^db_host "db.local" ^db_port 5432 ^name "app"}
+   ^stats  {}})
+
+(let data (fresh))
+
+# --- 1. Reading one value --------------------------------------------------
+
+# A slash path is a name or a position at each step. A negative position
+# counts from the end. A real absence is a miss, and a miss is nil.
+(check "name and position" data/users/1/name "Ada")
+(check "from the end" data/users/-1/name "Linus")
+(check "a miss is nil" data/users/0/email nil)
+
+# `?` ends the branch on nil, so a message after it never sees nil. `!` is
+# the hard form: it raises PathMissing, an Error, where the value must exist.
+(check "? stops quietly" data/users/9/?/.size nil)
+(check "! raises"
+  (try data/users/0/email/! catch PathMissing "missing")
+  "missing")
+
+# A message is a step too: `/.size` sends `.size` to the value so far.
+(check "a message step" data/users/1/roles/.size 1)
+
+# --- 2. Selecting many values ------------------------------------------------
+
+# `*` selects every child. A plain path answers the first result that
+# completes it: Grace has no email, so that branch ends and the search goes on.
+(check "first of many" data/users/*/email "ada@x.org")
+
+# `.all` answers every result as a lazy Stream. Misses are dropped.
+(check "all of many"
+  ($into ((Path "users" "*" "email") .all data) [])
+  ["ada@x.org" "linus@y.org"])
+
+# A Range slices positions, a Regex selects the keys that match, and a List
+# names several positions or several names (never both in one List).
+(check "a Range"
+  ($into ((Path "users" ($range 0 2) "name") .all data) [])
+  ["Grace" "Ada"])
+(check "a Regex over keys"
+  ($into ((Path "config" #"^db_") .all data) [])
+  ["db.local" 5432])
+(check "a List of positions, each taken once"
+  ($into ((Path "users" [2 0 2] "name") .all data) [])
+  ["Linus" "Grace"])
+
+# A Predicate filters: it passes the value through or ends the branch.
+(let admin? (Predicate (fn [u] ($contains? u/roles "admin"))))
+(check "a Predicate"
+  ($into ((Path "users" "*" admin? "name") .all data) [])
+  ["Ada"])
+(check "not a Predicate"
+  ($into ((Path "users" "*" (not admin?) "name") .all data) [])
+  ["Grace" "Linus"])
+
+# --- 3. A Path is a value --------------------------------------------------
+
+# A path with a leading slash is callable, so it works wherever a function does.
+(check "a Path as a function" ($map data/users /name) ["Grace" "Ada" "Linus"])
+
+# It answers messages: does anything complete it, and what are its segments?
+(check "has?" (/users/0/email .has? data) false)
+(check "segments" (/users/0/name .segments) ["users" 0 "name"])
+
+# Build one from values when a segment comes from data. `%x` splices a value
+# that is bound first; a bare name inside a slash path is a key.
+(let which 1)
+(check "a dynamic segment" data/users/%which/name "Ada")
+(check "$path/as_key forces a key" ((Path ($path/as_key "*")) {^* 1}) 1)
+
+# --- 4. Writing in place ---------------------------------------------------
+
+# `set` creates or updates. The other messages say what must already be there.
+(set data/users/0/email "grace@x.org")
+(check "set creates" data/users/0/email "grace@x.org")
+
+((Path "users" 1 "email") .update data "ada@new.org")
+(check "update replaces" data/users/1/email "ada@new.org")
+
+(check "create refuses a present key"
+  (try ((Path "users" 1 "email") .create data "x") catch PathExists "exists")
+  "exists")
+(check "update refuses an absent key"
+  (try ((Path "users" 0 "phone") .update data "555") catch PathMissing "missing")
+  "missing")
+
+# `update_with` and `set_with` compute the new value from the old one. The
+# callback gets the key or position and the current value; `set_with` hands
+# over nil for a child that is not there yet. The parent (`stats`) must exist.
+(let bump (fn [_ n] (if (== n nil) 1 else (+ n 1))))
+((Path "stats" "visits") .set_with data bump)
+((Path "stats" "visits") .set_with data bump)
+(check "set_with counts" data/stats/visits 2)
+
+# `set` stores a function as a plain value; only the _with messages call one.
+(set data/config/handler bump)
+(check "a function is stored, not called" (== data/config/handler bump) true)
+
+# A write goes through a Range or a Regex to every location it selects.
+(let every ($range 0 -1 ^^include_end))
+(set data/users/%every/active true)
+(check "write to every user" ($map data/users /active) [true true true])
+((Path "config" #"^db_") .update_with data (fn [key v] (if (== key "db_port") v else "***")))
+(check "update_with by key" [data/config/db_host data/config/db_port] ["***" 5432])
+
+# A `?` in the parent part skips the write when that part is absent; `!` after
+# the last segment writes only over a value that is there.
+(check "conditional write" (set data/session/?/user "x") nil)
+(check "guarded overwrite"
+  (try (set data/users/0/phone/! "555") catch PathMissing "missing")
+  "missing")
+
+# --- 5. Deleting -----------------------------------------------------------
+
+# Delete removes a child and answers it. A missing child is a no-op.
+(check "delete a key" ((Path "config" "handler") .delete data) bump)
+(check "delete a missing key" ((Path "config" "nothing") .delete data) nil)
+
+# Removing a list item shifts the later items down. Several positions would
+# shift each other, so that is refused unless you ask for it and order the
+# positions yourself.
+(let xs [10 20 30 40])
+(check "one position" ((Path 0) .delete xs) 10)
+(check "several positions are refused"
+  (try ((Path [0 1]) .delete xs) catch Fault "fault")
+  "fault")
+((Path [1 0]) .delete xs ^^allow_shift)
+(check "highest first, by choice" xs [40])
+
+# --- 6. Code is data too ---------------------------------------------------
+
+# `descendants` walks everything below a value in document order, and `head`
+# tests a form's head, so this finds every (fn ...) in a piece of source.
+(let source (quote (do (fn a [] 1) (if ok (fn b [] 2)))))
+(check "every fn form"
+  ($map ($into ((Path $path/descendants ($path/head ($to_sym "fn"))) .all source) []) (fn [f] f/.head))
+  [($to_sym "fn") ($to_sym "fn")])

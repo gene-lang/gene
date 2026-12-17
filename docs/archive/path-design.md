@@ -50,7 +50,7 @@ Appendix B: implementation status
 | Guards | `?` stops quietly on `nil` or a miss; `!` raises `PathMissing` (an Error). `?.m` is unchanged. `^strict` is retired. | 5.7 |
 | Callables | Any callable that accepts one argument; checked when the Path is built; never given context. Regular functions are singular, `^^generator` functions plural. | 5.8 |
 | Dynamic segments | `%k` may be any valid segment and means what the same value means in the constructor. | 5.9 |
-| Traversal | Two protocols, `ListLike` and `MapLike`, replace `IndexRead`/`IndexWrite`. A Node implements both, reached qualified. Map's `.put` becomes `.set`. A Stream is a `ListLike` with size `-1`, consumed as read. | 6 |
+| Traversal | Two protocols, `ListLike` and `MapLike`, replace `IndexRead`/`IndexWrite`. A Node implements both, reached qualified. Map gains `.set`; `.put` stays. A Stream is a `ListLike` with size `-1`, consumed as read. | 6 |
 | First mode | The first result that completes the whole Path. | 7.1 |
 | All mode | A lazy Stream of every result. | 7.2 |
 | Writes | The last selector decides the write. `set`/`update` take a value; `set_with`/`update_with` take `(fn [seg v] ...)`. Delete of a missing child is a no-op. Plural in-place writes are best-effort. | 8 |
@@ -218,7 +218,8 @@ parent Path is read; the last selector names the slot to write.
 ```
 
 A persistent write rebuilds the root along the locations, sharing every
-branch it does not touch:
+branch it does not touch. **Persistent writes are deferred (§12)**; this is
+the design they will follow:
 
 ```
 ($path/set data /users/1/email "ada@new.org")
@@ -338,7 +339,8 @@ It belongs in a "Watch out" next to the existing one in `collections.md`.
 ### 5.3 Int, List of segments, and Range
 
 **Int** reads a position through `ListLike:get`. A negative position counts
-from the end and needs a known size; on a Stream (size `-1`) it raises.
+from the end and needs a known size. An Int on a Stream raises, whatever its
+sign: a Stream is read with `*` or a Range.
 
 **List of segments**: `[0 2]`, `["a" "b"]`, `["id" #"^tag_"]` (plural).
 Union in written order. A List belongs to one family: **positional** (Ints and
@@ -349,8 +351,16 @@ writes alike: elements expand in written order, negatives normalize against
 the parent size, and the first occurrence by concrete index or key wins
 (never by child value). `[2 0 2 1]` selects 2, 0, 1; `[2 ($range 0 4) 1]`
 selects 2, 0, 1, 3. A nested list such as `[0 [1 2]]` raises a `Fault` when
-the Path is built. A List is
-bound first and spliced:
+the Path is built. For a literal Path that is the compile step, so the error
+aborts the file and no `try` around the expression can catch it; a List built
+at run time raises where the Path is built.
+
+Inside `(Path ...)` a List is written literally, and a call or a `%x` inside
+it is evaluated: `(Path "xs" [0 ($range 2 5)])`, `(Path "xs" [0 %k])`. A bare
+Symbol in that List is a name, not a variable (`[0 k]` is the mixed-family
+Fault), so a value is spliced with `%`. Whether a bare Symbol should evaluate,
+as one does at the top level of the constructor, is open (§15). In a slash
+path a List is bound first and spliced:
 
 ```gene
 (let ix [0 2])
@@ -429,7 +439,7 @@ segment. `$path` provides some of the values one can splice:
 | `props` | selector | each prop value, in key order | a Node (props), an instance of a user type (props/fields) |
 | `descendants` | selector | every descendant, depth-first pre-order | walks every `ListLike` and `MapLike`; Str, Bytes, and scalars are leaves |
 | `(head h)` | returns a Predicate | the value if it is a Node whose head is `h` | anything |
-| `(not p)`, `(and p q ...)` | return Predicates | the value if `p` rejects it; if every argument accepts it | anything |
+| `(not p)`, `(and p q ...)`, `(or p q ...)` | return Predicates | the value if `p` rejects it; if every argument accepts it; if any argument accepts it | anything |
 | `(match re)` | transform | the Match of `re` on a Str, else a miss | Str |
 | `(exists? path value)` | function, not a segment | true when `path` finds a value in `value`, even a stored `nil` or `false`; always two arguments | anything |
 
@@ -500,8 +510,8 @@ next branch; in all mode the value is skipped.
 - **Arity is checked at construction.** The plain field type does not check
   it (probed: a stand-in type accepts `(fn [a b] true)`), so
   `$path/Predicate` checks that the callback accepts exactly one argument.
-- **Combinators**: `$path/not` and `$path/and` return Predicates; `$path/and`
-  stops at the first false. `$path/or` can be added the same way if needed.
+- **Combinators**: `$path/not`, `$path/and`, and `$path/or` return Predicates; `$path/and`
+  stops at the first false. `$path/or` stops at the first true.
 - **Type tests**: `(Predicate (fn [x] (match x when (Button) true else
   false)))`; the `match` type pattern works today.
 - A Predicate after a singular step tests that one value. To filter
@@ -544,7 +554,7 @@ x/!                    # a non-nil assertion on a variable
   more precisely (it also rejects a stored `nil`, and it applies where it
   is written).
 - **In writes**, a guard keeps the location, so `?` and `!` are allowed
-  anywhere in a write Path, including a persistent one:
+  anywhere in a write Path (and in a persistent one, once those ship, §12):
   - a `?` in the parent part makes the write conditional: if the parent is
     absent, the write does nothing and returns `nil`:
     `(set session/?/user/last_seen now)`;
@@ -585,8 +595,7 @@ fexprs are not callable segments.
 
 - **Checked when the Path is built.** The constructor, the literal compiler,
   and `%f` splicing check the rule and raise a `Fault` that names the
-  segment: `Path segment 2 (function 'two') must accept one argument; it
-  requires 2`. One shared `acceptsOneArgument` replaces the two copies of
+  segment: `Path segment 2 ((fn)) must accept one argument`. One shared `acceptsOneArgument` replaces the two copies of
   this test today (`replReceiverOnly` and `nativeAcceptsOnePositional`) and
   serves Path building, completion, and the type checker. In the web
   profile, a segment of type `(Callable [T] U)` must accept the current
@@ -719,7 +728,7 @@ including writes, with no Path-specific code.
 | Segment or operation | Uses |
 |---|---|
 | Int | `ListLike:get`; `ListLike:set` to write; a negative position needs `size` |
-| Range, List of Ints | `ListLike:get`; clipping needs `size`; on a Stream a Range reads forward |
+| Range, List of Ints | `ListLike:get`; clipping needs `size`; on a Stream a Range reads forward and a List of Ints raises |
 | name, List of names | `MapLike:get`; `set` and `delete` to write; create also uses `has?` |
 | Regex, `$path/props` | `MapLike:keys`, then `get` |
 | `*`, `$path/children` | `ListLike:get 0, 1, ...` up to `size`, or until exhausted when `size` is `-1` |
@@ -755,11 +764,11 @@ different things: `(node .ListLike:size)` counts body items,
 
 **Stream** is a lazy list of unknown size; `size` returns `-1`.
 
-- Reads consume. Positions count from the start of the Stream: `s/3` pulls
-  and discards items 0 to 2 and returns item 3; reading an earlier position
-  afterwards raises. Nothing is buffered.
-- A Range reads forward up to its stop bound; negative bounds and negative
-  Ints raise.
+- Reads consume; nothing is buffered. An Int raises, whatever its sign:
+  `Stream cannot be indexed through a path; to index each item write
+  ($map stream /1)`.
+- A Range reads forward up to its stop bound and leaves the rest available;
+  negative bounds raise.
 - `*` reads to the end, consuming the Stream.
 - `set`, `insert`, and `delete` raise.
 
@@ -767,16 +776,21 @@ different things: `(node .ListLike:size)` counts body items,
 protocols:
 
 ```gene
-($path/traversal [1 2 3])     # {^list true ^map false ^size 3}
-($path/traversal some_stream) # {^list true ^map false ^size -1}
-($path/traversal {^a 1})      # {^list false ^map true ^size 1}
+($path/traversal [1 2 3])     # {^^list ^!map ^list_size 3}
+($path/traversal some_stream) # {^^list ^!map ^list_size -1}
+($path/traversal {^a 1})      # {^!list ^^map ^map_size 1}
+($path/traversal a_node)      # {^^list ^^map ^list_size 2 ^map_size 1}
 ```
+
+`^list` and `^map` say which views the value has. `^list_size` and
+`^map_size` appear only for a view it has, and are `-1` when unknown. A Node
+has both, with one size each.
 
 **Migration.** `IndexRead` (`size`, `at`) and `IndexWrite` (`put_at`) exist
 today and Paths already use them (probed: a user type implementing `size`
 and `at` gives `g/1`, `d/g/-1`, and `nil` past the end). `ListLike` replaces
 both: `at` becomes `get`, `put_at` becomes `set`; existing impls move over.
-Map's `.put` is renamed to `.set`, matching `MapLike`.
+Map gains `.set`, matching `MapLike`; `.put` stays (Appendix B).
 
 ---
 
@@ -821,10 +835,11 @@ last selector and any trailing guard) and a **last selector** (§3.5).
 
 - **The parent must exist.** A parent that is a miss raises `PathMissing`,
   unless a `?` in the parent part makes the write a no-op. A parent of the
-  wrong kind raises the same `Fault` a read would.
+  wrong kind raises the same `Fault` a read would. A plural parent selector
+  (a Range, a Regex) that selects nothing writes nothing and returns `[]`.
 - **In place**, the last selector must be a selector; earlier segments may
   be anything, since only the final parent is mutated.
-- **Persistent**, every segment must be a selector or a guard, since the
+- **Persistent** (deferred, §12), every segment must be a selector or a guard, since the
   copy is rebuilt along the locations.
 - In both, no segment may be one of the read-only kinds (§8.6).
 
@@ -846,10 +861,14 @@ Appending to a List is *insert*, a separate operation, deferred.
 
 ### 8.2 Update
 
-- Last selector: an Int or a name. On a List or a Node body, an Int must be
-  in range (negative allowed).
+- Last selector: an Int, a name, or a plural selector (a Range, a List of
+  segments, a Regex). On a List or a Node body, an Int must be in range
+  (negative allowed).
 - The child must exist: a present key (a stored `nil` counts) or an index in
-  range. Otherwise update raises `PathMissing`.
+  range. Otherwise update raises `PathMissing`. Every explicitly named key or
+  position must exist; a Regex that matches nothing is fine and writes nothing
+  (the result is `[]`). A plural update is best-effort (§8.6):
+  `((Path ["a" "zz"]) .update m 5)` writes `a`, then raises for `zz`.
 - It takes the new value; `update_with` (§8.4) computes it from the old one.
 - On a typed Node, the new value goes through the field's boundary check.
 - Returns the new value.
@@ -858,7 +877,9 @@ Appending to a List is *insert*, a separate operation, deferred.
 
 `(set a/b v)` and `$path/set` (today `$assoc_in`) update the child if it
 exists, else create it if the last selector is a name; an Int out of range
-raises. Create and update are its strict halves; `set_with` (§8.4) is its
+raises. Through a plural selector it creates explicitly named keys that are
+absent and writes a Regex only over the keys that already match. Create and
+update are its strict halves; `set_with` (§8.4) is its
 computed form.
 
 ### 8.4 Computing the new value: `update_with` and `set_with`
@@ -873,9 +894,12 @@ old one, use the `_with` forms, which always call:
 | upsert: create or update | `$path/set`, `.set`, `(set p v)` | `$path/set_with`, `.set_with` |
 
 ```gene
-($path/update_with root p (fn [seg v] new_value))   # persistent: returns the new root
+($path/update_with root p (fn [seg v] new_value))   # persistent (deferred, §12): returns the new root
 (p .set_with root (fn [seg v] new_value))           # in place: returns the value written
 ```
+
+The in-place messages ship; the `$path/` forms are deferred with persistent
+writes and will follow the same rules.
 
 **The callback** is `(fn [seg v] ...)` and returns the value to store.
 
@@ -915,9 +939,10 @@ Not adopted:
 - **A named argument, `(p .update data ^with f)`.** It hides the difference
   in an option instead of the name.
 
-Today's `$update_in` is already an upsert whose one-argument callback gets
+When persistent writes ship, `$update_in` moves onto `$path/set_with`; until
+then it keeps today's one-argument behavior. It is already an upsert whose one-argument callback gets
 `nil` for a missing child (probed: `($update_in {^a {}} /a/b f)` writes
-`b`). Its deprecated alias therefore maps to `$path/set_with`, wrapping `f`
+`b`). Its alias will therefore map to `$path/set_with`, wrapping `f`
 as `(fn [_ v] (f v))`. The book's
 `($update_in v /a/b (fn [x] (+ x 10)))` becomes
 `($path/set_with v /a/b (fn [_ x] (+ x 10)))`.
@@ -928,11 +953,12 @@ as `(fn [_ v] (f v))`. The book's
 - Positions are removed through `ListLike:delete`; later items shift down.
   Delete follows the same traversal order as every other operation: there is
   no automatic descending sort. Removals apply immediately in path order,
-  each re-bounds-checked against the list as the last removal left it. So
-  `[0 1]` removes old items 0 and 2; `[1 0]` removes the first two.
+  each re-bounds-checked against the list as the last removal left it.
 - A final Range, or a final List with more than one position, raises a
   `Fault` unless the call passes `^^allow_shift`. A single position, named
-  lists, and positions in a non-final selector need no option.
+  lists, and positions in a non-final selector need no option. With the
+  option, `[0 1]` removes old items 0 and 2 (position 1 of what is left) and
+  `[1 0]` removes the first two.
 - With `^^allow_shift` the caller orders positions descending, or supplies a
   reversed Range. Index shifting and mutation through shared containers are
   known limitations: no global mutation planning, no alias tracking; the
@@ -943,7 +969,9 @@ as `(fn [_ v] (f v))`. The book's
 - On a typed Node, removing a required field or a fixed positional body
   item fails validation; removing an optional field is fine.
 - Returns the removed value for a singular last selector, or a List of
-  removed values in path order for a plural one.
+  removed values in path order for a plural one. A position or key that was
+  absent contributes `nil`: `((Path [3 9 0]) .delete [10 20 30 40]
+  ^^allow_shift)` answers `[40 nil 10]`.
 
 ### 8.6 Plural writes and read-only segments
 
@@ -984,15 +1012,15 @@ a replacement:
 
 ### 8.7 In place and persistent
 
-| | in place (mutates) | persistent (new root) |
+| | in place (mutates) | persistent (new root; deferred, §12) |
 |---|---|---|
-| spelling | `(set p v)` and Path messages *(proposed)*: `.create`, `.update`, `.set`, `.update_with`, `.set_with`, `.delete` | `$path/set`, `$path/update`, `$path/set_with`, `$path/update_with`, `$path/delete` |
+| spelling | `(set p v)` and the Path messages `.create`, `.update`, `.set`, `.update_with`, `.set_with`, `.delete` | `$path/set`, `$path/update`, `$path/set_with`, `$path/update_with`, `$path/delete` |
 | segments before the last selector | anything except read-only kinds | selectors and guards, except read-only kinds |
 | frozen root or containers | raises `cannot mutate immutable ...` | works |
 | plural failure | best-effort | no new root |
 | returns | the value written or removed | the new root |
 
-> **Watch out (for the book):** `$path/set` returns a new root and leaves
+> **Watch out (for the book, once persistent writes ship):** `$path/set` returns a new root and leaves
 > its input alone, while the `set` special form, `(set a/b v)`, mutates in
 > place. Same word, opposite effect; the `$path/` prefix is the signal.
 
@@ -1014,19 +1042,24 @@ which are transforms.
 - Write body items through Int segments on the Node itself, `(set task/0 x)`,
   `($path/set task /0 x)`; write props through names.
 - Replace the head with a new Node message, `(node .set_head x)`. It changes
-  the node in place; on a typed node it goes through the same validation as
-  construction. Replacing the meta is not a Path operation.
-- `$path/set`, `$path/update`, and `$path/delete` no longer treat `/head`,
+  the node in place, and only on a plain Node with a plain head. A typed
+  record keeps its type for life, and a Type on either side raises a
+  `Fault`; to convert, build a fresh value through the destination
+  constructor. Replacing the meta is not a Path operation.
+- When persistent writes ship (§12), `$path/set`, `$path/update`, and
+  `$path/delete` will not treat `/head`,
   `/props`, `/body`, or `/meta` as anatomy. The two spec tests that use
   `($assoc_in ... /head T)` (`tests/spec_runner.nim` lines 4903 and 5074)
-  move to `.set_head`, on a copy where they relied on the input staying
+  will move to `.set_head`, on a copy where they relied on the input staying
   unchanged.
 
 ---
 
 ## 9. Worked examples
 
-These examples use the design, not today's runtime. Each code block starts
+These examples use the design. Queries and in-place writes run today; the
+`$path/` persistent forms are deferred (§12) and marked as such. Each code
+block starts
 from this `data`; the in-place writes in one block do not carry into the
 next.
 
@@ -1088,7 +1121,7 @@ data/users/1/roles/.size          # => 1            (a message transform)
 # in place
 (set data/users/1/email "ada@new.org")             # set: updates the existing key
 (set data/users/0/email "grace@x.org")             # set: creates the missing key
-(/users/2/email .update data "linus@z.org")        # strict update (proposed message)
+(/users/2/email .update data "linus@z.org")        # strict update
 (/users/0/phone .update data "555")                # raises PathMissing: no such key
 (/users/1/email .create data "a@b.c")              # raises PathExists
 (set data/users/0/phone/! "555")                   # raises PathMissing: guard after the last selector
@@ -1109,7 +1142,7 @@ data/users/1/roles/.size          # => 1            (a message transform)
 (set data/users/%every/active true)                # every user gets ^active true
 (set data/config/%db "redacted")                   # every db_ key, best-effort
 
-# persistent: data is left unchanged
+# persistent (deferred, §12): data is left unchanged
 (let data2 ($path/update_with data /users/1/name (fn [_ v] ($str/upper v))))
 data2/users/1/name                                 # => "ADA"
 data/users/1/name                                  # => "Ada"
@@ -1122,14 +1155,14 @@ data/users/1/name                                  # => "Ada"
 ### 9.4 Delete
 
 ```gene
-# persistent
+# persistent (deferred, §12)
 (let d1 ($path/delete data /users/0))
 d1/users/0/name                                    # => "Ada"        (later items shift down)
 
 (let d2 ($path/delete data (Path "config" db)))
 d2/config                                          # => {^name "app"}
 
-(let d3 ($path/delete data (Path "users" ($range 0 2))))
+(let d3 ($path/delete data (Path "users" ($range 0 2))))   # the shift rule of §8.5 would apply here too
 ($into ((Path "users" "*" "name") .all d3) [])     # => ["Linus"]
 
 (let d4 ($path/delete data /users/0/phone))        # a missing child: a no-op
@@ -1138,7 +1171,8 @@ d2/config                                          # => {^name "app"}
 # in place
 (/users/0 .delete data)                            # => {^name "Grace" ^roles []}  (the removed value)
 (let firsts [0 1])
-((Path "users" firsts) .delete data)               # a Fault without ^^allow_shift; removes items 0 and 2 with it
+((Path "users" firsts) .delete data)               # a Fault: several positions shift each other
+((Path "users" firsts) .delete data ^^allow_shift)  # removes old items 0 and 2
 ```
 
 ---
@@ -1154,7 +1188,7 @@ d2/config                                          # => {^name "app"}
   `data/a/b` are unchanged.
 - **Operations**: `.first`, `.all`, `.has?` (true when first finds a value,
   ignoring `^default`), and the in-place writes `.create`, `.update`,
-  `.set`, `.update_with`, `.set_with`, `.delete` *(proposed names)*.
+  `.set`, `.update_with`, `.set_with`, `.delete`.
 - **Algebra**: `.segments`, `.size`, `.parent` (all segments but the last),
   `.last`, `.append segment...`, `.concat other`, `.singular?`, and
   `.selector?` (every segment is a selector or a guard and none is a
@@ -1184,10 +1218,13 @@ Every function whose subject is a Path then lives in `$path`:
 | `$dissoc_in` | `$path/delete` |
 | none | `$path/update`, `$path/update_with` (strict: the child must exist) |
 | none | `$path/children`, `props`, `descendants` |
-| none | `$path/Predicate`, `head`, `not`, `and` |
+| none | `$path/Predicate`, `head`, `not`, `and`, `or` |
 | none | `$path/match`, `exists?`, `traversal` |
 
-The old global names stay as deprecated aliases for one migration step.
+`$key` stays beside `$path/as_key`. The rows for `$assoc_in`, `$update_in`,
+`$dissoc_in`, `$path/update`, and `$path/update_with` are the persistent forms
+(deferred, §12): those three globals keep their names and today's behavior
+until they ship, and then become deprecated aliases for one migration step.
 What does not move: `Path` itself (a type, like `List`), the messages on
 Path values, and general collection functions that merely accept a Path as
 a callback (`($map xs /name)`, `$order/sort_by`).
@@ -1202,11 +1239,12 @@ Following AGENTS.md ("Raise typed errors in libraries"):
 |---|---|---|
 | `PathMissing` | Error | a `!` guard on `nil` or a miss; an update target absent; the parent of a write absent |
 | `PathExists` | Error | create on a present key |
-| wrong-shape Faults | Fault | a name on an Int; an Int on a Map; an undeclared field; `*` or an Int on a Str; a Regex on a Str; a negative position on a Stream; a transform as the last segment of a write; a non-selector in a persistent write; a read-only segment in a write; a callable that does not accept one argument; a nested List of segments; an unsupported or deferred segment kind |
+| wrong-shape Faults | Fault | a name on an Int; an Int on a Map; an undeclared field; `*` or an Int on a Str; a Regex on a Str; a negative position on a Stream; a transform as the last segment of a write; a non-selector in a persistent write; a read-only segment in a write; a callable that does not accept one argument; a nested List of segments; a List that mixes positions with names; a Regex in a create; a delete through a final Range or several positions without `^^allow_shift`; an unsupported or deferred segment kind |
 
-Both errors carry `^path` (the whole Path) and `^at` (the position of the
-failing segment) as well as the segment, so a caller can report "missing at
-`users/3/email`".
+`PathMissing` carries `^path` (the whole Path), `^at` (the 0-based index of
+the failing segment in `.segments`), and `^found` (`"nil"` or `"missing"`).
+Messages count segments from 1, so `^at 3` prints as "segment 4". `PathExists`
+carries `^path` and `^key`.
 
 ---
 
@@ -1236,7 +1274,8 @@ failing segment) as well as the segment, so a caller can report "missing at
   `$assoc_in`/`$update_in`/`$dissoc_in` onto them, delete of List elements
   through `$dissoc_in`, and removing the head/props/body/meta anatomy
   special case from those three functions (Appendix A defects 3 and 4; the
-  two spec tests move to `.set_head` then). Until then the three functions
+  two spec tests move to `.set_head` then), and whether `$path/delete`
+  takes `^^allow_shift` for a final Range (it should, as in §8.5). Until then the three functions
   keep today's behavior and their global names.
 - **`^default` on `set_with`**, passed to the callback in place of `nil`
   for a missing child: `(... (fn [_ n] (+ n 1)) ^default 0)`. A separate
@@ -1265,8 +1304,9 @@ children). Adopted: separate child and attribute axes (`*`/`children` and
 `props`); the element-name test (`$path/head`); descendant in document
 order (`descendants`); existence tests (`$path/exists?`); flat sequences and
 per-child steps; an empty result for a miss and an error for a wrong step.
-Not adopted: the embedded expression language, reverse axes, deduplicated
-unions.
+Not adopted: the embedded expression language, reverse axes, and XPath's
+node-identity dedupe of unions (a List segment drops a repeated position or
+key within one selector, §5.3, and never compares child values).
 
 **XSLT**: the identity transform plus overrides is a bulk rewrite over
 `descendants`, chosen bottom-up and deferred with writes through
@@ -1321,7 +1361,7 @@ and `$path/match` covers matching string values.
    leaves, as they are today.
 6. **Traversal protocols**: `ListLike` (with `insert` and `delete`) and
    `MapLike` (with `keys`); replace `IndexRead` and `IndexWrite` and migrate
-   their impls; rename Map's `.put` to `.set`; implement the protocols for
+   their impls; add Map's `.set` (`.put` stays); implement the protocols for
    the built-in values, including Node (qualified only) and Stream (size
    `-1`, consuming reads); route every segment kind through them;
    `$path/traversal`. Add `^^include_start`/`^^include_end` to `$range` and
@@ -1349,11 +1389,9 @@ Later, outside this work: retire the global functions `$chars`,
 
 Small points the owner has not confirmed; each has a proposed default.
 
-- **In-place write messages on Path**: `(p .create data v)`,
-  `(p .update data v)`, `(p .set data v)`, `(p .delete data)`,
-  `(p .update_with data f)`, `(p .set_with data f)`.
-- **`$path/traversal` for a Node**, which has two sizes: proposed
-  `{^list true ^map true ^list_size 2 ^map_size 1}`.
+- **Symbols in a literal List segment.** `(Path [0 k])` reads `k` as the
+  name `"k"`, while `(Path k)` evaluates `k`; `[0 %k]` splices. Whether a bare
+  Symbol in a List should evaluate like a top-level argument is undecided.
 - **Whether a Path value stays node-shaped** (`(Path ...)` as data), which
   macros and serde pattern-match on today.
 - **The open-end idiom** relies on `-1` counting from the end inside a
@@ -1468,12 +1506,20 @@ the design as agreed; this appendix wins where it disagrees with them.
   highest-first, and gated by `^^allow_shift`; List segments are one family
   (checked when the Path is built, literal ones at compile time); first
   occurrence wins for duplicate positions/keys on reads and writes;
-  `.create` refuses a Regex; a write through a plural selector with no
-  parents writes nothing; a `($range ...)` or `%x` element inside a literal
+  `.create` refuses a Regex anywhere in the Path (§8.1); a write through a
+  plural selector with no parents writes nothing; a `($range ...)` or `%x` element inside a literal
   List segment is evaluated, so `(Path [0 ($range 2 5)])` works; `.set_head`
   only renames a plain Node's head; a Range carries `^!include_start` as
   `startExcluded`.
-
+- **Messages and fields.** `^at` is the 0-based index of the segment in
+  `.segments`; messages count from 1. `PathExists` carries `^path` and
+  `^key`. `$path/traversal` answers `{^^list ^!map ^list_size 3}`. An Int on
+  a Stream always raises. `$path/or` shipped with `not` and `and`. A delete
+  answers `nil` for a position or key that was absent.
+- **Compile-time Path errors.** A literal Path with a mixed or nested List
+  fails when the file compiles, so a `try` cannot catch it; the specs build
+  such Paths from a bound value (`(Path %mixed)`).
+- **Symbols in a List literal** are names, not variables (§15).
 - **Map `.put` is kept.** `.set` is added as the new name, but `.put` has
   about 2,400 uses in the repository, so retiring it is a separate migration.
 - **`ListLike:size` of `-1` (unknown) is not supported for a user type.** The

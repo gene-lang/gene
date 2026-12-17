@@ -12,6 +12,7 @@ demonstrate.
 | [fibonacci.gene](fibonacci.gene) | Recursive functions. |
 | [style_guide.gene](style_guide.gene) | Canonical Gene style. |
 | [pipeline.gene](pipeline.gene) | `->` and `=>` value pipelines. |
+| [path.gene](path.gene) | Paths: reading one or all values, guards, filters, in-place writes, `update_with`/`set_with`, delete, and code as data. |
 | [nil_void_demo.gene](nil_void_demo.gene) | Optional arguments, missing fields, and `nil`. |
 | [protocol_demo.gene](protocol_demo.gene) | Types, protocols, messages, inheritance, and `Self`. |
 | [error_handling.gene](error_handling.gene) | Typed errors and recovery. |
