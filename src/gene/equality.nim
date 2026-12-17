@@ -106,7 +106,8 @@ proc containerBodyEqual(a, b: Value): bool =
   of vkRegex:  a.regexPattern == b.regexPattern and a.regexFlags == b.regexFlags
   of vkRange:
     a.rangeStart == b.rangeStart and a.rangeStop == b.rangeStop and
-      a.rangeStep == b.rangeStep and a.rangeInclusive == b.rangeInclusive
+      a.rangeStep == b.rangeStep and a.rangeInclusive == b.rangeInclusive and
+      a.rangeStartExcluded == b.rangeStartExcluded
   of vkDate:
     a.dateYear == b.dateYear and a.dateMonth == b.dateMonth and
       a.dateDay == b.dateDay
@@ -239,6 +240,7 @@ proc hash*(v: Value): Hash =
     h = h !& hash(v.rangeStop)
     h = h !& hash(v.rangeStep)
     h = h !& hash(v.rangeInclusive)
+    h = h !& hash(v.rangeStartExcluded)
   of vkDate:
     h = h !& hash(v.dateYear)
     h = h !& hash(v.dateMonth)

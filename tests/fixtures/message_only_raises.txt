@@ -29,8 +29,8 @@
 # 266	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
-# 63	src/gene/types.nim
-# 828	src/gene/vm.nim
+# 64	src/gene/types.nim
+# 827	src/gene/vm.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -1241,6 +1241,7 @@ src/gene/types.nim	managed upgrade requires a managed Actor
 src/gene/types.nim	node body index out of range: 
 src/gene/types.nim	node body index out of range: 
 src/gene/types.nim	protocol ^inherit entries must be protocols
+src/gene/types.nim	range start overflows with ^!include_start
 src/gene/types.nim	range step must not be zero
 src/gene/types.nim	task result is not ready
 src/gene/types.nim	task result was released
@@ -1953,7 +1954,6 @@ src/gene/vm.nim	quasiquote produced more than one direct '_' pipeline slot
 src/gene/vm.nim	range ^
 src/gene/vm.nim	range expects 2..3 arguments, got 
 src/gene/vm.nim	range got unexpected named argument: 
-src/gene/vm.nim	range start overflows with ^!include_start
 src/gene/vm.nim	read_all ^locs expects Bool
 src/gene/vm.nim	read_all got unexpected named argument: 
 src/gene/vm.nim	read_one expects one form, got 

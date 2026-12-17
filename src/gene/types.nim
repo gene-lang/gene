@@ -5676,6 +5676,10 @@ proc rangeInclusive*(v: Value): bool =
 proc rangeStartExcluded*(v: Value): bool =
   v.rangeData.startExcluded
 
+proc rangeOriginalStart*(v: Value): int64 =
+  ## Paths resolve relative bounds before skipping the first position.
+  if v.rangeStartExcluded: v.rangeStart - v.rangeStep else: v.rangeStart
+
 proc dateData(v: Value): DateData =
   if v.tagOf != OBJECT_TAG or objData(v).objKind != okDate:
     raise newException(FieldDefect, "value is not a Date")
@@ -8956,7 +8960,15 @@ proc newRange*(start, stop: int64, step: int64 = 1,
                inclusive = false, startExcluded = false): Value =
   if step == 0:
     raise newException(GeneError, "range step must not be zero")
-  boxObject(RangeData(objKind: okRange, start: start, stop: stop,
+  # Both the constructor and serde supply the original bound. Numeric
+  # iteration starts one step later when that bound is excluded.
+  var first = start
+  if startExcluded:
+    if (step > 0 and start > high(int64) - step) or
+        (step < 0 and start < low(int64) - step):
+      raise newException(GeneError, "range start overflows with ^!include_start")
+    first += step
+  boxObject(RangeData(objKind: okRange, start: first, stop: stop,
                       step: step, inclusive: inclusive,
                       startExcluded: startExcluded))
 

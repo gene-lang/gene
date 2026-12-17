@@ -5800,18 +5800,11 @@ proc biRange(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
       else:
         raise newException(GeneError,
           "range got unexpected named argument: " & name)
-  var start = requireInt64("range start", args[0])
+  let start = requireInt64("range start", args[0])
   let stop = requireInt64("range stop", args[1])
   let step =
     if args.len >= 3: requireInt64("range step", args[2])
     else: 1'i64
-  if not includeStart:
-    # An Int range steps by whole positions, so skipping the start begins one
-    # step later.
-    if (step > 0 and start > high(int64) - step) or
-        (step < 0 and start < low(int64) - step):
-      raise newException(GeneError, "range start overflows with ^!include_start")
-    start += step
   newRange(start, stop, step, includeEnd, startExcluded = not includeStart)
 
 proc unsignedDistanceGreater(a, b: int64): uint64 =
@@ -23186,6 +23179,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             rejectCallerEnvEscape("node body construction", value)
           for _, value in meta:
             rejectCallerEnvEscape("node meta construction", value)
+          if inst[].flag:
+            # A Path with properties uses the node builder for its props.
+            # Leave quoted Nodes whose head happens to be Path alone.
+            validatePathSegments(body)
           spush newNode(head, props = props, body = body, meta = meta,
                             immutable = proto.immutable)
         of opMakePipeline:

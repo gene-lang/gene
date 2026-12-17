@@ -373,8 +373,8 @@ step of 0 selects nothing.
 ($range 0 -1 ^!include_start ^^include_end)    # all but the first
 ```
 
-On a Stream, a Range reads forward up to its stop bound; negative bounds
-raise.
+On a Stream, a Range reads forward up to its stop bound and leaves the
+remainder available on normal completion. Negative bounds raise.
 
 ### 5.4 Regex: keys that match a pattern
 
@@ -830,7 +830,10 @@ last selector and any trailing guard) and a **last selector** (§3.5).
 
 ### 8.1 Create
 
-- Last selector: a name only. Create is defined for key:value containers:
+- A Regex anywhere in the Path, including a List of parent selectors, raises
+  a `Fault` before any mutation.
+- The last selector must be a name or a List of names. Create works on
+  key:value containers:
   Map entries, Node props, instance fields.
 - The key must be absent. If it is present, even holding `nil`, create
   raises `PathExists`.
@@ -930,14 +933,12 @@ as `(fn [_ v] (f v))`. The book's
 - A final Range, or a final List with more than one position, raises a
   `Fault` unless the call passes `^^allow_shift`. A single position, named
   lists, and positions in a non-final selector need no option.
-- `.create` through a selector holding a Regex is a `Fault` (a Regex names no
-  key).
 - With `^^allow_shift` the caller orders positions descending, or supplies a
   reversed Range. Index shifting and mutation through shared containers are
   known limitations: no global mutation planning, no alias tracking; the
   current bounds are checked before each removal.
-- Names and Regex matches are removed through `MapLike:delete`. On a Node,
-  one List may mix Ints (body) and names (props).
+- Names and Regex matches are removed through `MapLike:delete`. A Node
+  supports both selector families in separate Lists.
 - **A missing child is a no-op.**
 - On a typed Node, removing a required field or a fixed positional body
   item fails validation; removing an optional field is fine.
@@ -1458,7 +1459,7 @@ the design as agreed; this appendix wins where it disagrees with them.
   `fs/path.doc.gene` documents `$fs/path`; `root.doc.gene` documents `$range`,
   `ListLike`, `MapLike`, `PathMissing`, and `PathExists`; `str.doc.gene`
   documents `$str/chars`, `graphemes`, and `bytes`.
-- **Tests**: `tests/stdlib/path_spec.gene` (83 examples: query one, query all,
+- **Tests**: `tests/stdlib/path_spec.gene` (91 examples: query one, query all,
   update, delete, guards, protocols, text segments).
 
 **Differences from the text above**

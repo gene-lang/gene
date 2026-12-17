@@ -8036,9 +8036,13 @@ proc serdeEmit(w: var SerdeWriter, v: Value) =
   of vkDuration:
     w.sb.add "(serde_duration " & $v.durationMicroseconds & ")"
   of vkRange:
-    w.sb.add "(serde_range " & $v.rangeStart & " " & $v.rangeStop & " " &
+    # Keep the four-field encoding for ordinary Ranges. The optional fifth
+    # field excludes the written start, including when it is relative.
+    w.sb.add "(serde_range " & $v.rangeOriginalStart & " " & $v.rangeStop & " " &
              $v.rangeStep & " " &
-             (if v.rangeInclusive: "true" else: "false") & ")"
+             (if v.rangeInclusive: "true" else: "false")
+    if v.rangeStartExcluded: w.sb.add " true"
+    w.sb.add ')'
   of vkSet:
     serdeEnterContainer(w, v)
     w.sb.add "(serde_set"
@@ -8651,16 +8655,19 @@ proc serdeDecodeControl(r: var SerdeReader, v: Value, tag: string,
       discard r.path.pop()
     newSet(items)
   of "serde_range":
-    serdeBodyLen(r, v, tag, 4)
+    serdeBodyLen(r, v, tag, if v.body.len == 5: 5 else: 4)
     for i in 0 .. 2:
       if v.body[i].kind != vkInt:
         raiseSerdeError(r.scope, "serde_range expects Int bounds", r.path)
     if v.body[3].kind != vkBool:
       raiseSerdeError(r.scope, "serde_range expects a Bool inclusive flag",
                       r.path)
+    if v.body.len == 5 and v.body[4].kind != vkBool:
+      raiseSerdeError(r.scope, "serde_range expects a Bool start exclusion flag",
+                      r.path)
     try:
       newRange(v.body[0].intVal, v.body[1].intVal, v.body[2].intVal,
-               v.body[3].boolVal)
+               v.body[3].boolVal, startExcluded = v.body.len == 5 and v.body[4].boolVal)
     except GeneError as e:
       raiseSerdeError(r.scope, "serde_range: " & e.msg, r.path)
       NIL

@@ -7716,8 +7716,9 @@ proc compileSelector(c: var Compiler, node: Value) =
         part.kind == vkNode or part.listHasComputedItem:
       dynamic = true
       break
-  if not dynamic and node.props.len == 0:
+  if not dynamic:
     if pathBuildCheck != nil: pathBuildCheck(parts)
+  if not dynamic and node.props.len == 0:
     c.emitConst selectorLiteral(parts, node.props)
     return
 
@@ -7754,7 +7755,7 @@ proc compileSelector(c: var Compiler, node: Value) =
       c.emitConst part
   let idx = c.chunk.addNodeBuild(NodeBuildProto(propNames: propNames,
                                                 bodyCount: parts.len))
-  discard c.emit(opMakeNode, idx)
+  discard c.emit(opMakeNode, idx, flag = true) # validate the constructed Path
 
 proc compileSelectorParts(c: var Compiler, parts: openArray[Value]) =
   var body = newSeq[Value](parts.len)

@@ -219,6 +219,7 @@ type
     index: int64     ## a non-negative position, when not a miss
     key: string      ## the name, for a key target
     raw: string      ## the position as written, for a miss's message
+    hashEntry: int   ## entry offset for a HashMap, whose keys retain their type
 
 proc isIndexedValue(v: Value): bool =
   v.kind == vkNode and v.isIndexedNode
@@ -239,59 +240,42 @@ proc containerSize(parent: Value): int64 =
     if parent.isIndexedValue: parent.indexedSize else: int64(parent.body.len)
   else: -1
 
-proc indexTarget(parent, raw: Value): PathTarget =
+proc indexTarget(size: int64, raw: Value): PathTarget =
   ## A position as a target, normalized the way a read normalizes it: negative
   ## counts from the end, a whole Float is its Int, and anything else that does
   ## not name an item is a miss.
-  let size = containerSize(parent)
-  if size < 0:
-    raisePathNotIndexable(parent, raw)
   let n = normalizeNumericIndex(raw, newInt(size), false)
   if n.isMissing:
     return PathTarget(isIndex: true, miss: true, raw: raw.print())
-  PathTarget(isIndex: true, index: n.intVal, raw: raw.print())
-
-proc declaredFieldNames(typ: Value): seq[string] =
-  if typ.kind != vkType or typ.isEnumType: return
-  for field in typ.typeFields: result.add field.name
+  PathTarget(isIndex: true, index: n.intVal)
 
 proc visibleMapLikeKeys(node: Value): seq[string] =
   ## The entries a Path sees in a user `MapLike`: the protocol's keys without
   ## the type's declared fields, which are its storage, not its entries.
-  let declared = declaredFieldNames(node.head)
+  var seen = initHashSet[string]()
+  for field in node.head.typeFields: seen.incl field.name
   for key in node.mapLikeKeys:
-    if key notin declared and key notin result: result.add key
+    if not seen.containsOrIncl(key): result.add key
 
-proc regexKeys(parent: Value, re: Value): seq[string] =
-  ## The keys of `parent` that `re` matches, in entry order.
-  template take(key: string) =
-    if regexFindBounds(re, key, 0).found: result.add key
-  case parent.kind
-  of vkNil:
-    discard
-  of vkMap:
-    for key, _ in parent.mapEntries: take(key)
-  of vkNode:
-    if parent.isMapLikeNode:
-      for key in parent.visibleMapLikeKeys: take(key)
-    else:
-      for key, _ in parent.props: take(key)
-  of vkHashMap:
-    for entry in parent.hashMapEntries:
-      if entry.key.kind == vkString: take(entry.key.strVal)
-  of vkNamespace, vkModule:
-    for name in replMemberNames(parent): take(name)
-  else:
-    raise newException(GeneError,
-      pathTypeLabel(parent) & " has no keys, so a Regex segment cannot select " &
-      "from it; to match a string write ($path/match re)")
+type
+  PathSlice = object
+    pos, stop, step: int64
 
-proc rangeOriginalStart(rng: Value): int64 =
-  ## `^!include_start` advances the start by one step when the Range is built.
-  ## A Path resolves the start the caller wrote, then steps.
-  if rng.rangeStartExcluded: rng.rangeStart - rng.rangeStep else: rng.rangeStart
+  TargetCursor = object
+    ## One selector on one parent. A List opens each alternative only when
+    ## the previous one runs out. Only overlapping alternatives need a set.
+    segment: Value
+    kind: PathSegKind
+    part: int
+    size: int64
+    slice: PathSlice
+    regex: Value
+    keyPos: int
+    keys: seq[string] # protocol and namespace keys have no indexed accessor
+    seenIndexes: HashSet[int64]
+    seenNames: HashSet[string]
 
-proc sliceIndices(rng: Value, n: int64): seq[int64] =
+proc pathSlice(rng: Value, n: int64): PathSlice =
   ## The positions a Range selects among `n` items, by the slice rules of
   ## JSONPath RFC 9535 §2.3.4: negative bounds count from the end, bounds are
   ## clipped to the size, a negative step walks backward, a zero step selects
@@ -313,65 +297,144 @@ proc sliceIndices(rng: Value, n: int64): seq[int64] =
       if stop < high(int64): inc stop
     else:
       if stop > low(int64): dec stop
+  result.step = step
   if step > 0:
-    let lower = min(max(start, 0'i64), n)
-    let upper = min(max(stop, 0'i64), n)
-    var i = lower
-    while i < upper:
-      result.add i
-      if step > high(int64) - i: break
-      i += step
+    result.pos = min(max(start, 0'i64), n)
+    result.stop = min(max(stop, 0'i64), n)
   else:
-    let upper = min(max(start, -1'i64), n - 1)
-    let lower = min(max(stop, -1'i64), n - 1)
-    var i = upper
-    while lower < i:
-      result.add i
-      if i < low(int64) - step: break
-      i += step
+    result.pos = min(max(start, -1'i64), n - 1)
+    result.stop = min(max(stop, -1'i64), n - 1)
 
-proc addTarget(targets: var seq[PathTarget], t: PathTarget) =
-  ## Keep the first occurrence of each position or name, in order.
-  for existing in targets:
-    if existing.isIndex == t.isIndex and existing.miss == t.miss and
-        (if t.miss: existing.raw == t.raw
-         elif t.isIndex: existing.index == t.index
-         else: existing.key == t.key):
-      return
-  targets.add t
+proc nextPosition(s: var PathSlice, t: var PathTarget): bool =
+  if s.step == 0 or (if s.step > 0: s.pos >= s.stop else: s.pos <= s.stop):
+    return false
+  t = PathTarget(isIndex: true, index: s.pos)
+  if s.step > 0 and s.pos > high(int64) - s.step:
+    s.pos = s.stop
+  else:
+    # A selected position is non-negative, so a negative step cannot underflow.
+    s.pos += s.step
+  true
+
+proc startRegex(c: var TargetCursor, parent, re: Value) =
+  c.regex = re
+  c.keyPos = 0
+  case parent.kind
+  of vkMap, vkHashMap: discard
+  of vkNode:
+    if parent.isMapLikeNode: c.keys = parent.visibleMapLikeKeys
+  of vkNamespace, vkModule:
+    c.keys = replMemberNames(parent)
+  else:
+    raise newException(GeneError,
+      pathTypeLabel(parent) & " has no keys, so a Regex segment cannot select " &
+      "from it; to match a string write ($path/match re)")
+
+proc nextRegexTarget(c: var TargetCursor, parent: Value, t: var PathTarget): bool =
+  while true:
+    let i = c.keyPos
+    var key: string
+    if parent.kind == vkMap:
+      if i >= parent.mapEntries.len: return false
+      key = parent.mapEntries.propKeyAtCopy(i)
+    elif parent.kind == vkNode and not parent.isMapLikeNode:
+      if i >= parent.props.len: return false
+      key = parent.props.propKeyAtCopy(i)
+    elif parent.kind == vkHashMap:
+      if i >= parent.hashMapEntries.len: return false
+      let k = parent.hashMapEntries[i].key
+      if k.kind != vkString:
+        inc c.keyPos
+        continue
+      key = k.strVal
+    else:
+      if i >= c.keys.len: return false
+      key = c.keys[i]
+    inc c.keyPos
+    if regexFindBounds(c.regex, key, 0).found:
+      t = PathTarget(key: key, hashEntry: i)
+      return true
+
+proc hashKeyTarget(parent, key: Value): PathTarget =
+  ## Use the actual entry for both lookup and deduplication. An escaped
+  ## Symbol and a Str with the same text can name different entries.
+  beginKeyOperation(parent)
+  defer: endKeyOperation()
+  let entry = if key.isHashStable:
+                findHashMapEntry(parent, key, semanticHash(key))
+              else:
+                findHashMapKey(parent.hashMapEntries, key)
+  PathTarget(hashEntry: entry, miss: entry < 0,
+             key: (if key.kind == vkString: key.strVal else: ""))
+
+proc initTargets(kind: PathSegKind, seg: Value): TargetCursor =
+  TargetCursor(kind: kind, segment: seg, size: -1, regex: NIL)
+
+proc nextCandidate(c: var TargetCursor, parent: Value, t: var PathTarget): bool =
+  while true:
+    if c.slice.nextPosition(t): return true
+    if c.regex.kind == vkRegex:
+      if c.nextRegexTarget(parent, t): return true
+      c.regex = NIL
+    var kind = c.kind
+    var seg = c.segment
+    if kind == pskList:
+      if c.part >= seg.listItems.len: return false
+      seg = seg.listItems[c.part]
+      kind = classifyPathSegment(seg)
+    elif c.part > 0:
+      return false
+    inc c.part
+    case kind
+    of pskInt, pskRange:
+      if c.size < 0:
+        c.size = containerSize(parent)
+        if c.size < 0: raisePathNotIndexable(parent, seg)
+      if kind == pskRange:
+        c.slice = pathSlice(seg, c.size)
+      else:
+        t = indexTarget(c.size, seg)
+        return true
+    of pskKey, pskAsKey:
+      let k = if kind == pskAsKey: seg.body[0] else: seg
+      if parent.kind == vkHashMap:
+        let key = if kind == pskKey and k.kind == vkSymbol: newStr(k.symVal) else: k
+        t = hashKeyTarget(parent, key)
+      elif k.kind in {vkString, vkSymbol}:
+        t = PathTarget(key: k.pathSegText)
+      else:
+        raise newException(GeneError,
+          "a Path through $path/as_key needs a name here, got " & pathTypeLabel(k))
+      return true
+    of pskRegex:
+      c.startRegex(parent, seg)
+    else:
+      raise newException(GeneError,
+        "a Path segment that selects slots must be a name, an Int, a List, a " &
+        "Range, or a Regex, not " & seg.print())
+
+proc nextTarget(c: var TargetCursor, parent: Value, t: var PathTarget): bool =
+  while c.nextCandidate(parent, t):
+    if c.kind != pskList: return true
+    if t.miss and parent.kind == vkHashMap:
+      return true
+    elif t.miss:
+      if not c.seenNames.containsOrIncl(t.raw): return true
+    elif parent.kind == vkHashMap:
+      if not c.seenIndexes.containsOrIncl(int64(t.hashEntry)): return true
+    elif t.isIndex:
+      if not c.seenIndexes.containsOrIncl(t.index): return true
+    elif not c.seenNames.containsOrIncl(t.key):
+      return true
+  false
 
 proc buildTargets(parent: Value, kind: PathSegKind, seg: Value,
                   targets: var seq[PathTarget]) =
-  ## The slots a plural or last selector names in `parent`. A nil parent has
-  ## none. Only positions and names are computed here; values are read when
-  ## the walker pulls them.
-  if parent.kind == vkNil: return
-  case kind
-  of pskInt:
-    targets.addTarget indexTarget(parent, seg)
-  of pskKey:
-    targets.addTarget PathTarget(key: seg.pathSegText)
-  of pskAsKey:
-    let k = seg.body[0]
-    if k.kind notin {vkString, vkSymbol}:
-      raise newException(GeneError,
-        "a Path through $path/as_key needs a name here, got " & pathTypeLabel(k))
-    targets.addTarget PathTarget(key: k.pathSegText)
-  of pskRange:
-    let size = containerSize(parent)
-    if size < 0: raisePathNotIndexable(parent, seg)
-    for i in sliceIndices(seg, size):
-      targets.addTarget PathTarget(isIndex: true, index: i, raw: $i)
-  of pskRegex:
-    for key in regexKeys(parent, seg):
-      targets.addTarget PathTarget(key: key)
-  of pskList:
-    for element in seg.listItems:
-      buildTargets(parent, classifyPathSegment(element), element, targets)
-  else:
-    raise newException(GeneError,
-      "a Path segment that selects slots must be a name, an Int, a List, a " &
-      "Range, or a Regex, not " & seg.print())
+  ## Writes snapshot each parent's slots before mutation can shift them.
+  var cursor = initTargets(kind, seg)
+  var t: PathTarget
+  while cursor.nextTarget(parent, t):
+    targets.add t
 
 proc targetSegment(t: PathTarget): Value =
   if t.isIndex: newInt(t.index) else: newStr(t.key)
@@ -379,6 +442,7 @@ proc targetSegment(t: PathTarget): Value =
 proc targetRead(parent: Value, t: PathTarget): Value =
   ## The value in a slot, or MISSING.
   if t.miss: return MISSING
+  if parent.kind == vkHashMap: return parent.hashMapEntries[t.hashEntry].val
   if t.isIndex: readIndexedValue(parent, newInt(t.index))
   else: staticLookup(parent, newStr(t.key))
 
@@ -418,7 +482,7 @@ type
     start, stop, step, index: int64
     stack: seq[Value]
     seen: HashSet[uint64]
-    targets: seq[PathTarget]
+    targets: TargetCursor
 
   PathFrame = object
     i: int            ## the segment the values below feed into
@@ -523,13 +587,17 @@ proc lazyNext(lz: Lazy, v: var Value): bool =
     v = checkedStreamNext(lz.stream, "Path")
     true
   of lkStreamRange:
+    # A normally exhausted slice leaves its borrowed source resumable.
+    # Detach on the last yield too, since first mode never asks again.
     while lz.index < lz.stop and lz.stream.streamHasNext():
       let item = checkedStreamNext(lz.stream, "Path range")
       let at = lz.index
       inc lz.index
+      if lz.index == lz.stop: lz.stream = NIL
       if at >= lz.start and (at - lz.start) mod lz.step == 0:
         v = item
         return true
+    if lz.index >= lz.stop: lz.stream = NIL
     false
   of lkDescendants:
     if lz.stack.len == 0: return false
@@ -541,14 +609,10 @@ proc lazyNext(lz: Lazy, v: var Value): bool =
       for i in countdown(kids.high, 0): lz.stack.add kids[i]
     true
   of lkTargets:
-    while lz.i < lz.targets.len:
-      let t = lz.targets[lz.i]
-      inc lz.i
-      let found = targetRead(lz.parent, t)
-      if not found.isMissing:
-        v = found
-        return true
-    false
+    var t: PathTarget
+    if not lz.targets.nextTarget(lz.parent, t): return false
+    v = targetRead(lz.parent, t)
+    true
 
 proc childrenLazy(v: Value): Lazy =
   ## `*` and `$path/children`; nil has none.
@@ -585,19 +649,11 @@ proc rangeLazy(v: Value, rng: Value): Lazy =
     if start < 0 or stop < 0 or step <= 0:
       raise newException(GeneError,
         "a Range over a Stream reads forward: its bounds and step must not be negative")
-    if rng.rangeInclusive: inc stop
-    Lazy(kind: lkStreamRange, stream: v,
-         start: (if rng.rangeStartExcluded: start + step else: start),
-         stop: stop, step: step)
+    if rng.rangeInclusive and stop < high(int64): inc stop
+    if rng.rangeStart >= stop: return nil
+    Lazy(kind: lkStreamRange, stream: v, start: rng.rangeStart, stop: stop, step: step)
   else:
-    var targets: seq[PathTarget]
-    buildTargets(v, pskRange, rng, targets)
-    Lazy(kind: lkTargets, parent: v, targets: targets)
-
-proc targetsLazy(v: Value, kind: PathSegKind, seg: Value): Lazy =
-  var targets: seq[PathTarget]
-  buildTargets(v, kind, seg, targets)
-  Lazy(kind: lkTargets, parent: v, targets: targets)
+    Lazy(kind: lkTargets, parent: v, targets: initTargets(pskRange, rng))
 
 proc drainLazy(lz: Lazy, outs: var seq[Value]) =
   if lz == nil: return
@@ -695,7 +751,10 @@ proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
   of pskDescendants:
     lazy = descendantsLazy(v)
   of pskList, pskRegex:
-    lazy = targetsLazy(v, kind, seg)
+    if v.isAbsent:
+      c.missLookahead(i + 1)
+    else:
+      lazy = Lazy(kind: lkTargets, parent: v, targets: initTargets(kind, seg))
   of pskRange:
     lazy = rangeLazy(v, seg)
   of pskNested:
@@ -720,6 +779,11 @@ proc next(c: PathCursor, found: var Value): bool =
       c.frames.setLen(top)
       continue
     let i = c.frames[top].i
+    if lz != nil and lz.kind == lkTargets and v.isMissing:
+      # Empty patterns open no branches. An explicit key or index that
+      # missed is a branch, subject to the same guards as a single lookup.
+      c.missLookahead(i)
+      continue
     if i == c.segs.len:
       found = v
       return true

@@ -150,6 +150,20 @@ you stop pulling:
 # [["Grace" "Ada"] ["ada@x.org"]]
 ```
 
+Alternatives open in order. If the first name answers the query, a later
+Regex never asks the parent for its keys. In a HashMap, an explicit
+`$path/as_key` keeps the exact key even inside a List, so a Symbol and a
+string with the same text can select two different entries.
+
+A forward Range over a Stream leaves the rest available when it reaches
+its stop bound.
+
+```gene runnable
+(let source ([10 20 30] .to_stream))
+[($into ((Path ($range 0 1)) .all source) []) ($into source [])]
+# [[10] [20 30]]
+```
+
 A List, a Range, and a Regex cannot be written inside a slash path. Bind the
 value and splice it with `%`, or build the Path with `Path`:
 
@@ -260,9 +274,9 @@ for a key without raising. A Map's keys are read by message, as in
 `set` writes the value a path reaches. A Path value writes with messages, and
 each says what must already be there:
 
-- `create` adds a key that is absent, and raises `PathExists` otherwise. It
-  needs explicit names: a Regex names no key, so `create` through one is a
-  `Fault`;
+- `create` adds an absent key and raises `PathExists` if it already exists.
+  A Regex anywhere in the Path raises a `Fault` before any write, even in
+  a List that selects parents.
 - `update` replaces a value that is present, and raises `PathMissing`
   otherwise;
 - `set` updates what is present and creates what is absent;
@@ -278,8 +292,10 @@ data
 # {^users [{^name "Grace" ^email "grace@new.org"} {^name "Ada"}]}
 ```
 
-The parent must exist: a write through a missing parent raises
-`PathMissing`, unless a `?` in the parent part makes it do nothing. A guard
+Each explicitly named or indexed parent must exist. A missing parent
+raises `PathMissing` unless a `?` guards it. In a List of alternatives,
+earlier writes remain in place and a guarded miss skips just that branch.
+A Range or Regex with no matches opens no branches. A guard
 after the last segment tests the current value first, so `(set a/b/! v)` only
 overwrites a present value. These writes change the data in place;
 `$assoc_in`, `$update_in`, and `$dissoc_in` ([Collections and

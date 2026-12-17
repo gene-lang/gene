@@ -199,10 +199,12 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
     if not kinds[i].pathKindIsGuard:
       raise newException(GeneError,
         "a write Path must end in a selector, not " & segs[i].print())
-  if op == wopCreate and selectorHasRegex(kinds[last], segs[last]):
-    raise newException(GeneError,
-      "create adds a named key, and a Regex names no key: " & segs[last].print() &
-      "; use set to write the keys it matches")
+  if op == wopCreate:
+    for i, kind in kinds:
+      if selectorHasRegex(kind, segs[i]):
+        raise newException(GeneError,
+          "create adds a named key, and a Regex names no key: " & segs[i].print() &
+          "; use set to write the keys it matches")
   if op == wopDelete and not allowShift and
       selectorShifts(kinds[last], segs[last]):
     raise newException(GeneError,

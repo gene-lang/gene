@@ -443,10 +443,13 @@ proc printBody(v: Value): string =
     sb.add ')'
     sb
   of vkRange:
-    var sb = "(range " & $v.rangeStart & " " & $v.rangeStop
-    if v.rangeStep != 1 or v.rangeInclusive:
+    var sb = "(range " & $v.rangeOriginalStart & " " & $v.rangeStop
+    if v.rangeStep != 1 or (v.rangeInclusive and not v.rangeStartExcluded):
       sb.add " " & $v.rangeStep
-    if v.rangeInclusive:
+    if v.rangeStartExcluded:
+      sb.add " ^!include_start"
+      if v.rangeInclusive: sb.add " ^^include_end"
+    elif v.rangeInclusive:
       sb.add " true"
     sb.add ")"
     sb
