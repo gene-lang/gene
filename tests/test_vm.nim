@@ -3214,6 +3214,19 @@ suite "vm — optimized typed boundaries":
       (try (Pair 1 7) catch TypeFault $err/where)
     """, "\"body field 1 for Pair\""
 
+suite "compiler — Path guard order":
+  test "literal ! cannot follow a plural segment, even across a send":
+    for source in ["data/users/*/email/!", "data/users/*/.size/!", "/users/*/!",
+                   "(set data/users/*/email/! 1)", "(Path [0] \"!\")",
+                   "(Path #\"^a\" \"?\" \"!\")"]:
+      try:
+        discard compileSource(source)
+        fail()
+      except GeneError as error:
+        check BangAfterPluralError in error.msg
+    for source in ["data/users/!/*/email", "data/users/*/email/?", "data/!/0/!"]:
+      discard compileSource(source)
+
 suite "vm — static path instructions":
   test "a simple path or run after a send uses one constant operand":
     for source in ["data/a/0/b/1", "data/.test/0/b"]:

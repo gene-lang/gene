@@ -7705,6 +7705,21 @@ proc compileSelectorList(c: var Compiler, part: Value) =
       c.emitConst item
   discard c.emit(opMakeList, part.listItems.len)
 
+const BangAfterPluralError* = "Path: ! cannot follow a plural segment"
+
+proc checkLiteralGuardOrder(parts: openArray[Value]) =
+  # Check the whole slash path before splitting at sends. The standalone
+  # compiler can also build literal Paths without the VM's pathBuildCheck.
+  var plural = false
+  for part in parts:
+    case part.kind
+    of vkList, vkRange, vkRegex: plural = true
+    of vkSymbol, vkString:
+      let text = if part.kind == vkSymbol: part.symVal else: part.strVal
+      if text == "*": plural = true
+      if plural and text == "!": raise newException(GeneError, BangAfterPluralError)
+    else: discard # Computed segments are checked when the Path is built.
+
 proc compileSelector(c: var Compiler, node: Value) =
   var parts = newSeq[Value](node.body.len)
   for i, part in node.body:
@@ -7718,6 +7733,7 @@ proc compileSelector(c: var Compiler, node: Value) =
       break
   if not dynamic:
     if pathBuildCheck != nil: pathBuildCheck(parts)
+    else: checkLiteralGuardOrder(parts)
   if not dynamic and node.props.len == 0:
     c.emitConst selectorLiteral(parts, node.props)
     return
@@ -7854,6 +7870,7 @@ proc compilePathRun(c: var Compiler, parts: openArray[Value], beforeSend: bool):
 
 proc compilePathSuffix(c: var Compiler, parts: seq[Value], start: int,
                        site: Value) =
+  checkLiteralGuardOrder(parts.toOpenArray(start, parts.high))
   # Static path messages use the ordinary VM call path, so Gene message
   # bodies can suspend without a nested synchronous invocation. A missing
   # lookup stops the path, while a stored or returned nil can receive a send.
@@ -7965,6 +7982,7 @@ proc compileSetPath(c: var Compiler, node: Value) =
     raise newException(GeneError,
       "set path assignment requires a path")
   let parts = target.body
+  checkLiteralGuardOrder(parts.toOpenArray(1, parts.high))
   compileExpr(c, parts[0])
   let index = c.staticPathIndex(parts.toOpenArray(1, parts.high))
   if index >= 0:

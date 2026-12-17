@@ -210,6 +210,21 @@ path. `?` ends the branch when the value is `nil` or missing. `!` raises
 # ["Ada" nil "nil" "missing"]
 ```
 
+`!` can only check a single value. Put it **before the first plural
+segment**. In `data/users/!/*/email` it checks `users`, not each email.
+An empty List passes that check:
+
+```gene runnable
+(let data {^users []})
+data/users/!/*/email
+# nil
+```
+
+`data/users/*/email/!` is invalid. The same rule applies after a List of
+alternatives, a Range, a Regex, or any other plural segment, even if it
+selects just one value. A literal violation fails at compile time. A
+computed one raises a `Fault` when the Path is built.
+
 `?` also guards what `?.` cannot: a callable, or a message that would act on
 `nil`. In a plural path it drops absent values, where the plain path keeps a
 stored `nil`. `?.size` is the same as `/?/.size`.
@@ -295,9 +310,10 @@ data
 Each explicitly named or indexed parent must exist. A missing parent
 raises `PathMissing` unless a `?` guards it. In a List of alternatives,
 earlier writes remain in place and a guarded miss skips just that branch.
-A Range or Regex with no matches opens no branches. A guard
-after the last segment tests the current value first, so `(set a/b/! v)` only
-overwrites a present value. These writes change the data in place;
+A Range or Regex with no matches opens no branches. A trailing guard tests
+the current value first, so `(set a/b/! v)` only overwrites a present,
+non-`nil` value. As in reads, only `?` can follow a plural selector as a
+guard against absence. These writes change the data in place;
 `$assoc_in`, `$update_in`, and `$dissoc_in` ([Collections and
 streams](collections.md)) return a new value instead.
 

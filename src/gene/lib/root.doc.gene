@@ -479,7 +479,7 @@
     nil))
 
 (type PathMissing
-  @doc "The Error a `!` guard raises when the value is `nil` or missing, and a write raises when a required parent or an `update` target is absent. It carries `^path`, `^at`, and `^found`."
+  @doc "The Error a `!` guard raises when the value is `nil` or missing, and a write raises when a required parent or an `update` target is absent. It carries `^path`, `^at`, and `^found`. A `!` after a plural segment is an invalid Path, not a `PathMissing` error."
   @see ["book/names/guards_and_filters"]
   @for "gene/PathMissing"
   nil)

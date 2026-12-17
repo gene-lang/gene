@@ -47,7 +47,7 @@ Appendix B: implementation status
 | Bytes | A single value, a leaf, as today. Bytes are read with `$binary/get`, `$binary/slice`, `$binary/to_list`. | 5.10 |
 | `*` | Sugar for `$path/children`: every child of a Node (body), List, Stream, or an instance whose type implements `ListLike`. No generic wildcard. | 5.5 |
 | Filtering | `$path/Predicate`, built as `(Predicate f)` with `f : (fn [arg] : Bool)`; combined with `$path/not` and `$path/and`. A guard. | 5.6 |
-| Guards | `?` stops quietly on `nil` or a miss; `!` raises `PathMissing` (an Error). `?.m` is unchanged. `^strict` is retired. | 5.7 |
+| Guards | `?` stops quietly on `nil` or a miss. `!` raises `PathMissing` and may occur only before the first plural segment. `?.m` is unchanged. `^strict` is retired. | 5.7 |
 | Callables | Any callable that accepts one argument; checked when the Path is built; never given context. Regular functions are singular, `^^generator` functions plural. | 5.8 |
 | Dynamic segments | `%k` may be any valid segment and means what the same value means in the constructor. | 5.9 |
 | Traversal | Two protocols, `ListLike` and `MapLike`, replace `IndexRead`/`IndexWrite`. A Node implements both, reached qualified. Map gains `.set`; `.put` stays. A Stream is a `ListLike` with size `-1`, consumed as read. | 6 |
@@ -548,13 +548,19 @@ x/!                    # a non-nil assertion on a variable
 - **`!` raises `PathMissing`, an Error**, carrying `^path`, `^at` (the
   position of the `!`), and `^found` (`nil` or missing). It is an Error,
   not a Fault, because the usual case is outside data (JSON, config) that a
-  caller wants to handle. `!` raises even when `^default` is set. In first
-  mode, branches after the first success are never checked.
-- **`^strict` is retired**; `!` after the relevant segments says the same,
-  more precisely (it also rejects a stored `nil`, and it applies where it
-  is written).
-- **In writes**, a guard keeps the location, so `?` and `!` are allowed
-  anywhere in a write Path (and in a persistent one, once those ship, §12):
+  caller wants to handle. `!` raises even when `^default` is set.
+- **`!` may not follow a plural segment.** It asserts that one value is
+  present, not that some or every branch matches. `data/users/!/*/email`
+  requires `users` to exist and be non-`nil`; an empty List is fine.
+  `data/users/*/email/!` is invalid. Use `data/users/*/email/?` to skip
+  missing or `nil` emails.
+  - Plurality follows the segment kind (§3.3), not the number of matches.
+    Even a one-element List of alternatives or an empty Range is plural.
+  - The rule applies across messages, nested Paths, `.append` and `.concat`.
+    A `?` does not reset it. Literal violations fail at compile time;
+    computed violations raise a `Fault` when the Path is built, before traversal.
+- **`^strict` is retired.** Use `!` on the singular part of the Path.
+- **In writes**, a guard keeps the location. The same ordering rule applies:
   - a `?` in the parent part makes the write conditional: if the parent is
     absent, the write does nothing and returns `nil`:
     `(set session/?/user/last_seen now)`;
@@ -804,8 +810,8 @@ written order: depth-first, left to right through each plural segment
 evaluated.
 
 - A miss drops only its own branch; the search continues with the next.
-- No result gives `^default`, or `nil` if none is set. To raise instead,
-  end the Path with `!`.
+- No result gives `^default`, or `nil` if none is set. To test whether a
+  plural Path found a result, use `.has?` (§10.1), not a trailing `!`.
 - A singular Path keeps today's fast path: no Stream, no allocation.
 
 ### 7.2 All
@@ -1465,7 +1471,8 @@ the design as agreed; this appendix wins where it disagrees with them.
   starting with `.` are not keys. A List of segments, a Range, a Regex, a
   Predicate, callables (a `^^generator` function is plural), nested Paths,
   held messages, call stages, and `$path/match` all work.
-- **Guards** (§5.7): `?` and `!`. `!` raises `PathMissing`, now an `Error`
+- **Guards** (§5.7): `?` is allowed anywhere; `!` may not follow a plural
+  segment. A failed `!` assertion raises `PathMissing`, an `Error`
   carrying `^path`, `^at`, `^found`. `^strict` is retired and raises.
 - **Query modes** (§7): the default answers the first result that completes
   the Path; `.all` answers a lazy Stream; `.has?` and `$path/exists?` test for

@@ -138,10 +138,14 @@ proc flattenPathSegments(body: openArray[Value], segs: var seq[Value]) =
     else:
       segs.add seg
 
-proc validatePathSegments(body: openArray[Value]) =
-  ## The checks a Path gets when it is built, each naming the segment.
+proc validatePathParts(body: openArray[Value], plural: var bool) =
+  ## Nested Paths splice into the same walk. A plural segment on either
+  ## side of a splice rules out every subsequent assertion.
   for i, seg in body:
     let kind = classifyPathSegment(seg)
+    if kind.pathKindIsPlural: plural = true
+    if plural and kind == pskGuardBang:
+      raise newException(GeneError, BangAfterPluralError)
     case kind
     of pskCallable, pskGenerator:
       if seg.kind == vkFunction and not seg.acceptsOneArgument:
@@ -170,9 +174,13 @@ proc validatePathSegments(body: openArray[Value]) =
           "(Ints, Ranges) or all names (Strs, Symbols, Regexes), not both: " &
           seg.print())
     of pskNested:
-      validatePathSegments(seg.body)
+      validatePathParts(seg.body, plural)
     else:
       discard
+
+proc validatePathSegments(body: openArray[Value]) =
+  var plural = false
+  validatePathParts(body, plural)
 
 proc raisePathMissingAt(path: Value, at: int, found: string, scope: Scope,
                         detail = "") {.noreturn.} =
@@ -918,6 +926,7 @@ proc biPathConcat(args: openArray[Value]): Value {.nimcall.} =
     raise newException(GeneError, "Path/concat expects two Paths")
   var body = copyItems(args[0].body)
   for seg in args[1].body: body.add seg
+  validatePathSegments(body)
   newPathLike(args[0], body)
 
 proc pathSegmentKinds(path: Value): seq[PathSegKind] =

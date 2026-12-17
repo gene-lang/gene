@@ -47,6 +47,32 @@
     (assert_equal error/found "missing")
     (assert_equal error/at 3))
 
+  (it "allows ! before a plural segment, even when it selects nothing" []
+    (let data (sample))
+    (let empty {^users []})
+    (assert_equal data/users/!/*/email "ada@x.org")
+    (assert_equal empty/users/!/*/email nil)
+    (assert_raises (fn [] data/missing/!/*/email) PathMissing)
+    (assert_equal data/users/*/email/? "ada@x.org"))
+
+  (it "rejects ! after a plural segment when building a dynamic Path" []
+    (fn ^^generator items [x] (yield x))
+    (for segment in ["*" [0] ($range 0 0) #"^a" $path/children $path/props $path/descendants items]
+      (assert_raises (fn [] (Path segment "?" "!")) Fault))
+    (let data (sample))
+    (let many ($range 0 2))
+    (assert_raises (fn [] data/users/%many/email/!) Fault)
+    (assert_raises (fn [] (set data/users/%many/name/! "new")) Fault)
+    (assert_equal data/users/0/name "Grace"))
+
+  (it "checks ! across nested Paths and composition boundaries" []
+    (let many /users/*)
+    (let required /email/!)
+    (assert_raises (fn [] (Path many "!")) Fault)
+    (assert_raises (fn [] (Path "*" required)) Fault)
+    (assert_raises (fn [] (many .append "!")) Fault)
+    (assert_raises (fn [] (many .concat required)) Fault))
+
   (it "treats a stored nil as present for ? but absent for !" []
     (let d {^a nil})
     (assert_equal d/a/? nil)
@@ -663,18 +689,16 @@
     (assert_equal ((Path sym "n") m) 9)
     (assert_equal m/a/n 2))
 
-  (it "distinguishes a missed alternative from an empty pattern" []
+  (it "skips missed alternatives and empty patterns" []
     (let d {^b 2})
     (assert_equal (all_of_path (Path ["a" "b"]) d) [2])
-    (assert_equal (all_of_path (Path ["a" "b"] "?" "!") d) [2])
-    (assert_raises (fn [] ((Path ["a" "b"] "!") d)) PathMissing)
-    (assert_raises (fn [] (all_of_path (Path [0 9] "!") [1])) PathMissing)
-    (assert_equal (all_of_path (Path [#"^z" "b"] "!") d) [2])
-    (assert_equal (all_of_path (Path [($range 1 1) 0] "!") [1]) [1]))
+    (assert_equal (all_of_path (Path ["a" "b"] "?") d) [2])
+    (assert_equal (all_of_path (Path [#"^z" "b"]) d) [2])
+    (assert_equal (all_of_path (Path [($range 1 1) 0]) [1]) [1]))
 
   (it "stops a strict parent walk at the missing key or index" []
     (let d {^a {^x 1} ^b {^x 2}})
-    (assert_raises (fn [] ((Path ["a" "missing" "b"] "!" "x") .delete d)) PathMissing)
+    (assert_raises (fn [] ((Path ["a" "missing" "b"] "x") .delete d)) PathMissing)
     (assert_equal d {^a {} ^b {^x 2}})
     (let xs [{} {}])
     (assert_raises (fn [] ((Path [0 8 1] "x") .set xs 1)) PathMissing)
