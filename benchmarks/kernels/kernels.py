@@ -40,6 +40,17 @@ def bench_map(n):
     total = 0
     for i in range(n): total = total + m[f"k{i % 1000}"]
     return total
+def bench_path_read(n, row):
+    total = 0
+    for i in range(n): total = total + row["field"]
+    return total
+def bench_path_nested_read(n, data):
+    total = 0
+    for i in range(n): total = total + data["child"][0]["field"]
+    return total
+def bench_path_nested_write(n, data):
+    for i in range(n): data["child"][0]["field"] = i
+    return data["child"][0]["field"]
 class Pt:
     __slots__ = ("x", "y")
     def __init__(self, x, y): self.x = x; self.y = y
@@ -117,6 +128,11 @@ t = now(); report("repeat_3M", t, bench_for_range(3000000))
 t = now(); report("list_push_index_1M", t, bench_list(1000000))
 t = now(); report("list_push_for_1M", t, bench_list_for(1000000))
 t = now(); report("map_strkey_500k", t, bench_map(500000))
+data = {"child": [{"field": 7}]}
+row = data["child"][0]
+t = now(); report("path_read_2M", t, bench_path_read(2000000, row))
+t = now(); report("path_nested_read_2M", t, bench_path_nested_read(2000000, data))
+t = now(); report("path_nested_write_2M", t, bench_path_nested_write(2000000, data))
 t = now(); report("field_rw_2M", t, bench_field(2000000))
 t = now(); report("alloc_record_1M", t, bench_alloc(1000000))
 t = now(); report("send_2M", t, bench_send(2000000))

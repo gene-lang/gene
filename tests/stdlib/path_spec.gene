@@ -153,6 +153,23 @@
     (set data/users/0/email "grace@x.org")
     (assert_equal data/users/0/email "grace@x.org"))
 
+  (it "keeps a nested result alive when its parent is replaced" []
+    (let data {^children [{^field [1 2]}]})
+    (let index -1)
+    (let held data/children/%index/field)
+    (set data/children/0 {^field [3]})
+    (set data/children/%index/field/0 4)
+    (assert_equal held [1 2])
+    (assert_equal data/children/0/field [4]))
+
+  (it "preserves guards and missing parents after a list lookup" []
+    (let data {^children [{^field 1}]})
+    (assert_equal data/children/-2/field nil)
+    (assert_raises (fn [] data/children/1/!/field) PathMissing)
+    (assert_raises (fn [] (set data/children/1/field 2)) PathMissing)
+    (assert_equal (set data/children/1/?/field 2) nil)
+    (assert_equal data/children/0/field 1))
+
   (it "updates only what exists" []
     (let data (sample))
     ((Path "users" 2 "email") .update data "linus@z.org")

@@ -7450,19 +7450,48 @@ proc normalizeNumericIndex(segment, size: Value, writing: bool): Value =
     return MISSING
   normalized
 
+proc listIndexBits(target, segment: Value): uint64 {.inline.} =
+  ## Borrow a List item at a small Int index, including from the end.
+  let count = target.listItems.len
+  var index = segment.smallIntVal
+  if index < 0:
+    index = index +% int64(count)
+  if index < 0 or index >= int64(count):
+    return MISSING.bits
+  target.listItems[int(index)].bits
+
+proc tryPlainPath(root: Value, segments: openArray[Value]): Value =
+  ## Only follow stored children. The root keeps every intermediate alive:
+  ## no calls into Gene or mutation until the result owns its reference.
+  ## On any miss or special segment, replay from the root with the usual
+  ## engine (a later guard can change what an earlier miss means).
+  var bits = root.bits
+  for segment in segments:
+    let parent {.cursor.} = cast[ptr Value](addr bits)[]
+    if parent.isPropMap:
+      var key: int32
+      if segment.isStrValue and not segment.strVal.isSpecialPathText:
+        key = segment.strLookupKeyId
+      elif segment.isSymbolValue and not segment.symVal.isSpecialPathText:
+        key = segment.symbolId
+      else:
+        return MISSING
+      if key < 0:
+        return MISSING
+      bits = parent.mapEntries.valueBitsById(key, MISSING.bits)
+    elif segment.isSmallInt and parent.kind == vkList:
+      bits = listIndexBits(parent, segment)
+    else:
+      return MISSING
+    if bits == MISSING.bits:
+      return MISSING
+  ownedValueFromBits(bits)
+
 proc readIndexedValue(target, segment: Value): Value =
   ## The indexed item, or `MISSING` when there is none. Callers that return the
   ## result to Gene code convert `MISSING` to nil.
   if target.kind == vkList and segment.isSmallInt:
-    # A List and an ordinary Int index: the same from-the-end and bounds rules
-    # as normalizeNumericIndex, without building Int values to compare.
-    let count = target.listItems.len
-    var index = segment.smallIntVal
-    if index < 0:
-      index = index +% int64(count)
-    if index < 0 or index >= int64(count):
-      return MISSING
-    return target.listItems[int(index)]
+    return ownedValueFromBits(listIndexBits(target, segment))
   if target.kind notin {vkList, vkNode}:
     return MISSING
   if target.kind == vkNode and target.head.kind == vkType:
@@ -9085,8 +9114,11 @@ proc setMutableChild(target, segment, value: Value): Value =
       raise newException(GeneError,
         "set path segment must be a Sym, Str, or Int (or integral Float)")
   of vkMap:
-    # `putMapEntry` already owns immutability; writing nil stores nil.
-    target.putMapEntry(keySegment("set", segment), value)
+    # Both writers check immutability and invalidate the same proofs.
+    if segment.isSymbolValue:
+      target.putMapEntryById(segment.symbolId, value)
+    else:
+      target.putMapEntry(keySegment("set", segment), value)
     result = value
   of vkList:
     if target.listImmutable:
@@ -9119,13 +9151,18 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     if not value.isManaged and base.isNodeValue and segment.isSymbolValue and
         not segment.symVal.isSpecialPathText:
       return setCheckedNodeProp(base, segment.symbolId, value)
-  for i in 0 ..< segCount:
-    # A guard, a Range, a List, a Regex, ... : the Path write engine takes it.
-    if stack[baseIndex + 1 + i].pathSegmentNeedsWriteEngine:
-      return runSetPathThroughEngine(stack, baseIndex, segCount)
-  var target = stack[baseIndex]
-  for i in 0 ..< segCount - 1:
-    target = readSetPathChild(target, stack[baseIndex + 1 + i])
+  var target = MISSING
+  if segCount > 1 and not stack[baseIndex + segCount].pathSegmentNeedsWriteEngine:
+    target = tryPlainPath(stack[baseIndex],
+      stack.toOpenArray(baseIndex + 1, baseIndex + segCount - 1))
+  if target.isMissing:
+    for i in 0 ..< segCount:
+      # A guard, a Range, a List, a Regex, ... : the Path write engine takes it.
+      if stack[baseIndex + 1 + i].pathSegmentNeedsWriteEngine:
+        return runSetPathThroughEngine(stack, baseIndex, segCount)
+    target = stack[baseIndex]
+    for i in 0 ..< segCount - 1:
+      target = readSetPathChild(target, stack[baseIndex + 1 + i])
   # Strengthening and recording a stored function both return at once for an
   # unmanaged value, and the writes of a loop mostly store such values, so
   # only a managed one makes the calls.
@@ -31767,6 +31804,10 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
       discard
   if selector.props.len > 0:
     selector.rejectRetiredPathProps()
+  elif selector.body.len > 1:
+    let found = tryPlainPath(target, selector.body)
+    if not found.isMissing:
+      return found
   if selector.pathNeedsEngine:
     # A segment that fans out, guards, or needs classifying: the walker
     # answers the first value that completes the whole Path.

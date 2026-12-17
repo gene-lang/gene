@@ -49,6 +49,20 @@
   (repeat i in n (set total (+ total (m .get $"k${(// i 1000)}"))))
   total)
 
+(fn bench_path_read [n row]
+  (var total 0)
+  (repeat i in n (set total (+ total row/field)))
+  total)
+
+(fn bench_path_nested_read [n data]
+  (var total 0)
+  (repeat i in n (set total (+ total data/child/0/field)))
+  total)
+
+(fn bench_path_nested_write [n data]
+  (repeat i in n (set data/child/0/field i))
+  data/child/0/field)
+
 (type Pt ^props {^x Int ^y Int})
 (fn bench_field [n]
   (let p (Pt ^x 1 ^y 2))
@@ -133,6 +147,11 @@
 (set t (now)) (report "list_push_index_1M" t (bench_list 1000000))
 (set t (now)) (report "list_push_for_1M" t (bench_list_for 1000000))
 (set t (now)) (report "map_strkey_500k" t (bench_map 500000))
+(let data {^child [{^field 7}]})
+(let row data/child/0)
+(set t (now)) (report "path_read_2M" t (bench_path_read 2000000 row))
+(set t (now)) (report "path_nested_read_2M" t (bench_path_nested_read 2000000 data))
+(set t (now)) (report "path_nested_write_2M" t (bench_path_nested_write 2000000 data))
 (set t (now)) (report "field_rw_2M" t (bench_field 2000000))
 (set t (now)) (report "alloc_record_1M" t (bench_alloc 1000000))
 (set t (now)) (report "send_2M" t (bench_send 2000000))

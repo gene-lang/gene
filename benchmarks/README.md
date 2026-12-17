@@ -99,6 +99,13 @@ whole milliseconds, so a Python time under about 20 ms carries a few percent
 of rounding. With a baseline binary the size-dependent kernels can take a
 minute per round on it.
 
+The path kernels use a prebuilt map containing a list of maps. `path_read_2M`
+reads `row/field` with `row` bound to `data/child/0` before timing.
+`path_nested_read_2M` traverses `data/child/0/field` on every iteration,
+equivalent to Python's `data["child"][0]["field"]`. Both sum the values.
+`path_nested_write_2M` writes the loop index through the same nested path
+and returns the final value. All three timings include the loop.
+
 ## General-purpose Gene / Python comparison
 
 ```sh
