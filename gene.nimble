@@ -111,6 +111,10 @@ task sort_imports, "Build the import-selector sorting tool":
   exec "nim c --path:src --hints:off -o:bin/sort_imports tools/sort_imports.nim"
 
 task test, "Run the test suite":
+  # Instruction operand names are shared interned entries; the `lent` accessors
+  # this define selects make any write through `inst.name`/`inst.names` a
+  # compile error (src/gene/gir.nim).
+  exec "nim check -d:geneCheckOperandNames --path:src --hints:off src/gene.nim"
   exec "nim c -r -d:geneScopeReuseTests -d:geneInertStampTests -d:geneFastLoopTests -d:geneCheckPlanTests -d:geneVmCoverage --path:src --hints:off tests/test_all.nim"
   exec "nim c -r -d:genePollWindowTests --path:src --hints:off tests/test_poll_window.nim"
   exec "nim c -r --path:src --hints:off tests/test_migrate_flat_syntax.nim"
