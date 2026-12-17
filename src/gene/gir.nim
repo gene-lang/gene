@@ -1208,7 +1208,9 @@ proc fromLegacy*(legacy: LegacyInstruction): Instruction =
                  legacy.names, legacy.flag, legacy.tail)
 
 static:
-  doAssert sizeof(Instruction) == 32, "Instruction must stay 32 bytes"
+  # 32 bytes is the 64-bit layout; on wasm32 `int` is 32 bits and it is smaller.
+  when sizeof(int) == 8:
+    doAssert sizeof(Instruction) == 32, "Instruction must stay 32 bytes"
   doAssert supportsCopyMem(Instruction), "Instruction must stay plain data"
 
 proc newGensymContext*(hash: string, depth: int): GensymContext =
