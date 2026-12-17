@@ -489,7 +489,6 @@ type
     stream: Value
     start, stop, step, index: int64
     stack: seq[Value]
-    seen: HashSet[uint64]
     targets: TargetCursor
 
   PathFrame = object
@@ -611,7 +610,8 @@ proc lazyNext(lz: Lazy, v: var Value): bool =
     if lz.stack.len == 0: return false
     let item = lz.stack.pop()
     v = item
-    if item.isDescendantContainer and not lz.seen.containsOrIncl(item.bits):
+    # Each stack entry is a location, even when two entries share a container.
+    if item.isDescendantContainer:
       var kids: seq[Value]
       childValues(item, kids)
       for i in countdown(kids.high, 0): lz.stack.add kids[i]
@@ -640,8 +640,7 @@ proc childrenLazy(v: Value): Lazy =
 
 proc descendantsLazy(v: Value): Lazy =
   if not v.isDescendantContainer: return nil
-  result = Lazy(kind: lkDescendants, seen: initHashSet[uint64]())
-  result.seen.incl v.bits
+  result = Lazy(kind: lkDescendants)
   var kids: seq[Value]
   childValues(v, kids)
   for i in countdown(kids.high, 0): result.stack.add kids[i]

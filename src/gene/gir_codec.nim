@@ -16,7 +16,8 @@ import ./[gir, printer, reader, types]
 # carries `scopelessInDefining` (which scope register its scopeless body uses),
 # so the strict object decoder needs the format to say so.
 # Static path reads and writes carry a Path constant instead of stack segments.
-const GirArtifactFormat* = 48
+# Explicit Path splices now preserve text as keys, including in opMakeSelector.
+const GirArtifactFormat* = 49
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.

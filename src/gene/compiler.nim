@@ -7699,6 +7699,7 @@ proc compileSelectorList(c: var Compiler, part: Value) =
       if item.body.len != 1:
         raise newException(GeneError, "Path unquote requires one expression")
       compileExpr(c, item.body[0])
+      discard c.emit(opPathSplice)
     elif item.kind == vkNode:
       compileExpr(c, item)
     else:
@@ -7744,13 +7745,17 @@ proc compileSelector(c: var Compiler, node: Value) =
         if part.body.len != 1:
           raise newException(GeneError, "Path unquote requires one expression")
         compileExpr(c, part.body[0])
+        if parts.len > 1: discard c.emit(opPathSplice)
       elif part.kind in {vkSymbol, vkNode}:
         compileExpr(c, part)
       elif part.listHasComputedItem:
         compileSelectorList(c, part)
       else:
         c.emitConst part
-    discard c.emit(opMakeSelector, parts.len)
+    # Fold the splice into a single-segment builder so xs/%i retains its
+    # fused list-index instruction sequence.
+    discard c.emit(opMakeSelector, parts.len,
+                   flag = parts.len == 1 and parts[0].isUnquoteSegment)
     return
 
   c.emitConst newSym("Path")
@@ -7763,6 +7768,7 @@ proc compileSelector(c: var Compiler, node: Value) =
       if part.body.len != 1:
         raise newException(GeneError, "Path unquote requires one expression")
       compileExpr(c, part.body[0])
+      discard c.emit(opPathSplice)
     elif part.kind in {vkSymbol, vkNode}:
       compileExpr(c, part)
     elif part.listHasComputedItem:
@@ -7995,13 +8001,12 @@ proc compileSetPath(c: var Compiler, node: Value) =
       raise newException(GeneError,
         "set cannot assign through a message segment")
     if seg.kind == vkNode and seg.head.isSymbol("unquote"):
-      # Dynamic segments are key-only: ordinary selector evaluation *applies*
-      # a callable segment, which is incoherent as an assignment target, so the
-      # value is checked at run time and never applied.
+      # Spliced text names a key, even when it looks like a guard or send.
       if seg.body.len != 1:
         raise newException(GeneError,
           "set path segment must be a Sym, Str, or Int")
       compileExpr(c, seg.body[0])
+      discard c.emit(opPathSplice)
     elif seg.kind == vkSymbol and seg.symVal.isSpecialPathText:
       # `*`, `?`, `!` are whole Path segments, not keys, so the write engine
       # takes them; a Str segment is how the runtime tells them apart.
@@ -9010,7 +9015,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
 
 const inlineForOps = {
   opNoop, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
-  opApplySelectorTop, opGetPath, opMakeSelector,
+  opApplySelectorTop, opGetPath, opPathSplice, opMakeSelector,
   opLoadOuterLocal, opDefineLocal, opRedefineLocal, opSetLocal, opSetName,
   opSetOuterLocal, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
   opIntLe2, opIntGe2, opIntAddConst, opIntSubConst, opIntMulConst,

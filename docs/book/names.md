@@ -91,7 +91,7 @@ A path reads through data with `/`:
 - a name segment reads a property;
 - an Int segment reads a position, and negative positions count from the
   end;
-- `%` evaluates a segment;
+- `%k` evaluates `k`; a Str or Sym names a literal key;
 - `.x` sends a zero-argument message.
 
 ```gene runnable
@@ -99,6 +99,30 @@ A path reads through data with `/`:
 (let field "name")
 [person/name person/roles/0 person/roles/-1 person/%field person/roles/.size]
 # ["Ada" "reader" "writer" "Ada" 2]
+```
+
+Spliced text is data, not path syntax. Even `.size`, `?.size`, `*`, `?`,
+and `!` are keys when supplied through `%k`. This holds for reads and writes:
+
+```gene runnable
+(let k ".size")
+(let data {^a {}})
+(set data/a/%k 7)
+[data/a/%k (/a/%k data) data/a/.size]
+# [7 7 1]
+```
+
+To send a message, write it literally or splice a message value, not its name:
+
+```gene runnable
+(type Box
+  (message msg [] 42)
+  (message read []
+    (let k Self:msg)
+    (let data {^a self})
+    [(/a/.msg data) (/a/%k data)]))
+((Box) .read)
+# [42 42]
 ```
 
 A send with arguments keeps its parentheses: `(person/roles .get 1)`. For a
@@ -194,6 +218,18 @@ Lists, Maps, and Nodes. With `$path/head` it finds forms in code:
 ($into ((Path $path/descendants ($path/head ($to_sym "fn"))) .all code) [])
 # [(fn a [] 1) (fn b [] 2)]
 ```
+
+Traversal visits **each location**. If two positions hold the same Map,
+both visits include its children:
+
+```gene runnable
+(let shared {^a 1})
+($path/descendants [shared shared])
+# [{^a 1} 1 {^a 1} 1]
+```
+
+Use `descendants` only on acyclic data. Cycle detection is deferred, so
+following a reference back to an ancestor can make the walk run forever.
 
 ## Guards and filters
 
@@ -396,10 +432,9 @@ The `$path` namespace holds what a Path needs: `children`, `props`, and
 `head`, `not`, `and`, and `or`, `match`, `exists?`, and `as_key`. The
 filesystem path functions moved to `$fs/path` ([Input and output](io.md)).
 
-> **Watch out:** a segment is a name, and a name is its text. `*`, `?`, `!`,
-> and text starting with `.` are not keys. To read a key that looks like one,
-> write `($path/as_key "*")`. A Symbol and a Str with the same text are the
-> same segment.
+> **Watch out:** `(Path "*")` selects children, but with `(let k "*")`,
+> `/%k` and `(Path %k)` read the key `"*"`. Use `($path/as_key "*")` to
+> force a literal key in a constructor without a splice.
 
 ## Namespaces
 

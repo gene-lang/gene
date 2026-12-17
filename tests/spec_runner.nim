@@ -13898,9 +13898,20 @@ suite "spec — runtime fast paths keep ordinary semantics":
     check_eval("""(var xs [10 20 30]) (var i 1) (var n -1) (var far 9) (var low -4) [xs/%i xs/%n xs/%far xs/%low]""",
                """[20 30 nil nil]""")
 
-  test "a dynamic one-segment path reads Map keys and message segments":
-    check_eval("""(var m {^a 1 ^c nil}) (var k "a") (var z "zz") (var s (quote a)) (var xs [1 2 3]) (var msg ".size") [m/%k m/%z m/%s m/c xs/%msg]""",
-               """[1 nil 1 nil 3]""")
+  test "a dynamic one-segment path reads text keys without sending":
+    check_eval("""(var m {^a 1 ^c nil ^".size" 9}) (var k "a") (var z "zz") (var s (quote a)) (var msg ".size") [m/%k m/%z m/%s m/c m/%msg m/.size]""",
+               """[1 nil 1 nil 9 3]""")
+
+  test "a held Self message still sends through a splice":
+    check_eval("""
+      (type Box
+        (message msg [] 42)
+        (message read []
+          (let k Self:msg)
+          (let d {^a self})
+          [d/a/%k (/a/%k d) (/a/.msg d)]))
+      ((Box) .read)
+    """, "[42 42 42]")
 
   test "a namespace member read sees every rebinding":
     check_eval("""(ns counter (var n 0) (fn bump [] (set n (+ n 1)))) (fn read [] counter/n) (var out []) (repeat i in 3 (out .push (read)) (counter/bump)) out""",

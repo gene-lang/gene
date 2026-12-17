@@ -30,7 +30,7 @@
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
-# 831	src/gene/vm.nim
+# 832	src/gene/vm.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -1580,6 +1580,7 @@ src/gene/vm.nim	VM stack underflow
 src/gene/vm.nim	VM stack underflow binding message
 src/gene/vm.nim	VM stack underflow checking message callable
 src/gene/vm.nim	VM stack underflow constructing pipeline stream
+src/gene/vm.nim	VM stack underflow in Path splice
 src/gene/vm.nim	VM stack underflow in call
 src/gene/vm.nim	VM stack underflow in call
 src/gene/vm.nim	VM stack underflow in conditional jump

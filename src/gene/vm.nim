@@ -14364,7 +14364,7 @@ const plainLoopBodyOps = {
   opLoadLocalField, opLoadLocalFast, opLoadOuterLocal, opDefineLocal, opRedefineLocal,
   opSetLocal, opSetLocalPop, opSetOuterLocal, opMakeList, opMakeListSplice, opMakeMap,
   opMakeHashMap, opMakeNode, opMakeSelector, opApplySelector,
-  opApplySelectorTop, opGetPath, opCall0, opCall1, opCall2, opCall, opCallSplice,
+  opApplySelectorTop, opGetPath, opPathSplice, opCall0, opCall1, opCall2, opCall, opCallSplice,
   opCallName0, opCallName1, opCallNameN, opCallLocal0, opCallLocal1,
   opCallLocalN, opCallParentLocal0, opCallParentLocal1, opCallOuterLocal0,
   opCallOuterLocal1, opNew, opResolveMessage, opSend, opSendLocal,
@@ -23299,6 +23299,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 head: head, props: props, body: body, meta: meta,
                 sourceLoc: stageProto.sourceLoc, slot: detected.slot)
           spush newPipeline(spop(), stages, proto.immutable)
+        of opPathSplice:
+          if sp < 1:
+            raise newException(GeneError, "VM stack underflow in Path splice")
+          protectPathKey(stack[sp - 1])
         of opMakeSelector:
           if inst[].intArg == 1 and sp >= 2 and
               ip < chunk.instructions.len and
@@ -23317,8 +23321,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             if (targetKind == vkList or targetKind == vkMap) and
                 (segment.kind == vkInt or segment.kind == vkSymbol or
                  (segment.kind == vkString and
-                  not segment.strVal.startsWith(".") and
-                  not segment.strVal.startsWith("?."))):
+                  (inst[].flag or not segment.strVal.isSpecialPathText))):
               # An immediate value carries no borrowed authority and no
               # construction, so the check could only answer no.
               if segment.isManaged:
@@ -23349,6 +23352,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           for i in 0 ..< body.len:
             rejectCallerEnvEscape("selector construction", body[i])
             # A Symbol and a Str with the same text are the same segment.
+            if inst[].flag: protectPathKey(body[i])
             if body[i].kind == vkSymbol:
               body[i] = newStr(body[i].symVal)
           validatePathSegments(body)

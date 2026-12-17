@@ -49,7 +49,7 @@ Appendix B: implementation status
 | Filtering | `$path/Predicate`, built as `(Predicate f)` with `f : (fn [arg] : Bool)`; combined with `$path/not` and `$path/and`. A guard. | 5.6 |
 | Guards | `?` stops quietly on `nil` or a miss. `!` raises `PathMissing` and may occur only before the first plural segment. `?.m` is unchanged. `^strict` is retired. | 5.7 |
 | Callables | Any callable that accepts one argument; checked when the Path is built; never given context. Regular functions are singular, `^^generator` functions plural. | 5.8 |
-| Dynamic segments | `%k` may be any valid segment and means what the same value means in the constructor. | 5.9 |
+| Dynamic segments | `%k` treats Str and Symbol values as literal keys. Splice a held message to send it. | 5.9 |
 | Traversal | User types implement `ListLike` or `MapLike` for reads and add `MutableListLike` or `MutableMapLike` for writes. Built-ins retain native traversal. | 6 |
 | First mode | The first result that completes the whole Path. | 7.1 |
 | All mode | A lazy Stream of every result. | 7.2 |
@@ -311,7 +311,7 @@ A Symbol segment and a Str segment with the same text are the same segment
 everywhere: reading, writing, the meaning of special text, equality,
 printing, and serialization. A segment is a name, and a name is its text.
 
-- **The text decides the meaning, never the kind.** Text starting with `.`
+- **Literal syntax** (not spliced text, §5.9): text starting with `.`
   is a message, `?.` an optional message, `?` and `!` are guards, `*` is all
   children, and anything else is a key. `($path/as_key x)` always forces a
   key.
@@ -454,6 +454,12 @@ JSONPath `..`, through Lists and Maps as well as Nodes, so it works on
 parsed JSON as well as on code. `head` is the XPath element-name test for
 code-as-data: `(Path $path/descendants ($path/head ($to_sym "fn")))` finds every
 `(fn ...)` form, like XPath's `//fn`.
+
+Traversal is **by location, not object identity**. If `left` and `right`
+refer to the same Map, `descendants` visits the Map and its entire subtree
+under `left`, then visits them again under `right`. The root itself is not
+yielded. This rule applies to both the function and the Path segment.
+Inputs must be acyclic; cycle detection is deferred (§12).
 
 `%` splices exactly one segment, so `a/%$path/children` reads as `%$path`
 followed by the key `children`; a qualified name needs an `import` or a
@@ -633,13 +639,14 @@ plural transform: each value it yields is a separate child.
 
 ### 5.9 Dynamic segments: `%k` is any segment
 
-`%k` may evaluate to any valid segment, and it means what the same value
-means as a constructor argument:
+`%k` evaluates `k` once. Str and Symbol values name literal keys, not syntax.
+Other values retain their segment kind:
 
 | `k` evaluates to | Segment |
 |---|---|
 | Int | position |
-| Str or Symbol | by text: `.m` message, `?.m` optional message, `?`/`!` guard, `*` children, else key |
+| Str or Symbol | literal key by text, including `.m`, `?.m`, `?`, `!`, and `*` |
+| a held message such as `Self:msg` | zero-argument send |
 | List | list of segments |
 | Range, Regex | Range, Regex |
 | a Predicate | guard |
@@ -655,10 +662,11 @@ do for Int and Symbol. Otherwise it emits a generic dispatch that classifies
 the value at run time. A Path value built from dynamic segments classifies
 each one once, when it is built.
 
-Data can therefore change a segment's meaning: with `(let k ".size")`,
-`d/a/%k` sends `.size`. A program that builds segments from untrusted names
-wraps them: `(let kk ($path/as_key k))` then `d/a/%kk`, or
-`(Path "a" ($path/as_key k))`.
+With `(let k ".size")`, `d/a/%k` reads the key `".size"`. The same rule
+applies to `(set d/a/%k v)`, `/a/%k`, and `(Path "a" %k)`. The literal
+`/a/.msg` is syntax for a send. To choose a message dynamically, splice the
+message value itself: `(let k Self:msg)` followed by `/a/%k`.
+Unspliced constructor text still uses §5.2, so `(Path "a" ".msg")` sends.
 
 ### 5.10 Str and Bytes
 
@@ -1239,6 +1247,9 @@ carries `^path` and `^key`.
 
 **Deferred** (revisit later):
 
+- **Cycle detection for `descendants`**: a cycle can make traversal run
+  forever. Any future check should distinguish a return to an ancestor on
+  the current branch from a shared container reached by another branch.
 - **The collection barrier**: an explicit collection segment that gathers a
   plural stream into one parent, XPath's `(//a)[1]` versus `//a[1]`:
   `(Path "users" "*" "age" [] ($reduce +))`. To settle: `[]` collides with an
@@ -1336,8 +1347,8 @@ and `$path/match` covers matching string values.
    of a write, and the web checker's `T?` and non-`Nil` result types; a
    whole `*` segment means `$path/children`.
 4. **Segment classification**: selector, transform, and guard families; name
-   segments compared by text and printed as strings; `%k` classified like a
-   constructor argument, with specialized code when the kind is known;
+   segments compared by text and printed as strings; `%k` treats text as a
+   literal key, with specialized code when the kind is known;
    callable arity checked when the Path is built through one
    `acceptsOneArgument`; `call_stage` folded into the callable rule;
    selector-only nested Paths count as selectors; generator functions are

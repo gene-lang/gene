@@ -22,7 +22,7 @@
 
 (fn descendants [value]
   ^errors []
-  @doc "Every value below a List, Map, HashMap, or Node, depth first in document order. As a Path segment it selects each of them."
+  @doc "Visits every value below a List, Map, HashMap, or Node in depth-first order. Both the function and the Path segment visit a shared subtree once per location. Use only on acyclic data: cycles are not detected and traversal may never finish."
   @see ["book/names/selecting_many_values"]
   @for "gene/path/descendants"
   nil)

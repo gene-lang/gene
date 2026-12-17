@@ -59,7 +59,7 @@ type
     opMakeHashMap
     opMakeNode
     opMakePipeline
-    opMakeSelector
+    opMakeSelector            # flag: single %k, with opPathSplice folded in
     opApplySelector
     opApplySelectorTop # flag: a miss returns nil and jumps to intArg
     opMakeFn
@@ -200,6 +200,7 @@ type
     opStoreArg                # scopeless calls: stack[curStackBase + intArg] = top; the value stays
     opGetPath                 # target -> value; intArg: Path constant, flag: jump to depth on miss
     opSetStaticPath           # target, value -> stored; intArg: Path constant
+    opPathSplice              # %k: protect Str/Sym keys from Path syntax
 
   Instruction* = object
     op*: OpCode
@@ -1284,6 +1285,14 @@ proc isStaticPathSegment*(part: Value): bool {.inline.} =
   ## Symbols serialize by name and recover their local key IDs on load.
   part.isSmallInt or (part.isSymbolValue and not part.symVal.isSpecialPathText)
 
+proc protectPathKey*(part: var Value) =
+  ## Only text that could be mistaken for syntax needs the same wrapper as
+  ## $path/as_key. A spliced Symbol names a Str key, even on a HashMap.
+  if part.isStrValue and part.strVal.isSpecialPathText:
+    part = newNode(newSym("selector_key"), body = @[part])
+  elif part.isSymbolValue and part.symVal.isSpecialPathText:
+    part = newNode(newSym("selector_key"), body = @[newStr(part.symVal)])
+
 proc addConst*(chunk: Chunk, value: Value): int =
   result = chunk.constants.len
   chunk.constants.add value
@@ -1860,7 +1869,7 @@ proc formatInstruction(inst: Instruction): string =
     result.add " macro=" & $inst.intArg
   of opResolveQualifiedMessage, opQualifiedSend, opBindMessage:
     result.add " name=" & inst.name
-  of opNoop, opPop, opNot, opInFailureCleanup, opMakeIterator, opIteratorHasNext, opIteratorNext,
+  of opNoop, opPop, opNot, opPathSplice, opInFailureCleanup, opMakeIterator, opIteratorHasNext, opIteratorNext,
      opIteratorClose, opLoopBreak, opLoopContinue, opLoopLeave, opAwait, opYield,
      opExplicitReturn, opReturn, opReturnBareInt:
     discard
@@ -3978,7 +3987,7 @@ const scopelessOps* = {
   # context is the scope register; the VM sites enter a scopeless body only
   # when no budget or module policy applies, which is all that context
   # decides.
-  opSetPath, opSetStaticPath,
+  opPathSplice, opSetPath, opSetStaticPath,
   opExplicitReturn, opReturn, opReturnBareInt}
 
 const scopelessJumpOps* = {opJump, opJumpIfFalse, opJumpIfFalseOrPop,

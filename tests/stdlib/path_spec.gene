@@ -144,6 +144,13 @@
     (assert_equal (all_of_path (Path $path/descendants ($path/head ($to_sym "fn"))) code)
                   [(quote (fn a [] 1)) (quote (fn b [] 2))]))
 
+  (it "walks a shared subtree once per location" []
+    (let shared {^items [1 2]})
+    (let root [shared shared])
+    (let expected [shared [1 2] 1 2 shared [1 2] 1 2])
+    (assert_equal ($path/descendants root) expected)
+    (assert_equal (all_of_path (Path $path/descendants) root) expected))
+
   (it "fans out a generator function" []
     (fn ^^generator words [line]
       (for w in ($str/split line " ") (yield w)))
@@ -364,12 +371,30 @@
     (assert_equal m/%star 5)
     (assert_equal ((Path ($path/as_key "?")) m) 6))
 
-  (it "lets data choose a segment through %" []
+  (it "treats spliced Str and Sym text as keys, never Path syntax" []
+    (let d {^a {}})
+    (for text in [".size" "?.size" ".P:msg" "*" "?" "!"]
+      (let sym ($to_sym text))
+      (set d/a/%sym 7)
+      (assert_equal d/a/%text 7)
+      (assert_equal (/a/%sym d) 7)
+      (assert_equal ((Path "a" %text ^default 0) d) 7)
+      (assert_equal (all_of_path (Path "a" [%text]) d) [7])
+      (assert_equal (/a/%text .delete d) 7)
+      (assert_equal d/a/%sym nil)))
+
+  (it "keeps literal sends distinct from spliced text" []
     (let k ".size")
-    (let d {^a [1 2 3]})
-    (assert_equal d/a/%k 3)
-    (let safe ($path/as_key ".size"))
-    (assert_equal ((Path "a" safe) {^a {^".size" 7}}) 7))
+    (let m {^".size" 7})
+    (assert_equal m/%k 7)
+    (assert_equal (/%k m) 7)
+    (assert_equal m/.size 1)
+    (assert_equal (/.size m) 1)
+    (assert_equal (/%k .singular?) true)
+    (assert_equal (/%k .selector?) true)
+    (assert_equal (/%k .has? {}) false)
+    (assert_equal (/%k .set m 8) 8)
+    (assert_equal m/%k 8))
 
   (it "reads a Stream forward with * and a Range, and refuses a position" []
     (assert_equal (all_of_path (Path "*") ([1 2 3 4] .to_stream)) [1 2 3 4])
