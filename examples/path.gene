@@ -1,8 +1,7 @@
 # Paths: reach into nested data, read one value or all of them, and write in
 # place. Each section prints a result and checks it, so a wrong answer stops
 # the run. The book chapter is docs/book/names.md and the design is archived in
-# docs/archive/path-design.md. A user type that implements ListLike or MapLike
-# works with every segment and write; tests/stdlib/path_spec.gene shows one.
+# docs/archive/path-design.md.
 
 (import $path/[Predicate not])
 
@@ -145,7 +144,24 @@
 ((Path [1 0]) .delete xs ^^allow_shift)
 (check "highest first, by choice" xs [40])
 
-# --- 6. Code is data too ---------------------------------------------------
+# --- 6. Your own containers ------------------------------------------------
+
+# A type that implements ListLike or MapLike works with every segment and write.
+(type Ring ^props {^items List})
+(impl ListLike for Ring
+  (message size [] : Int ($size self/items))
+  (message get [index : Int] : Any self/items/%index)
+  (message set [index : Int value : Any] : Any (set self/items/%index value))
+  (message insert [index : Int value : Any] : Any (self/items .push value))
+  (message delete [index : Int] : Any ((Path "items" index) .delete self)))
+
+(let ring (Ring ^items [10 20 30 40]))
+(check "ListLike position" ring/-1 40)
+(check "ListLike slice" ($into ((Path ($range 1 3)) .all ring) []) [20 30])
+(set ring/0 11)
+(check "ListLike write" ring/0 11)
+
+# --- 7. Code is data too ---------------------------------------------------
 
 # `descendants` walks everything below a value in document order, and `head`
 # tests a form's head, so this finds every (fn ...) in a piece of source.

@@ -10351,6 +10351,36 @@ suite "spec — core value protocol admission":
     for operation in CoreValueMethod:
       check typ.typeCoreWitness(operation).kind == vkFunction
 
+  test "a Type used before its unit finishes keeps its own core impl":
+    # An impl made earlier in the same file is available at once, and creating
+    # an instance before the file ends must not make unit completion reject it.
+    let dir = getTempDir() / "gene_spec_core_value_same_unit"
+    if dirExists(dir): removeDir(dir)
+    createDir(dir)
+    let ring = "(type Ring ^props {^\x69tems List}) " &
+      "(impl ListLike for Ring " &
+      " (message size [] : Int ($size self/items)) " &
+      " (message get [index : Int] : Any self/items/%index) " &
+      " (message set [index : Int value : Any] : Any nil) " &
+      " (message insert [index : Int value : Any] : Any nil) " &
+      " (message delete [index : Int] : Any nil)) "
+    writeFile(dir / "used.gene", ring &
+      "(let used (Ring ^items [1 2 3])) (let first used/0) (let last used/-1)")
+    let used = newApplication(dir).loadFileModule(dir / "used.gene")
+    let usedScope = used.moduleRootNamespace.nsScope
+    usedScope.materializeMirroredVars()
+    check usedScope.vars["first"].intVal == 1
+    check usedScope.vars["last"].intVal == 3
+    check usedScope.vars["Ring"].typeCoreWitnessesSealed
+    # The same holds for an impl in a module that the user imports.
+    writeFile(dir / "ring.gene", ring)
+    writeFile(dir / "main.gene",
+      "(import Ring ^from \"./ring\") (let r (Ring ^items [4 5])) (let second r/1)")
+    let main = newApplication(dir).loadFileModule(dir / "main.gene")
+    let mainScope = main.moduleRootNamespace.nsScope
+    mainScope.materializeMirroredVars()
+    check mainScope.vars["second"].intVal == 5
+
   test "an eval unit may select witnesses only for its own Type":
     let scope = newGlobalScope()
     let typ = run(compileSource(

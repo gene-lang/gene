@@ -15229,7 +15229,12 @@ proc assembleImpl(scope: Scope, protocol, receiver: Value,
                   visibility = ivOverlay, exported = false,
                   inheritBodies = false,
                   prospectiveAncestors: seq[ProtocolImpl] = @[],
-                  useProspectiveAncestors = false): ProtocolImpl =
+                  useProspectiveAncestors = false,
+                  republish = false): ProtocolImpl =
+  ## `republish` re-assembles an impl that is already published, such as the
+  ## unit-completion recomposition of a declaration made earlier in the same
+  ## unit. Its witnesses were taken from that publication, so a Type sealed
+  ## since (by creating an instance mid-unit) is not a late addition.
   if protocol.kind != vkProtocol:
     raise newException(GeneError, "impl target must be a protocol")
   if receiver.kind != vkType:
@@ -15242,7 +15247,7 @@ proc assembleImpl(scope: Scope, protocol, receiver: Value,
     if visibility != ivCanonical and not ownEvalType:
       raise newException(GeneError,
         coreName & " requires a canonical impl in the Type's defining module")
-    if receiver.typeCoreWitnessesSealed:
+    if receiver.typeCoreWitnessesSealed and not republish:
       raise newException(GeneError,
         coreName & " cannot be added after Type activation")
   let ancestors = if useProspectiveAncestors: prospectiveAncestors
@@ -15300,6 +15305,14 @@ proc assembleImpl(scope: Scope, protocol, receiver: Value,
                              selfBindings: bindings, bodySources: sources,
                              managedContract: true, assemblyScope: scope)
 
+proc republishedBy(impl: ProtocolImpl, changes: seq[ProtocolImpl]): bool =
+  ## True when `impl` is one of the changes being activated, as opposed to an
+  ## impl of a descendant that the change only affects.
+  for change in changes:
+    if change.protocol.bits == impl.protocol.bits and
+        change.receiver.bits == impl.receiver.bits:
+      return true
+
 proc recomposeImplSets(app: Application, canonical: seq[ProtocolImpl],
                        scopeUpdates: seq[ImplScopeUpdate],
                        changes: seq[ProtocolImpl]):
@@ -15353,7 +15366,8 @@ proc recomposeImplSets(app: Application, canonical: seq[ProtocolImpl],
       parent = parent.typeParent
     result = assembleImpl(impl.implAssemblyScope, impl.protocol, impl.receiver,
       impl.localMessages, impl.visibility, impl.exported, impl.inheritBodies,
-      ancestors, useProspectiveAncestors = true)
+      ancestors, useProspectiveAncestors = true,
+      republish = impl.republishedBy(changes))
     for old in impl.selfBindings:
       let fresh = result.selfBindings.bindingFor(old.protocol)
       if not same(old.selfType, fresh):
