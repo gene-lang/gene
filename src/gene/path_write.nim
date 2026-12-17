@@ -56,8 +56,7 @@ proc acceptsTwoArguments(fn: Value): bool =
     false
 
 proc deleteTarget(parent: Value, t: PathTarget): Value =
-  ## Remove one slot and return what was there, or nil. A missing child is a
-  ## no-op, and so is a position that earlier removals have moved out of range.
+  ## Remove one slot and return what was there. A missing child is a no-op.
   if t.miss: return NIL
   if t.isIndex:
     if t.index >= containerSize(parent): return NIL
@@ -68,10 +67,9 @@ proc deleteTarget(parent: Value, t: PathTarget): Value =
       if parent.nodeImmutable:
         raise newException(GeneError, "cannot mutate immutable Node")
       if parent.isIndexedValue:
-        # A user ListLike removes the position itself.
         let removed = invokeIndexedWitness(
-          parent.head.coreWitnessOrNil(cvDelete), [parent, newInt(t.index)],
-          "ListLike:delete")
+          parent.head.mutationWitness(cvDelete), [parent, newInt(t.index)],
+          "MutableListLike:delete")
         return (if removed.isMissing: NIL else: removed)
       let old = parent.body[int(t.index)]
       var body = copyItems(parent.body)
@@ -89,8 +87,8 @@ proc deleteTarget(parent: Value, t: PathTarget): Value =
       if parent.nodeImmutable:
         raise newException(GeneError, "cannot mutate immutable Node")
       let removed = invokeIndexedWitness(
-        parent.head.coreWitnessOrNil(cvMapDelete), [parent, newStr(t.key)],
-        "MapLike:delete")
+        parent.head.mutationWitness(cvMapDelete), [parent, newStr(t.key)],
+        "MutableMapLike:delete")
       if removed.isMissing: NIL else: removed
     else:
       deleteCheckedNodeProp(parent, t.key)
@@ -139,24 +137,8 @@ proc selectorHasRegex(kind: PathSegKind, seg: Value): bool =
       if classifyPathSegment(element) == pskRegex: return true
   false
 
-proc selectorShifts(kind: PathSegKind, seg: Value): bool =
-  ## A final selector that removes several positions, or a Range of them. Each
-  ## removal shifts the later items down, so a later position can name another
-  ## item or fall outside the list.
-  case kind
-  of pskRange: true
-  of pskList:
-    var positions = 0
-    for element in seg.listItems:
-      case classifyPathSegment(element)
-      of pskRange: return true
-      of pskInt: inc positions
-      else: discard
-    positions > 1
-  else: false
-
 proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
-                      scope: Scope, allowShift = false): Value =
+                      scope: Scope): Value =
   ## Write through `selector` in `root`. Returns the value written or removed
   ## for a singular Path, and a List of the per-slot results for a plural one.
   ## A `?` that skips every parent leaves nothing to write: nil for a singular
@@ -174,6 +156,15 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
   for seg in segs: kinds.add classifyPathSegment(seg)
   if segs.len == 0:
     raise newException(GeneError, op.writeOpName & " needs a non-empty Path")
+  # Check the whole path before even visiting the first parent: an early
+  # removal could otherwise change which locations a later branch reaches.
+  var singular = true
+  for kind in kinds:
+    if kind.pathKindIsPlural:
+      if op == wopDelete:
+        raise newException(GeneError,
+          "Path/delete requires a singular Path; delete one location at a time")
+      singular = false
   for i, kind in kinds:
     if kind.pathKindIsReadOnly:
       raise newException(GeneError,
@@ -205,18 +196,6 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
         raise newException(GeneError,
           "create adds a named key, and a Regex names no key: " & segs[i].print() &
           "; use set to write the keys it matches")
-  if op == wopDelete and not allowShift and
-      selectorShifts(kinds[last], segs[last]):
-    raise newException(GeneError,
-      "delete through " & segs[last].print() & " removes several positions, " &
-      "and each removal shifts the later items down; delete one position, or " &
-      "pass ^^allow_shift and list the positions descending (or use a " &
-      "reversed Range) when the original positions matter")
-  let singular = block:
-    var one = true
-    for kind in kinds:
-      if kind.pathKindIsPlural: one = false
-    one
   # Parents are pulled one at a time and written at once, so a failure at a
   # later parent leaves the earlier writes in place (§8.6).
   var cursor: PathCursor = nil
@@ -292,18 +271,7 @@ proc biPathSetWith(args: openArray[Value], call: ptr NativeCall): Value {.nimcal
 
 proc biPathDelete(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   pathWriteArgs("Path/delete", args, 2)
-  var allowShift = false
-  if call != nil:
-    for i, name in call.namedNames:
-      if name != "allow_shift":
-        raise newException(GeneError,
-          "Path/delete got unexpected named argument: " & name)
-      let value = call.namedValues[i]
-      if value.kind != vkBool:
-        raise newException(GeneError, "Path/delete ^allow_shift expects a Bool")
-      allowShift = value.boolVal
-  pathWriteInPlace(wopDelete, args[0], args[1], NIL, pathScopeOf(call),
-                   allowShift)
+  pathWriteInPlace(wopDelete, args[0], args[1], NIL, pathScopeOf(call))
 
 proc installPathWriteMessages(methods: var Table[string, Value]) =
   methods["create"] = builtinNativeCallFn("Path/create", biPathCreate,
@@ -317,7 +285,8 @@ proc installPathWriteMessages(methods: var Table[string, Value]) =
                                                acceptsNamed = false)
   methods["set_with"] = builtinNativeCallFn("Path/set_with", biPathSetWith,
                                             acceptsNamed = false)
-  methods["delete"] = builtinNativeCallFn("Path/delete", biPathDelete)
+  methods["delete"] = builtinNativeCallFn("Path/delete", biPathDelete,
+                                          acceptsNamed = false)
 
 proc pathSegmentNeedsWriteEngine(seg: Value): bool =
   ## A `set` segment the plain key/position writer cannot take.

@@ -295,7 +295,8 @@ each says what must already be there:
 - `update` replaces a value that is present, and raises `PathMissing`
   otherwise;
 - `set` updates what is present and creates what is absent;
-- `delete` removes what is there and does nothing for a missing child.
+- `delete` takes a singular Path, returns the removed child, and returns
+  `nil` without changing anything if the child is missing.
 
 ```gene runnable
 (let data {^users [{^name "Grace"} {^name "Ada"}]})
@@ -333,32 +334,36 @@ stats
 `set` stores a function as an ordinary value; only the `_with` messages call
 one.
 
-A write can go through a Range, a List of segments, or a Regex, and writes
-every location it selects. `*`, `$path/props`, `$path/descendants`, and a
-Predicate are read-only for now, and a write through one raises a `Fault`:
+`set`, `update`, and their `_with` forms write every location selected by a
+Range, a List of segments, or a Regex. `create` also allows plural selectors
+subject to the rules above. `*`, `$path/props`, `$path/descendants`, and a
+Predicate are read-only for now; writing through one raises a `Fault`.
 
 ```gene runnable
-(let data {^xs [10 20 30 40] ^users [{^name "Grace"} {^name "Ada"}]})
+(let data {^users [{^name "Grace"} {^name "Ada"}]})
 (let every ($range 0 -1 ^^include_end))
 (set data/users/%every/active true)
-((Path "xs" [1 0]) .delete data ^^allow_shift)
-data
-# {^xs [30 40] ^users [{^name "Grace" ^^active} {^name "Ada" ^^active}]}
+data/users
+# [{^name "Grace" ^^active} {^name "Ada" ^^active}]
 ```
 
-A delete follows the same order as every other operation, and each removal
-shifts the items after it down. So `[0 1]` removes position 0, then position 1
-of what is left, which is the old item 2; `[1 0]` removes the first two items.
-Because that is easy to get wrong, a delete through a final Range or through
-several positions raises a `Fault` unless it passes `^^allow_shift`. Deleting
-one position, any number of names, or anything through an earlier segment needs
-no option.
+**Delete requires a singular Path from start to finish.** Before traversal,
+`.delete` raises a `Fault` for any plural segment, even in the parent Path.
+That includes a List of one name or position, a Range, a Regex, `*`, the
+other plural selectors, and a generator. The number of matches does not
+matter. There is no option to allow plural deletes.
 
-With `^^allow_shift` the caller orders the positions, usually highest first, or
-passes a reversed Range. A path that reaches the same container twice, through
-shared references, sees the shifts of the earlier removal too; Path does not
-plan removals ahead or track aliases, and checks the current bounds before each
-one.
+Choose each key or position explicitly and make one call per removal.
+Removing a List item shifts later items down. To remove several original
+positions, start with the highest so the lower positions stay put:
+
+```gene runnable
+(let xs [10 20 30 40])
+((Path 2) .delete xs)
+((Path 0) .delete xs)
+xs
+# [20 40]
+```
 
 ## Paths as values
 

@@ -414,7 +414,7 @@
   nil)
 
 (protocol ListLike
-  @doc "The protocol of values read and written by position: a type that implements it works with Int, Range, `*`, and List-of-segments Path segments, writes, and delete. An impl supplies every message; a read-only type raises from the writers."
+  @doc "Reads a user type by position. Only `get` and `size` are required for Int, Range, `*`, and positional List segments. For writes, also implement `MutableListLike`. Built-in traversal stays native."
   @see ["book/types/standing_in_for_a_collection"]
   @for "gene/ListLike"
   (message get [index]
@@ -426,25 +426,30 @@
     ^errors []
     @doc "Returns the number of items, a non-negative Int."
     @for "gene/ListLike:size"
-    nil)
+    nil))
+
+(protocol MutableListLike
+  @doc "Adds positional writes with `set`, `insert`, and `delete`. The type must implement `ListLike` separately or inherit that impl from its parent. There is no protocol inheritance."
+  @see ["book/types/standing_in_for_a_collection"]
+  @for "gene/MutableListLike"
   (message set [index, value]
     ^errors []
     @doc "Replaces the item at a position and returns the new item."
-    @for "gene/ListLike:set"
+    @for "gene/MutableListLike:set"
     nil)
   (message insert [index, value]
     ^errors []
     @doc "Inserts an item at a position."
-    @for "gene/ListLike:insert"
+    @for "gene/MutableListLike:insert"
     nil)
   (message delete [index]
     ^errors []
     @doc "Removes the item at a position and returns it."
-    @for "gene/ListLike:delete"
+    @for "gene/MutableListLike:delete"
     nil))
 
 (protocol MapLike
-  @doc "The protocol of values read and written by name: a type that implements it answers the names it does not store itself to name, Regex, and write Path segments. An impl supplies every message."
+  @doc "Reads a user type by name with `get`, `size`, `has?`, and `keys`. Handles names the type does not store itself and selects keys by Regex. For writes, also implement `MutableMapLike`."
   @see ["book/types/standing_in_for_a_collection"]
   @for "gene/MapLike"
   (message get [key]
@@ -457,25 +462,30 @@
     @doc "Returns the number of entries."
     @for "gene/MapLike:size"
     nil)
-  (message set [key, value]
-    ^errors []
-    @doc "Stores a value under a name and returns it."
-    @for "gene/MapLike:set"
-    nil)
   (message has? [key]
     ^errors []
     @doc "Tells whether a name has an entry, even one that holds `nil`."
     @for "gene/MapLike:has?"
     nil)
-  (message delete [key]
-    ^errors []
-    @doc "Removes the entry under a name and returns its value."
-    @for "gene/MapLike:delete"
-    nil)
   (message keys []
     ^errors []
     @doc "Returns the names of the entries, as a List."
     @for "gene/MapLike:keys"
+    nil))
+
+(protocol MutableMapLike
+  @doc "Adds named writes with `set` and `delete`. The type must implement `MapLike` separately or inherit that impl from its parent. There is no protocol inheritance."
+  @see ["book/types/standing_in_for_a_collection"]
+  @for "gene/MutableMapLike"
+  (message set [key, value]
+    ^errors []
+    @doc "Stores a value under a name and returns it."
+    @for "gene/MutableMapLike:set"
+    nil)
+  (message delete [key]
+    ^errors []
+    @doc "Removes the entry under a name and returns its value."
+    @for "gene/MutableMapLike:delete"
     nil))
 
 (type PathMissing

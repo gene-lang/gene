@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 403	src/gene/compiler.nim
+# 404	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -24,13 +24,13 @@
 # 5	src/gene/macro_runtime.nim
 # 47	src/gene/native_api.nim
 # 187	src/gene/native_managed.nim
-# 28	src/gene/path_eval.nim
-# 15	src/gene/path_write.nim
+# 29	src/gene/path_eval.nim
+# 13	src/gene/path_write.nim
 # 266	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
-# 827	src/gene/vm.nim
+# 831	src/gene/vm.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -48,6 +48,7 @@ src/gene/compiler.nim	(? T) expects one macro type
 src/gene/compiler.nim	(List T) expects one macro item type
 src/gene/compiler.nim	(Map K V) expects macro key and value types
 src/gene/compiler.nim	<expr (if readerForm: "#Ref" else: "$ref") &>
+src/gene/compiler.nim	<expr BangAfterPluralError)>
 src/gene/compiler.nim	<expr context & " ^" & key & " must be a Bool")>
 src/gene/compiler.nim	<expr context & " ^" & key & " must be a C identifier, got: " & sy>
 src/gene/compiler.nim	<expr context & " ^" & key & " must be an Int")>
@@ -863,6 +864,7 @@ src/gene/native_managed.nim	wrapper type requires a name
 src/gene/path_eval.nim	$path/exists? expects a Path and a value
 src/gene/path_eval.nim	$path/match expects a Regex
 src/gene/path_eval.nim	$path/match expects a Str, got 
+src/gene/path_eval.nim	<expr BangAfterPluralError)>
 src/gene/path_eval.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
 src/gene/path_eval.nim	<expr pathTypeLabel(parent) & " has no keys, so a Regex segment ca>
 src/gene/path_eval.nim	<expr pathTypeLabel(target) & " has no " & what & " for a path to>
@@ -891,8 +893,7 @@ src/gene/path_eval.nim	path/exists? expects 2 arguments, got
 src/gene/path_write.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
 src/gene/path_write.nim	<expr op.writeOpName & " expects a callback that accepts two argum>
 src/gene/path_write.nim	<expr op.writeOpName & " needs a non-empty Path")>
-src/gene/path_write.nim	Path/delete ^allow_shift expects a Bool
-src/gene/path_write.nim	Path/delete got unexpected named argument: 
+src/gene/path_write.nim	Path/delete requires a singular Path; delete one location at a time
 src/gene/path_write.nim	a write Path must end in a selector, not 
 src/gene/path_write.nim	a write cannot go through 
 src/gene/path_write.nim	cannot mutate immutable Node
@@ -900,7 +901,6 @@ src/gene/path_write.nim	cannot mutate immutable Node
 src/gene/path_write.nim	create adds a named key, and a Regex names no key: 
 src/gene/path_write.nim	create needs a name; to add to a List use insert
 src/gene/path_write.nim	delete cannot remove a key from 
-src/gene/path_write.nim	delete through 
 src/gene/path_write.nim	set index out of range: 
 src/gene/path_write.nim	set path segment must be a name, an Int, a List, a Range, or a Regex 
 src/gene/stdlib.nim	<expr if ctx.message.len > 0: ctx.message>
@@ -1431,6 +1431,7 @@ src/gene/vm.nim	<expr pending.diagnostic)>
 src/gene/vm.nim	<expr pendingImplDiagnostic(declaration, protocolName, receiverNam>
 src/gene/vm.nim	<expr prefix & $bodyFields.len & " body item(s), got " & $bodyLen)>
 src/gene/vm.nim	<expr prefix & $restBody & " body item(s), got " & $bodyLen)>
+src/gene/vm.nim	<expr required & " is required to mutate " & typ.typeName)>
 src/gene/vm.nim	<expr typ.typeName & " has no field '" & key & "'")>
 src/gene/vm.nim	<expr typ.typeName & " has no field '" & key & "'")>
 src/gene/vm.nim	<expr typ.typeName & " has no field '" & propKeyText(keyId) & "'")>
@@ -1498,7 +1499,6 @@ src/gene/vm.nim	List/assoc expects 3 arguments, got
 src/gene/vm.nim	List/get expects 2 arguments, got 
 src/gene/vm.nim	List/push expects 2 arguments, got 
 src/gene/vm.nim	List/set expects 3 arguments, got 
-src/gene/vm.nim	ListLike is required to set an indexed 
 src/gene/vm.nim	ListLike requires get for 
 src/gene/vm.nim	ListLike:size must return a nonnegative Int
 src/gene/vm.nim	ListLike:size result is too large to snapshot for 
@@ -1510,6 +1510,8 @@ src/gene/vm.nim	Map/get expects 2 arguments, got
 src/gene/vm.nim	Map/put expects 3 arguments, got 
 src/gene/vm.nim	MapLike:keys must return a List
 src/gene/vm.nim	MapLike:keys must return names
+src/gene/vm.nim	MutableListLike requires ListLike for '
+src/gene/vm.nim	MutableMapLike requires MapLike for '
 src/gene/vm.nim	Namespace/lookup expects 2 arguments, got 
 src/gene/vm.nim	Node/assoc expects 3 arguments, got 
 src/gene/vm.nim	Node/assoc expects a Sym, Str, or Int key, got 
@@ -1617,6 +1619,8 @@ src/gene/vm.nim	VM stack underflow in set
 src/gene/vm.nim	VM stack underflow in set
 src/gene/vm.nim	VM stack underflow in set
 src/gene/vm.nim	VM stack underflow in set path assignment
+src/gene/vm.nim	VM stack underflow in static path read
+src/gene/vm.nim	VM stack underflow in static path write
 src/gene/vm.nim	VM stack underflow in syntax call
 src/gene/vm.nim	VM stack underflow in type check
 src/gene/vm.nim	VM stack underflow in var

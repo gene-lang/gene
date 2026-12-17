@@ -263,23 +263,13 @@
     (assert_equal data/users/0/name "Ada")
     (assert_equal ($size data/users) 2))
 
-  (it "deletes in path order, each against the list as the last left it" []
+  (it "refuses plural selectors even when they match zero or one location" []
     (let data (sample))
-    ((Path "users" [0 1]) .delete data ^^allow_shift)
-    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada"]))
-
-  (it "removes keys that match a Regex" []
-    (let data (sample))
-    ((Path "config" db) .delete data)
-    (assert_equal data/config {^name "app"}))
-
-  (it "removes a Range of positions" []
-    (let data (sample))
-    (assert_raises (fn [] ((Path "users" ($range 0 3 2)) .delete data)) Fault)
-    (assert_equal ($size data/users) 3)
-    ((Path "users" ($range 0 3 2)) .delete data ^^allow_shift)
-    # positions 0 and 2 are resolved on entry; removing 0 moves 2 out of range
-    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada" "Linus"]))
+    (assert_raises (fn [] ((Path "config" db) .delete data)) Fault)
+    (assert_raises (fn [] ((Path "config" #"^name$") .delete data)) Fault)
+    (assert_raises (fn [] ((Path "users" ($range 0 0)) .delete data)) Fault)
+    (assert_raises (fn [] ((Path "users" [0]) .delete data)) Fault)
+    (assert_equal data (sample)))
 
   (it "does nothing for a missing child" []
     (let data (sample))
@@ -289,7 +279,8 @@
 (type Ring ^props {^items List})
 (impl ListLike for Ring
   (message size [] : Int ($size self/items))
-  (message get [index : Int] : Any self/items/%index)
+  (message get [index : Int] : Any self/items/%index))
+(impl MutableListLike for Ring
   (message set [index : Int value : Any] : Any (set self/items/%index value))
   (message insert [index : Int value : Any] : Any (self/items .push value))
   (message delete [index : Int] : Any ((Path "items" index) .delete self)))
@@ -298,10 +289,11 @@
 (impl MapLike for Registry
   (message get [key : Str] : Any (self/store .get key))
   (message size [] : Int self/store/.size)
-  (message set [key : Str value : Any] : Any (self/store .set key value))
   (message has? [key : Str] : Bool ($has_key? self/store key))
-  (message delete [key : Str] : Any (self/store .delete key))
   (message keys [] : List ($map ($into (self/store .to_pairs_stream) []) (fn [pair] ($to_str (pair .get 0))))))
+(impl MutableMapLike for Registry
+  (message set [key : Str value : Any] : Any (self/store .set key value))
+  (message delete [key : Str] : Any (self/store .delete key)))
 
 (describe "ListLike and MapLike"
   (it "reads a user ListLike by position, slice, and children" []
@@ -318,9 +310,8 @@
     (assert_equal ring/items [10 99 30 40])
     ((Path 0) .delete ring)
     (assert_equal ring/items [99 30 40])
-    ((Path [0 1]) .delete ring ^^allow_shift)
-    # position 1 is resolved on entry and now holds 40: 30 and 40 are gone
-    (assert_equal ring/items [30]))
+    (assert_raises (fn [] ((Path [0 1]) .delete ring)) Fault)
+    (assert_equal ring/items [99 30 40]))
 
   (it "reads a user MapLike by name and by Regex" []
     (let reg (Registry ^store {^alpha 1 ^beta 2 ^gamma 3}))
@@ -392,11 +383,7 @@
 (type Tape ^props {^items List ^calls List})
 (impl ListLike for Tape
   (message size [] : Int ($size self/items))
-  (message get [index : Int] : Any (do (self/calls .push index) self/items/%index))
-  (message set [index : Int value : Any] : Any (set self/items/%index value))
-  (message insert [index : Int value : Any] : Any nil)
-  (message delete [index : Int] : Any
-    (do (self/calls .push index) ((Path "items" index) .delete self))))
+  (message get [index : Int] : Any (do (self/calls .push index) self/items/%index)))
 
 (describe "review fixes: heads"
   (it "keeps a typed record's type for life" []
@@ -417,29 +404,16 @@
     (assert_equal q/.body [2])
     (assert_raises (fn [] (q .set_head Point)) Fault)))
 
-(describe "review fixes: delete and selection order"
-  (it "deletes in path order and checks bounds before each removal" []
-    (let a [10 20 30])
-    (assert_equal ((Path [0 1]) .delete a ^^allow_shift) [10 30])
-    (assert_equal a [20])
-    (let b [10 20 30])
-    (assert_equal ((Path [1 0]) .delete b ^^allow_shift) [20 10])
-    (assert_equal b [30])
-    (let c [10 20 30])
-    (assert_equal ((Path [0 2]) .delete c ^^allow_shift) [10 nil])
-    (assert_equal c [20 30]))
-
-  (it "orders the removals a user ListLike sees" []
+(describe "read-only ListLike and selection order"
+  (it "reads without requiring writers and refuses mutation" []
     (let tape (Tape ^items [10 20 30] ^calls []))
-    ((Path [0 1]) .delete tape ^^allow_shift)
-    (assert_equal tape/calls [0 1])
-    (assert_equal tape/items [20]))
+    (assert_equal tape/0 10)
+    (assert_raises (fn [] (set tape/0 9)) Fault)
+    (assert_raises (fn [] ((Path 0) .delete tape)) Fault)
+    (assert_equal tape/items [10 20 30]))
 
   (it "normalizes positions on entry and keeps the first of each" []
     (assert_equal (all_of_path (Path [2 -1 0]) [10 20 30]) [30 10])
-    (let xs [10 20 30])
-    (assert_equal ((Path [2 -1 0]) .delete xs ^^allow_shift) [30 10])
-    (assert_equal xs [20])
     (assert_equal (all_of_path (Path ["a" "a"]) {^a 1}) [1])))
 
 (describe "review fixes: a MapLike's storage is not an entry"
@@ -454,10 +428,10 @@
 
   (it "keeps a key named like the storage field reachable and untouched" []
     (let reg (Registry ^store {^alpha 1}))
-    (reg .MapLike:set "store" 9)
+    (reg .MutableMapLike:set "store" 9)
     (assert_equal (reg .MapLike:get "store") 9)
     (assert_equal (all_of_path (Path #"") reg) [1])
-    ((Path #"") .delete reg)
+    (assert_equal ((Path "alpha") .delete reg) 1)
     (assert_equal reg/store {^store 9})))
 
 (describe "review fixes: write parents"
@@ -501,9 +475,9 @@
   (it "resolves a Range's written start before stepping over it" []
     (let xs [10 20 30])
     (let one ($range -1 -1 ^!include_start ^^include_end))
-    (assert_equal ((Path one) .delete xs ^^allow_shift) [])
+    (assert_equal (all_of_path (Path one) xs) [])
     (let back ($range 0 0 -1 ^!include_start ^^include_end))
-    (assert_equal ((Path back) .delete xs ^^allow_shift) [])
+    (assert_equal (all_of_path (Path back) xs) [])
     (assert_equal xs [10 20 30])
     (assert_equal (all_of_path (Path ($range 0 3 ^!include_start)) xs) [20 30])))
 
@@ -587,36 +561,29 @@
   (it "matches a Regex in the container's entry order" []
     (assert_equal (all_of_path (Path #"^k") {^k2 2 ^k1 1 ^z 0 ^k3 3}) [2 1 3])))
 
-(describe "delete and shifting"
-  (it "deletes one position without the option" []
+(describe "singular deletion"
+  (it "leaves removal order to the caller" []
+    (let xs [10 20 30 40 50])
+    (for i in [4 2 0] ((Path i) .delete xs))
+    (assert_equal xs [20 40]))
+
+  (it "does not accept a shift override" []
     (let xs [10 20 30])
-    (assert_equal ((Path 2) .delete xs) 30)
-    (assert_equal ((Path [0]) .delete xs) [10])
-    (assert_equal xs [20]))
+    (assert_raises (fn [] ((Path [1 0]) .delete xs ^^allow_shift)) Fault)
+    (assert_raises (fn [] ((Path 0) .delete xs ^^allow_shift)) Fault)
+    (assert_equal xs [10 20 30]))
 
-  (it "refuses a final Range or several positions by default" []
-    (let xs [10 20 30 40 50])
-    (assert_raises (fn [] ((Path [0 2 4]) .delete xs)) Fault)
-    (assert_raises (fn [] ((Path ($range 0 2)) .delete xs)) Fault)
-    (assert_raises (fn [] ((Path [0 ($range 2 3)]) .delete xs)) Fault)
-    (assert_equal xs [10 20 30 40 50]))
-
-  (it "accepts ^^allow_shift and applies the removals in path order" []
-    (let xs [10 20 30 40 50])
-    (assert_equal ((Path [4 2 0]) .delete xs ^^allow_shift) [50 30 10])
-    (assert_equal xs [20 40])
-    (let ys [10 20 30 40 50])
-    (assert_equal ((Path [0 2 4]) .delete ys ^^allow_shift) [10 40 nil])
-    (assert_equal ys [20 30 50])
-    (assert_raises (fn [] ((Path 0) .delete ys ^^unknown)) Fault))
-
-  (it "restricts only the final selector" []
-    (let users [{^email "a"} {^email "b"} {^email "c"}])
-    (assert_equal ((Path [0 1 2] "email") .delete users) ["a" "b" "c"])
-    (assert_equal users [{} {} {}])
-    (let names {^a 1 ^b 2 ^c 3})
-    (assert_equal ((Path ["a" "b"]) .delete names) [1 2])
-    (assert_equal names {^c 3})))
+  (it "rejects plural parents before invoking any transform or visiting a child" []
+    (let calls [])
+    (fn observe [v] (calls .push 1) v)
+    (fn ^^generator emit [v] (calls .push 2) (yield v))
+    (let users [{^email "a"} {^email "b"}])
+    (let parents (Path [0 1]))
+    (assert_raises (fn [] ((Path observe parents "email") .delete users)) Fault)
+    (assert_raises (fn [] ((Path emit 0 "email") .delete users)) Fault)
+    (assert_raises (fn [] ((Path ($range 0 2) "email") .delete users)) Fault)
+    (assert_equal calls [])
+    (assert_equal users [{^email "a"} {^email "b"}])))
 
 (describe "named selector writes"
   (it "sets explicit names, creating them, and only the existing Regex keys" []
@@ -637,10 +604,10 @@
     (assert_equal m {^a 1})
     (assert_equal ((Path ["b" "c"]) .create m 0) [0 0]))
 
-  (it "deletes the matching existing keys" []
+  (it "rejects a List of names and patterns before removing any key" []
     (let m {^id 1 ^tag_a 2 ^tag_b 3 ^name 4})
-    (assert_equal ((Path ["id" #"^tag_" "gone"]) .delete m) [1 2 3 nil])
-    (assert_equal m {^name 4}))
+    (assert_raises (fn [] ((Path ["id" #"^tag_" "gone"]) .delete m)) Fault)
+    (assert_equal m {^id 1 ^tag_a 2 ^tag_b 3 ^name 4}))
 
   (it "runs a computed write once per distinct child" []
     (let m {^a 1 ^b 2})
@@ -653,14 +620,20 @@
 (impl MapLike for LoggedKeys
   (message get [key : Str] : Any (self/store .get key))
   (message size [] : Int self/store/.size)
-  (message set [key : Str value : Any] : Any (self/store .set key value))
   (message has? [key : Str] : Bool ($has_key? self/store key))
-  (message delete [key : Str] : Any (self/store .delete key))
   (message keys [] : List
     (self/calls .push "keys")
     ["alpha" "beta"]))
 
 (describe "Path alternatives and bounds"
+  (it "reads a MapLike without writers and refuses both forms of set and delete" []
+    (let reg (LoggedKeys ^store {^alpha 1 ^beta 2} ^calls []))
+    (assert_equal reg/alpha 1)
+    (assert_raises (fn [] (set reg/alpha 9)) Fault)
+    (assert_raises (fn [] ((Path "alpha") .set reg 9)) Fault)
+    (assert_raises (fn [] ((Path "alpha") .delete reg)) Fault)
+    (assert_equal reg/store {^alpha 1 ^beta 2}))
+
   (it "preserves excluded relative bounds through serde in both directions" []
     (let xs [10 20 30])
     (for r in [($range -1 -1 ^!include_start ^^include_end)
@@ -698,8 +671,8 @@
 
   (it "stops a strict parent walk at the missing key or index" []
     (let d {^a {^x 1} ^b {^x 2}})
-    (assert_raises (fn [] ((Path ["a" "missing" "b"] "x") .delete d)) PathMissing)
-    (assert_equal d {^a {} ^b {^x 2}})
+    (assert_raises (fn [] ((Path ["a" "missing" "b"] "x") .set d 3)) PathMissing)
+    (assert_equal d {^a {^x 3} ^b {^x 2}})
     (let xs [{} {}])
     (assert_raises (fn [] ((Path [0 8 1] "x") .set xs 1)) PathMissing)
     (assert_equal xs [{^x 1} {}])

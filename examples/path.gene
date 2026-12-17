@@ -113,7 +113,7 @@
 (set data/config/handler bump)
 (check "a function is stored, not called" (== data/config/handler bump) true)
 
-# A write goes through a Range or a Regex to every location it selects.
+# `set` and `update_with` write every location a Range or Regex selects.
 (let every ($range 0 -1 ^^include_end))
 (set data/users/%every/active true)
 (check "write to every user" ($map data/users /active) [true true true])
@@ -133,33 +133,45 @@
 (check "delete a key" ((Path "config" "handler") .delete data) bump)
 (check "delete a missing key" ((Path "config" "nothing") .delete data) nil)
 
-# Removing a list item shifts the later items down. Several positions would
-# shift each other, so that is refused unless you ask for it and order the
-# positions yourself.
+# Delete checks the whole Path before traversal. Even a List of one is
+# plural, as are Ranges, Regexes, `*`, and generators, including in a parent.
 (let xs [10 20 30 40])
 (check "one position" ((Path 0) .delete xs) 10)
-(check "several positions are refused"
-  (try ((Path [0 1]) .delete xs) catch Fault "fault")
+(check "even one alternative is plural"
+  (try ((Path [0]) .delete xs) catch Fault "fault")
   "fault")
-((Path [1 0]) .delete xs ^^allow_shift)
+(check "a plural parent is refused"
+  (try ((Path "users" every "active") .delete data) catch Fault "fault")
+  "fault")
+(check "no users changed" ($map data/users /active) [true true true])
+
+# Choose one position per call. Delete higher positions first so shifts
+# leave the lower positions unchanged.
+((Path 1) .delete xs)
+((Path 0) .delete xs)
 (check "highest first, by choice" xs [40])
 
 # --- 6. Your own containers ------------------------------------------------
 
-# A type that implements ListLike or MapLike works with every segment and write.
+# ListLike alone supports reads. Add MutableListLike for writes.
 (type Ring ^props {^items List})
 (impl ListLike for Ring
   (message size [] : Int ($size self/items))
-  (message get [index : Int] : Any self/items/%index)
+  (message get [index : Int] : Any self/items/%index))
+(impl MutableListLike for Ring
   (message set [index : Int value : Any] : Any (set self/items/%index value))
-  (message insert [index : Int value : Any] : Any (self/items .push value))
+  (message insert [index : Int value : Any] : Any
+    (let prefix ($take self/items index))
+    (prefix .push value)
+    (set self/items ($into ($drop self/items index) prefix)))
   (message delete [index : Int] : Any ((Path "items" index) .delete self)))
 
 (let ring (Ring ^items [10 20 30 40]))
 (check "ListLike position" ring/-1 40)
 (check "ListLike slice" ($into ((Path ($range 1 3)) .all ring) []) [20 30])
 (set ring/0 11)
-(check "ListLike write" ring/0 11)
+(check "MutableListLike write" ring/0 11)
+(check "MutableListLike delete" ((Path 1) .delete ring) 20)
 
 # --- 7. Code is data too ---------------------------------------------------
 

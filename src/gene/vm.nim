@@ -7548,10 +7548,16 @@ proc coreWitnessOrNil(typ: Value, operation: CoreValueMethod): Value =
     else: raise
 
 proc isMapLikeNode(v: Value): bool =
-  ## A typed value whose type implements `MapLike`: its names are read, written,
-  ## and removed through the protocol (path-design.md §6).
+  ## Names not stored as fields are read through MapLike. Mutation is opt-in.
   v.kind == vkNode and v.head.kind == vkType and
     v.head.coreWitnessOrNil(cvMapGet).kind != vkNil
+
+proc mutationWitness(typ: Value, operation: CoreValueMethod): Value =
+  result = typ.readyCoreWitness(operation)
+  if result.kind == vkNil:
+    let required = if operation in {cvSet, cvDelete, cvInsert}: "MutableListLike"
+                   else: "MutableMapLike"
+    raise newException(GeneError, required & " is required to mutate " & typ.typeName)
 
 proc typeDeclaresFieldName(typ: Value, name: string): bool =
   for field in typ.typeFields:
@@ -8733,8 +8739,8 @@ proc setCheckedNodeProp(node: Value, keyId: int32, value: Value): Value =
 
   if node.isMapLikeNode:
     # A name the type declares nowhere is a `MapLike` entry.
-    discard invokeIndexedWitness(typ.coreWitnessOrNil(cvMapSet),
-      [node, newStr(propKeyText(keyId)), value], "MapLike:set")
+    discard invokeIndexedWitness(typ.mutationWitness(cvMapSet),
+      [node, newStr(propKeyText(keyId)), value], "MutableMapLike:set")
     return value
   raise newException(GeneError,
     typ.typeName & " has no field '" & propKeyText(keyId) & "'")
@@ -9076,26 +9082,23 @@ proc setMutableChild(target, segment, value: Value): Value =
           raise newException(GeneError, "cannot mutate immutable Node")
         if target.head.isNativeWrapperType and not target.nodeConstructing:
           rejectNativeWrapperWrite("set cannot modify " & target.head.typeName)
-        let putFn = target.head.readyCoreWitness(cvSet)
-        if putFn.kind == vkNil:
-          raise newException(GeneError,
-            "ListLike is required to set an indexed " & target.head.typeName)
+        let putFn = target.head.mutationWitness(cvSet)
         let index = normalizeNumericIndex(segment,
           indexReadSize(target, sizeFn), true)
         let stored = value
         return invokeIndexedWitness(putFn, [target, index, stored],
-                                    "ListLike:set")
+                                    "MutableListLike:set")
     case segment.kind
     of vkSymbol, vkString:
       let name = keySegment("set", segment)
       if target.isMapLikeNode and not target.props.hasKey(name) and
           not target.head.typeDeclaresFieldName(name):
-        # A name the type stores nowhere is written through `MapLike:set`.
+        # A name the type stores nowhere is written through MutableMapLike.
         if target.nodeImmutable:
           raise newException(GeneError, "cannot mutate immutable Node")
-        discard invokeIndexedWitness(target.head.coreWitnessOrNil(cvMapSet),
+        discard invokeIndexedWitness(target.head.mutationWitness(cvMapSet),
                                      [target, newStr(name), value],
-                                     "MapLike:set")
+                                     "MutableMapLike:set")
         result = value
       else:
         # Props keep their own checked writer, which already owns
@@ -11106,45 +11109,45 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
       "(fn compare [self other : Self] : Int nil)", @["self", "other"])],
     scope = result)
   result.define("ValueOrder", valueOrder)
-  # `ListLike` and `MapLike` replace `IndexRead` and `IndexWrite`
-  # (path-design.md §6). A value is reached by position through `ListLike`
-  # and by name through `MapLike`; paths, the list family, and the writes all
-  # read these two, so a user type that implements one works with every
-  # matching segment. A read-only value implements the writing messages by
-  # raising.
-  let listLike = newProtocol("ListLike",
-    ["get", "size", "set", "insert", "delete"], signatures = [
+  # A readable view need not implement any mutators. The companion protocols
+  # require the corresponding view when the type's witnesses are sealed.
+  let listLike = newProtocol("ListLike", ["get", "size"], signatures = [
     coreRequirement("ListLike:get",
       "(fn get [self index : Int] : Any nil)", @["self", "index"]),
     coreRequirement("ListLike:size",
-      "(fn size [self] : Int nil)", @["self"]),
-    coreRequirement("ListLike:set",
+      "(fn size [self] : Int nil)", @["self"])], scope = result)
+  result.define("ListLike", listLike)
+  let mutableListLike = newProtocol("MutableListLike",
+    ["set", "insert", "delete"], signatures = [
+    coreRequirement("MutableListLike:set",
       "(fn set [self index : Int value : Any] : Any nil)",
       @["self", "index", "value"]),
-    coreRequirement("ListLike:insert",
+    coreRequirement("MutableListLike:insert",
       "(fn insert [self index : Int value : Any] : Any nil)",
       @["self", "index", "value"]),
-    coreRequirement("ListLike:delete",
+    coreRequirement("MutableListLike:delete",
       "(fn delete [self index : Int] : Any nil)", @["self", "index"])],
     scope = result)
-  result.define("ListLike", listLike)
+  result.define("MutableListLike", mutableListLike)
   let mapLike = newProtocol("MapLike",
-    ["get", "size", "set", "has?", "delete", "keys"], signatures = [
+    ["get", "size", "has?", "keys"], signatures = [
     coreRequirement("MapLike:get",
       "(fn get [self key : Str] : Any nil)", @["self", "key"]),
     coreRequirement("MapLike:size",
       "(fn size [self] : Int nil)", @["self"]),
-    coreRequirement("MapLike:set",
-      "(fn set [self key : Str value : Any] : Any nil)",
-      @["self", "key", "value"]),
     coreRequirement("MapLike:has?",
       "(fn has? [self key : Str] : Bool nil)", @["self", "key"]),
-    coreRequirement("MapLike:delete",
-      "(fn delete [self key : Str] : Any nil)", @["self", "key"]),
     coreRequirement("MapLike:keys",
       "(fn keys [self] : List nil)", @["self"])],
     scope = result)
   result.define("MapLike", mapLike)
+  let mutableMapLike = newProtocol("MutableMapLike", ["set", "delete"], signatures = [
+    coreRequirement("MutableMapLike:set",
+      "(fn set [self key : Str value : Any] : Any nil)",
+      @["self", "key", "value"]),
+    coreRequirement("MutableMapLike:delete",
+      "(fn delete [self key : Str] : Any nil)", @["self", "key"])], scope = result)
+  result.define("MutableMapLike", mutableMapLike)
   let runtimeError = newType("RuntimeFault", faultRoot,
     @[],
     @[], result)
@@ -15174,7 +15177,8 @@ proc inheritedImplMessage(ancestors: openArray[ProtocolImpl], message: Value):
 proc coreValueProtocolName(app: Application, protocol: Value): string =
   if protocol.kind != vkProtocol: return ""
   let root = app.builtinsScope()
-  for name in ["ValueEq", "ValueHash", "ValueOrder", "ListLike", "MapLike"]:
+  for name in ["ValueEq", "ValueHash", "ValueOrder", "ListLike", "MapLike",
+               "MutableListLike", "MutableMapLike"]:
     let core = root.vars.getOrDefault(name, NIL)
     if same(protocol, core): return name
     if core.kind == vkProtocol and protocol.protocolIsOrInherits(core):
@@ -15247,7 +15251,9 @@ proc coreWitnessPlans(scope: Scope, onlyTyp: Value = NIL): seq[CoreWitnessPlan] 
             of "ListLike":
               case entry.message.protocolMessageName
               of "get": cvGet
-              of "size": cvSize
+              else: cvSize
+            of "MutableListLike":
+              case entry.message.protocolMessageName
               of "set": cvSet
               of "insert": cvInsert
               else: cvDelete
@@ -15255,10 +15261,10 @@ proc coreWitnessPlans(scope: Scope, onlyTyp: Value = NIL): seq[CoreWitnessPlan] 
               case entry.message.protocolMessageName
               of "get": cvMapGet
               of "size": cvMapSize
-              of "set": cvMapSet
               of "has?": cvMapHas
-              of "delete": cvMapDelete
               else: cvMapKeys
+            of "MutableMapLike":
+              if entry.message.protocolMessageName == "set": cvMapSet else: cvMapDelete
             else: raise newException(FieldDefect, "unknown core value protocol")
           witnesses[operation] = functionForScopeStorage(entry.fn, typ.typeScope)
     # Replacing equality invalidates an inherited hash. A child can supply a
@@ -15268,8 +15274,10 @@ proc coreWitnessPlans(scope: Scope, onlyTyp: Value = NIL): seq[CoreWitnessPlan] 
     if witnesses[cvHash].kind != vkNil and witnesses[cvEqual].kind == vkNil:
       raise newException(GeneError,
         "ValueHash requires ValueEq for " & typ.typeName)
-    # `ListLike` and `MapLike` require every message, so each one is whole or
-    # absent; nothing to cross-check between slots.
+    if witnesses[cvSet].kind != vkNil and witnesses[cvGet].kind == vkNil:
+      raise newException(GeneError, "MutableListLike requires ListLike for '" & typ.typeName & "'")
+    if witnesses[cvMapSet].kind != vkNil and witnesses[cvMapGet].kind == vkNil:
+      raise newException(GeneError, "MutableMapLike requires MapLike for '" & typ.typeName & "'")
     result.add (typ: typ, witnesses: witnesses)
 
 proc sealCoreWitnessPlans(scope: Scope, plans: seq[CoreWitnessPlan]) =

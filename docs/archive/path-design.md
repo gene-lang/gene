@@ -19,7 +19,7 @@ Contents:
 3. How it works (diagrams)
 4. Vocabulary
 5. Segments
-6. Traversal protocols: `ListLike` and `MapLike`
+6. Traversal protocols: read and mutable views
 7. Query modes: first and all
 8. Operations: create, update, set, delete
 9. Worked examples
@@ -50,10 +50,10 @@ Appendix B: implementation status
 | Guards | `?` stops quietly on `nil` or a miss. `!` raises `PathMissing` and may occur only before the first plural segment. `?.m` is unchanged. `^strict` is retired. | 5.7 |
 | Callables | Any callable that accepts one argument; checked when the Path is built; never given context. Regular functions are singular, `^^generator` functions plural. | 5.8 |
 | Dynamic segments | `%k` may be any valid segment and means what the same value means in the constructor. | 5.9 |
-| Traversal | Two protocols, `ListLike` and `MapLike`, replace `IndexRead`/`IndexWrite`. A Node implements both, reached qualified. Map gains `.set`; `.put` stays. A Stream is a `ListLike` with size `-1`, consumed as read. | 6 |
+| Traversal | User types implement `ListLike` or `MapLike` for reads and add `MutableListLike` or `MutableMapLike` for writes. Built-ins retain native traversal. | 6 |
 | First mode | The first result that completes the whole Path. | 7.1 |
 | All mode | A lazy Stream of every result. | 7.2 |
-| Writes | The last selector decides the write. `set`/`update` take a value; `set_with`/`update_with` take `(fn [seg v] ...)`. Delete of a missing child is a no-op. Plural in-place writes are best-effort. | 8 |
+| Writes | The last selector decides the write. `set`/`update` take a value; `set_with`/`update_with` take `(fn [seg v] ...)`. Delete requires a singular Path and ignores a missing child. Other in-place writes can be plural and are then best-effort. | 8 |
 | Read-only segments | `*`/`$path/children`, `$path/props`, `$path/descendants`, and Predicates are read-only for now. Plural writes go through a Range, a List of segments, or a Regex. | 8.6 |
 | Node anatomy | A name always means a prop. `head`, `props`, `body`, `meta` are one-argument functions. New message `.set_head`. | 8.8 |
 | Namespace | Filesystem `$path` moves to `$fs/path`. All Path functions live in `$path`: `$path/as_key`, `$path/set`, `$path/update`, `$path/set_with`, `$path/update_with`, `$path/delete`, `$path/Predicate`, ... | 10.2 |
@@ -101,12 +101,10 @@ Int, an Int on a Map, `*` on a Str) raises a `Fault` at that step. A typo or
 a wrong shape is reported where it happens, not three calls later. `!` makes
 a miss an Error where the data must be present.
 
-**One set of well-defined interfaces.** Every container is reached through
-two protocols, `ListLike` and `MapLike`. Built-in values implement them
-natively; a user type that implements them works with every segment kind,
-writes included, with no Path-specific code. `$path/traversal` reports what
-a value supports from the same protocols, so there is no second, separate
-description to keep in sync.
+**Separate reading from mutation.** A user type can expose positions or
+names without implementing writers that only raise. A separate mutable
+impl supplies the writers for that view. Built-in traversal stays native.
+`$path/traversal` reports the views available for reading.
 
 **Classify segments when the Path is built.** Whether a segment selects,
 transforms, or guards, and whether it is singular or plural, is decided from
@@ -241,17 +239,14 @@ the design they will follow:
 
 ### 3.6 Protocol dispatch
 
-Every container is reached through one of two protocols. A segment never
-looks at the concrete type.
+Built-ins use native traversal. For user types, the segment determines
+which view to read, and mutation requires the corresponding mutable impl:
 
 ```
- Int, Range, List of Ints, *  ──▶  ListLike   get  size  set  insert  delete
-                                      ▲
-         List  Node(body)  Range  Stream  user types
-                                      ▼
- name, Regex, $path/props     ──▶  MapLike    get  size  set  has?  delete  keys
-                                      ▲
-         Map  HashMap(Str keys)  Node(props)  namespace/module  user types
+ positions:  ListLike          get  size
+             MutableListLike   set  insert  delete
+ names:      MapLike           get  size  has?  keys
+             MutableMapLike    set  delete
 ```
 
 ---
@@ -338,7 +333,7 @@ It belongs in a "Watch out" next to the existing one in `collections.md`.
 
 ### 5.3 Int, List of segments, and Range
 
-**Int** reads a position through `ListLike:get`. A negative position counts
+**Int** reads a position (`ListLike:get` on user types). A negative position counts
 from the end and needs a known size. An Int on a Stream raises, whatever its
 sign: a Stream is read with `*` or a Range.
 
@@ -404,9 +399,9 @@ pattern-shaped counterpart of a name, as a Range is of an Int.
   and `$` for a whole-key match. Flags come with the value: `#"db_"i`.
 - **Key text**: Symbol keys match by their text.
 - **Order**: the container's entry order, so first mode is deterministic.
-- **Writes**: update and `set` write every *existing* matching entry; delete
-  removes every matching entry; create raises a `Fault`, since a pattern
-  names no concrete key.
+- **Writes**: `update`, `set`, and their `_with` forms write every *existing*
+  matching entry. A Regex anywhere in `create` or `delete` raises a `Fault`:
+  it names no concrete key and is always plural.
 - **A Regex on a Str parent raises.** Matching a string is the transform
   `($path/match re)`, which yields the Match or a miss. A Regex segment is
   always a selector, whatever the parent.
@@ -437,7 +432,7 @@ segment. `$path` provides some of the values one can splice:
 |---|---|---|---|
 | `children` (and `*`) | selector | each child, in order | a Node (body), a List, a Stream, an instance whose type implements `ListLike` |
 | `props` | selector | each prop value, in key order | a Node (props), an instance of a user type (props/fields) |
-| `descendants` | selector | every descendant, depth-first pre-order | walks every `ListLike` and `MapLike`; Str, Bytes, and scalars are leaves |
+| `descendants` | selector | every descendant, depth-first pre-order | walks native containers and user `ListLike` and `MapLike` views; Str, Bytes, and scalars are leaves |
 | `(head h)` | returns a Predicate | the value if it is a Node whose head is `h` | anything |
 | `(not p)`, `(and p q ...)`, `(or p q ...)` | return Predicates | the value if `p` rejects it; if every argument accepts it; if any argument accepts it | anything |
 | `(match re)` | transform | the Match of `re` on a Str, else a miss | Str |
@@ -715,39 +710,43 @@ Path-specific code.
 
 ---
 
-## 6. Traversal protocols: `ListLike` and `MapLike`
+## 6. Traversal protocols: read and mutable views
 
-A value's traversal capabilities come from the protocols it implements.
-There are two:
+For a user type, each view has a read protocol and a separate protocol for
+mutation. All messages listed for an impl are required.
 
 | Protocol | Messages | Capability |
 |---|---|---|
-| `ListLike` | `get [i : Int]`, `size`, `set [i : Int  v]`, `insert [i : Int  v]`, `delete [i : Int]` | read, write, insert, and delete by position; `size` is `-1` when unknown |
-| `MapLike` | `get [k : Str]`, `size`, `set [k : Str  v]`, `has? [k : Str]`, `delete [k : Str]`, `keys` | read, write, test, delete, and list by name |
+| `ListLike` | `get [i : Int]`, `size` | read by position; `size` is a non-negative Int |
+| `MapLike` | `get [k : Str]`, `size`, `has? [k : Str]`, `keys` | read, test, and list names not stored as fields |
+| `MutableListLike` | `set [i : Int  v]`, `insert [i : Int  v]`, `delete [i : Int]` | mutate by position |
+| `MutableMapLike` | `set [k : Str  v]`, `delete [k : Str]` | mutate by name |
 
-Paths, the list family, and `$path/traversal` read these protocols, so a
-user type that implements one works with every matching segment kind,
-including writes, with no Path-specific code.
+For read-only access, implement only `ListLike` or `MapLike`. To write,
+add `(impl MutableListLike for T ...)` or `(impl MutableMapLike for T ...)`.
+The type must have the matching read impl, either directly or inherited
+from a parent type. The protocols do not inherit from one another.
 
 **How segments use them:**
 
 | Segment or operation | Uses |
 |---|---|
-| Int | `ListLike:get`; `ListLike:set` to write; a negative position needs `size` |
-| Range, List of Ints | `ListLike:get`; clipping needs `size`; on a Stream a Range reads forward and a List of Ints raises |
-| name, List of names | `MapLike:get`; `set` and `delete` to write; create also uses `has?` |
+| Int | `ListLike:get`; a negative position needs `size` |
+| Range, List of positions | `ListLike:get`; clipping needs `size` |
+| name, List of names | `MapLike:get`; create also uses `MapLike:has?` |
 | Regex, `$path/props` | `MapLike:keys`, then `get` |
-| `*`, `$path/children` | `ListLike:get 0, 1, ...` up to `size`, or until exhausted when `size` is `-1` |
-| `$path/descendants` | both |
-| delete by position | `ListLike:delete` |
-| insert (deferred as a Path operation) | `ListLike:insert` |
+| `*`, `$path/children` | `ListLike:get` for each position up to `size` (exclusive) |
+| `$path/descendants` | available read views |
+| store by position or name | `MutableListLike:set` or `MutableMapLike:set` |
+| delete one position or name | `MutableListLike:delete` or `MutableMapLike:delete` |
+| insert (deferred as a Path operation) | `MutableListLike:insert` |
 
-**Built-in values:**
+**Built-in values** are walked natively, not through protocol messages:
 
-| Value | `ListLike` | `MapLike` | `size` |
+| Value | Positional view | Named view | `size` |
 |---|---|---|---|
 | List | yes | | count |
-| Node | yes (body) | yes (props) | both, reached qualified |
+| Node | yes (body) | yes (props) | one count per view |
 | Map | | yes | count |
 | HashMap | | yes (Str keys) | count |
 | Range | yes; writes raise | | count |
@@ -756,17 +755,7 @@ including writes, with no Path-specific code.
 | Set | | | not reached by segments; use `$filter`, `$into` |
 | Str, Bytes, scalars | | | singular (leaves) |
 
-Read-only values implement the writing messages by raising, so one protocol
-covers mutable and immutable containers.
-
-**Node** implements both protocols: its body through `ListLike`, its props
-through `MapLike`. The messages share names (`get`, `size`, `set`,
-`delete`), so on a Node they are reached only qualified, and they mean
-different things: `(node .ListLike:size)` counts body items,
-`(node .MapLike:size)` counts props. There is no bare `(node .get x)` or
-`(node .size)`. Paths are unaffected: an Int uses `ListLike`, a name uses
-`MapLike`. Values that implement only one protocol keep bare sends:
-`([1 2] .size)` is `2`.
+**Node** has both views. An Int selects a body item; a name selects a prop.
 
 **Stream** is a lazy list of unknown size; `size` returns `-1`.
 
@@ -778,8 +767,7 @@ different things: `(node .ListLike:size)` counts body items,
 - `*` reads to the end, consuming the Stream.
 - `set`, `insert`, and `delete` raise.
 
-**`$path/traversal`** reports what a value supports, derived from the
-protocols:
+**`$path/traversal`** reports native or user-defined read views:
 
 ```gene
 ($path/traversal [1 2 3])     # {^^list ^!map ^list_size 3}
@@ -792,11 +780,9 @@ protocols:
 `^map_size` appear only for a view it has, and are `-1` when unknown. A Node
 has both, with one size each.
 
-**Migration.** `IndexRead` (`size`, `at`) and `IndexWrite` (`put_at`) exist
-today and Paths already use them (probed: a user type implementing `size`
-and `at` gives `g/1`, `d/g/-1`, and `nil` past the end). `ListLike` replaces
-both: `at` becomes `get`, `put_at` becomes `set`; existing impls move over.
-Map gains `.set`, matching `MapLike`; `.put` stays (Appendix B).
+**Migration.** Move `IndexRead` (`size`, `at`) to `ListLike` (`size`, `get`).
+Move `IndexWrite`'s `put_at` to `MutableListLike:set` and supply `insert`
+and `delete` there too. Map gains `.set`; `.put` stays (Appendix B).
 
 ---
 
@@ -839,12 +825,14 @@ pulling from it.
 Every write splits the Path into a **parent Path** (all segments but the
 last selector and any trailing guard) and a **last selector** (§3.5).
 
+- **Delete checks the entire Path for plurality before traversal** (§8.5).
 - **The parent must exist.** A parent that is a miss raises `PathMissing`,
   unless a `?` in the parent part makes the write a no-op. A parent of the
-  wrong kind raises the same `Fault` a read would. A plural parent selector
-  (a Range, a Regex) that selects nothing writes nothing and returns `[]`.
-- **In place**, the last selector must be a selector; earlier segments may
-  be anything, since only the final parent is mutated.
+  wrong kind raises the same `Fault` a read would. For writes that allow
+  plural parents, a Range or Regex that selects nothing writes nothing
+  and returns `[]`.
+- **In place**, only the final parent is mutated. Earlier segments may
+  include transforms subject to the operation's restrictions.
 - **Persistent** (deferred, §12), every segment must be a selector or a guard, since the
   copy is rebuilt along the locations.
 - In both, no segment may be one of the read-only kinds (§8.6).
@@ -863,7 +851,7 @@ last selector and any trailing guard) and a **last selector** (§3.5).
 - Returns the stored value.
 
 Appending to a List is *insert*, a separate operation, deferred.
-`ListLike:insert` already exists, so it needs no new protocol.
+`MutableListLike:insert` already exists, so it needs no new protocol.
 
 ### 8.2 Update
 
@@ -955,35 +943,25 @@ as `(fn [_ v] (f v))`. The book's
 
 ### 8.5 Delete
 
-- Last selector: an Int, a Range, a List of segments, a name, or a Regex.
-- Positions are removed through `ListLike:delete`; later items shift down.
-  Delete follows the same traversal order as every other operation: there is
-  no automatic descending sort. Removals apply immediately in path order,
-  each re-bounds-checked against the list as the last removal left it.
-- A final Range, or a final List with more than one position, raises a
-  `Fault` unless the call passes `^^allow_shift`. A single position, named
-  lists, and positions in a non-final selector need no option. With the
-  option, `[0 1]` removes old items 0 and 2 (position 1 of what is left) and
-  `[1 0]` removes the first two.
-- With `^^allow_shift` the caller orders positions descending, or supplies a
-  reversed Range. Index shifting and mutation through shared containers are
-  known limitations: no global mutation planning, no alias tracking; the
-  current bounds are checked before each removal.
-- Names and Regex matches are removed through `MapLike:delete`. A Node
-  supports both selector families in separate Lists.
-- **A missing child is a no-op.**
+- `(p .delete root)` requires a **singular Path**. Before traversal, any
+  plural segment anywhere in `p` raises a `Fault`, even in the parent Path.
+  That includes a List of positions or names (even one), a Range, a Regex,
+  `*`, `$path/children`, `$path/props`, `$path/descendants`, and a generator.
+  The number of matches is irrelevant. There is no option to bypass this check.
+- The last selector is one Int or one name. On user types, removal uses
+  `MutableListLike:delete` or `MutableMapLike:delete`, respectively.
+- Returns the removed value. **A missing child is a no-op** that returns `nil`.
 - On a typed Node, removing a required field or a fixed positional body
   item fails validation; removing an optional field is fine.
-- Returns the removed value for a singular last selector, or a List of
-  removed values in path order for a plural one. A position or key that was
-  absent contributes `nil`: `((Path [3 9 0]) .delete [10 20 30 40]
-  ^^allow_shift)` answers `[40 nil 10]`.
+- To remove several entries, choose the keys or positions explicitly and
+  issue one singular delete per entry. Removing a position shifts later
+  items down, so consider deleting original positions in descending order.
 
 ### 8.6 Plural writes and read-only segments
 
-The middle of a write Path may be plural, which writes every matching
-location. The plural segment must be an ordinary selector: a Range, a List
-of segments, or a Regex.
+`set`, `update`, and their `_with` forms can write every matching location
+through a Range, a List of segments, or a Regex, including in the parent
+Path. `create` allows plural selectors subject to §8.1. `delete` never does.
 
 **`*`, `$path/children`, `$path/props`, `$path/descendants`, and Predicates
 are read-only for now.** A write Path that contains any of them raises a
@@ -1021,7 +999,7 @@ a replacement:
 | | in place (mutates) | persistent (new root; deferred, §12) |
 |---|---|---|
 | spelling | `(set p v)` and the Path messages `.create`, `.update`, `.set`, `.update_with`, `.set_with`, `.delete` | `$path/set`, `$path/update`, `$path/set_with`, `$path/update_with`, `$path/delete` |
-| segments before the last selector | anything except read-only kinds | selectors and guards, except read-only kinds |
+| segments before the last selector | no read-only kinds; no plural segments for delete | selectors and guards subject to the same restrictions |
 | frozen root or containers | raises `cannot mutate immutable ...` | works |
 | plural failure | best-effort | no new root |
 | returns | the value written or removed | the new root |
@@ -1165,20 +1143,23 @@ data/users/1/name                                  # => "Ada"
 (let d1 ($path/delete data /users/0))
 d1/users/0/name                                    # => "Ada"        (later items shift down)
 
-(let d2 ($path/delete data (Path "config" db)))
+(let d2 ($path/delete ($path/delete data /config/db_host) /config/db_port))
 d2/config                                          # => {^name "app"}
 
-(let d3 ($path/delete data (Path "users" ($range 0 2))))   # the shift rule of §8.5 would apply here too
+(let d3 ($path/delete ($path/delete data /users/1) /users/0))
 ($into ((Path "users" "*" "name") .all d3) [])     # => ["Linus"]
 
 (let d4 ($path/delete data /users/0/phone))        # a missing child: a no-op
 (== d4 data)                                       # => true         (nothing removed)
 
 # in place
-(/users/0 .delete data)                            # => {^name "Grace" ^roles []}  (the removed value)
-(let firsts [0 1])
-((Path "users" firsts) .delete data)               # a Fault: several positions shift each other
-((Path "users" firsts) .delete data ^^allow_shift)  # removes old items 0 and 2
+# A plural parent fails before traversal, even with just one alternative.
+(try ((Path "users" [1] "email") .delete data) catch Fault "rejected")
+
+# Remove the first two users one at a time, highest position first.
+(/users/1 .delete data)                            # removes Ada
+(/users/0 .delete data)                            # => {^name "Grace" ^roles []}
+data/users/0/name                                  # => "Linus"
 ```
 
 ---
@@ -1245,7 +1226,7 @@ Following AGENTS.md ("Raise typed errors in libraries"):
 |---|---|---|
 | `PathMissing` | Error | a `!` guard on `nil` or a miss; an update target absent; the parent of a write absent |
 | `PathExists` | Error | create on a present key |
-| wrong-shape Faults | Fault | a name on an Int; an Int on a Map; an undeclared field; `*` or an Int on a Str; a Regex on a Str; a negative position on a Stream; a transform as the last segment of a write; a non-selector in a persistent write; a read-only segment in a write; a callable that does not accept one argument; a nested List of segments; a List that mixes positions with names; a Regex in a create; a delete through a final Range or several positions without `^^allow_shift`; an unsupported or deferred segment kind |
+| wrong-shape Faults | Fault | a name on an Int; an Int on a Map; an undeclared field; `*` or an Int on a Str; a Regex on a Str; a negative position on a Stream; a transform as the last segment of a write; a non-selector in a persistent write; a read-only segment in a write; a callable that does not accept one argument; a nested List of segments; a List that mixes positions with names; a Regex in a create; any plural segment in a delete (before traversal); an unsupported or deferred segment kind |
 
 `PathMissing` carries `^path` (the whole Path), `^at` (the 0-based index of
 the failing segment in `.segments`), and `^found` (`"nil"` or `"missing"`).
@@ -1280,8 +1261,7 @@ carries `^path` and `^key`.
   `$assoc_in`/`$update_in`/`$dissoc_in` onto them, delete of List elements
   through `$dissoc_in`, and removing the head/props/body/meta anatomy
   special case from those three functions (Appendix A defects 3 and 4; the
-  two spec tests move to `.set_head` then), and whether `$path/delete`
-  takes `^^allow_shift` for a final Range (it should, as in §8.5). Until then the three functions
+  two spec tests move to `.set_head` then). Until then the three functions
   keep today's behavior and their global names.
 - **`^default` on `set_with`**, passed to the callback in place of `nil`
   for a missing child: `(... (fn [_ n] (+ n 1)) ^default 0)`. A separate
@@ -1365,15 +1345,13 @@ and `$path/match` covers matching string values.
 5. **Str and Bytes**: the Str messages `.chars`, `.graphemes`, `.bytes`;
    the `s/.chars/1` hint on Str and the `$binary` hint on Bytes. Both stay
    leaves, as they are today.
-6. **Traversal protocols**: `ListLike` (with `insert` and `delete`) and
-   `MapLike` (with `keys`); replace `IndexRead` and `IndexWrite` and migrate
-   their impls; add Map's `.set` (`.put` stays); implement the protocols for
-   the built-in values, including Node (qualified only) and Stream (size
-   `-1`, consuming reads); route every segment kind through them;
-   `$path/traversal`. Add `^^include_start`/`^^include_end` to `$range` and
+6. **Traversal protocols**: migrate `IndexRead` and `IndexWrite` to the
+   separate read and mutable impls (§6). Keep built-in traversal native;
+   add Map's `.set` (`.put` stays) and `$path/traversal`.
+   Add `^^include_start`/`^^include_end` to `$range` and
    the Node message `.set_head`.
-7. **List of segments, Range, and Regex** for query and delete; delete of
-   List elements.
+7. **List of segments, Range, and Regex** for query and supported plural
+   writes; delete List elements only through singular Paths.
 8. **`.all`** and first-success semantics, keeping the singular fast path.
 9. **In-place create, update, set, delete**, with `PathMissing` and
    `PathExists`; the computed forms `.update_with` and `.set_with` with the
@@ -1485,12 +1463,11 @@ the design as agreed; this appendix wins where it disagrees with them.
   `.update`, `.set`, `.update_with`, `.set_with`, `.delete`, with
   `PathMissing` and `PathExists`, guards before and after the last selector,
   plural writes through a Range, a List of segments, or a Regex, and the
-  read-only segments rejected. Positions delete in path order (§8.5);
-  a final Range or several positions needs `^^allow_shift`.
-- **Protocols** (§6): `ListLike` and `MapLike` replace `IndexRead` and
-  `IndexWrite`, and every message is required. A user type that implements
-  them works with `*`, a Range, an Int, a name, a Regex, the writes, and
-  delete. `$path/traversal` reports a value's list and map views.
+  read-only segments rejected. Delete rejects any plural segment before
+  traversal (§8.5); create rejects a Regex anywhere in the Path.
+- **Protocols** (§6): `ListLike` and `MapLike` supply read views. User types
+  add `MutableListLike` or `MutableMapLike` for mutation of the corresponding
+  view. `$path/traversal` reports a value's list and map views.
 - **Other**: `$range` takes `^^include_end` and `^!include_start` (the
   positional fourth argument is gone); Node has `.set_head`; Map has `.set`;
   the reader rejects a literal glued after `/` (`a/"x"/b`); a plain
@@ -1502,15 +1479,14 @@ the design as agreed; this appendix wins where it disagrees with them.
   binary.
 - **Reference**: `src/gene/lib/path.doc.gene` documents `$path`;
   `fs/path.doc.gene` documents `$fs/path`; `root.doc.gene` documents `$range`,
-  `ListLike`, `MapLike`, `PathMissing`, and `PathExists`; `str.doc.gene`
-  documents `$str/chars`, `graphemes`, and `bytes`.
+  `ListLike`, `MutableListLike`, `MapLike`, `MutableMapLike`, `PathMissing`,
+  and `PathExists`; `str.doc.gene` documents `$str/chars`, `graphemes`, and `bytes`.
 - **Tests**: `tests/stdlib/path_spec.gene` (91 examples: query one, query all,
   update, delete, guards, protocols, text segments).
 
 **Differences from the text above**
 
-- **Review round** (after the first commit): delete is path-ordered, not
-  highest-first, and gated by `^^allow_shift`; List segments are one family
+- **Review round** (after the first commit): List segments are one family
   (checked when the Path is built, literal ones at compile time); first
   occurrence wins for duplicate positions/keys on reads and writes;
   `.create` refuses a Regex anywhere in the Path (§8.1); a write through a

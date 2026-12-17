@@ -10332,17 +10332,19 @@ suite "spec — core value protocol admission":
       " (message compare [other : VectorBox] : Int 0)) " &
       "(impl ListLike for VectorBox " &
       " (message size [] : Int 0) " &
-      " (message get [index : Int] : Any nil) " &
+      " (message get [index : Int] : Any nil)) " &
+      "(impl MutableListLike for VectorBox " &
       " (message set [index : Int value : Any] : Any value) " &
       " (message insert [index : Int value : Any] : Any value) " &
       " (message delete [index : Int] : Any nil)) " &
       "(impl MapLike for VectorBox " &
       " (message get [key : Str] : Any nil) " &
       " (message size [] : Int 0) " &
-      " (message set [key : Str value : Any] : Any value) " &
       " (message has? [key : Str] : Bool false) " &
-      " (message delete [key : Str] : Any nil) " &
-      " (message keys [] : List []))")
+      " (message keys [] : List [])) " &
+      "(impl MutableMapLike for VectorBox " &
+      " (message set [key : Str value : Any] : Any value) " &
+      " (message delete [key : Str] : Any nil))")
     let module = newApplication(dir).loadFileModule(dir / "value.gene")
     let moduleScope = module.moduleRootNamespace.nsScope
     moduleScope.materializeMirroredVars()
@@ -10360,10 +10362,7 @@ suite "spec — core value protocol admission":
     let ring = "(type Ring ^props {^\x69tems List}) " &
       "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message get [index : Int] : Any self/items/%index) " &
-      " (message set [index : Int value : Any] : Any nil) " &
-      " (message insert [index : Int value : Any] : Any nil) " &
-      " (message delete [index : Int] : Any nil)) "
+      " (message get [index : Int] : Any self/items/%index)) "
     writeFile(dir / "used.gene", ring &
       "(let used (Ring ^items [1 2 3])) (let first used/0) (let last used/-1)")
     let used = newApplication(dir).loadFileModule(dir / "used.gene")
@@ -10458,12 +10457,24 @@ suite "spec — core value protocol admission":
     check_eval_error("(type Key ^props {}) " &
       "(impl ValueHash for Key (message hash [] : Int 1))",
       "ValueHash requires ValueEq")
-  test "a ListLike impl must supply every message":
+
+  test "ListLike requires get as well as size":
     check_eval_error("(type Buffer ^props {}) " &
-      "(impl ListLike for Buffer " &
-      " (message size [] : Int 0) " &
-      " (message get [index : Int] : Any nil))",
+      "(impl ListLike for Buffer (message size [] : Int 0))",
       "is missing message")
+
+  test "mutable collection protocols require their matching read contracts":
+    check_eval_error("(type Buffer ^props {}) " &
+      "(impl MutableListLike for Buffer " &
+      " (message set [index : Int value : Any] : Any value) " &
+      " (message insert [index : Int value : Any] : Any value) " &
+      " (message delete [index : Int] : Any nil))",
+      "MutableListLike requires ListLike")
+    check_eval_error("(type Buffer ^props {}) " &
+      "(impl MutableMapLike for Buffer " &
+      " (message set [key : Str value : Any] : Any value) " &
+      " (message delete [key : Str] : Any nil))",
+      "MutableMapLike requires MapLike")
 
   test "a derived protocol cannot implicitly extend a core VM fallback":
     check_eval_error("(protocol CustomEq ^inherit [ValueEq] " &
@@ -10605,13 +10616,14 @@ suite "spec — indexed value witnesses":
   let ringDecl = "(type Ring ^props {^items List}) " &
     "(impl ListLike for Ring " &
     " (message size [] : Int ($size self/items)) " &
-    " (message get [index : Int] : Any self/items/%index) " &
+    " (message get [index : Int] : Any self/items/%index)) " &
+    "(impl MutableListLike for Ring " &
     " (message set [index : Int value : Any] : Any " &
     "   (set self/items/%index value)) " &
     " (message insert [index : Int value : Any] : Any nil) " &
     " (message delete [index : Int] : Any nil)) "
 
-  test "paths, selector calls, size, and set share ListLike":
+  test "paths, selector calls, and size use ListLike; set uses MutableListLike":
     check_eval(ringDecl &
       "(var r (Ring ^items [10 20 30])) " &
       "(var i 1.0) " &
@@ -10636,8 +10648,7 @@ suite "spec — indexed value witnesses":
     check_eval("(type HugeIndex ^props {}) " &
       "(impl ListLike for HugeIndex " &
       " (message size [] : Int 18446744073709551617) " &
-      " (message get [index : Int] : Any index) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any index)) " &
       "(let h (HugeIndex)) (let i 18446744073709551616) " &
       "[h/%i h/-1]",
       "[18446744073709551616 18446744073709551616]")
@@ -10646,19 +10657,16 @@ suite "spec — indexed value witnesses":
     let readOnly = "(type Snapshot ^body [Int...]) " &
       "(impl ListLike for Snapshot " &
       " (message size [] : Int 1) " &
-      " (message get [index : Int] : Any 42) " &
-      " (message set [index : Int value : Any] : Any (fail \"snapshot is read-only\")) " &
-      " (message insert [index : Int value : Any] : Any (fail \"snapshot is read-only\")) " &
-      " (message delete [index : Int] : Any (fail \"snapshot is read-only\"))) "
+      " (message get [index : Int] : Any 42)) "
     check_eval(readOnly & "(let s (Snapshot 7)) [s/0 s/-1 ($size s)]",
       "[42 42 1]")
     check_eval_error(readOnly & "(var s (Snapshot 7)) (set s/0 9)",
-      "snapshot is read-only")
+      "MutableListLike is required to mutate Snapshot")
     check_eval_error(ringDecl &
       "(var r #(Ring ^items [1])) (set r/0 9)",
       "cannot mutate immutable Node")
 
-  test "nil reaches the ListLike set callback as nil":
+  test "nil reaches the MutableListLike set callback as nil":
     check_eval(ringDecl &
       "(var r (Ring ^items [1])) (set r/0 nil) r/items/0", "nil")
 
@@ -10666,28 +10674,24 @@ suite "spec — indexed value witnesses":
     check_eval_error("(type BadSize ^props {}) " &
       "(impl ListLike for BadSize " &
       " (message size [] : Int -1) " &
-      " (message get [index : Int] : Any 1) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any 1)) " &
       "(var b (BadSize)) b/0", "ListLike:size must return a nonnegative Int")
     check_eval("(type Hole ^props {}) " &
       "(impl ListLike for Hole " &
       " (message size [] : Int 1) " &
-      " (message get [index : Int] : Any nil) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any nil)) " &
       "(var h (Hole)) h/0", "nil")
 
   test "a recursive indexed read raises instead of exhausting the VM stack":
     check_eval_error("(type LoopRead ^props {}) " &
       "(impl ListLike for LoopRead " &
       " (message size [] : Int 1) " &
-      " (message get [index : Int] : Any self/%index) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any self/%index)) " &
       "(var r (LoopRead)) r/0", "ValueOperationReentry")
     check_eval_error("(type AsyncIndex ^props {}) " &
       "(impl ListLike for AsyncIndex " &
       " (message size [] : Int (await (spawn 1))) " &
-      " (message get [index : Int] : Any 1) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any 1)) " &
       "(var r (AsyncIndex)) r/0",
       "cannot suspend or run the scheduler inside a value witness")
 
@@ -14155,8 +14159,7 @@ suite "spec — node collection families":
     check_eval("(type Ring ^props {^items List}) " &
       "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message get [index : Int] : Any self/items/%index) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any self/items/%index)) " &
       "(var r (Ring ^items [10 20 30])) " &
       "[(r .get 0) (r .get -1) (== (r .get 9) nil) " &
       " ($size r) ($first r) ($last r) ($map r (fn [x] (+ x 1))) " &
@@ -14165,15 +14168,13 @@ suite "spec — node collection families":
     check_eval("(type Ring ^props {^items List}) " &
       "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message get [index : Int] : Any self/items/%index) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any self/items/%index)) " &
       "(var r (Ring ^items [10 20 30])) (var out []) " &
       "(for x in r (out .push x)) out", "[10 20 30]")
     check_eval("(type Ring ^props {^items List}) " &
       "(impl ListLike for Ring " &
       " (message size [] : Int ($size self/items)) " &
-      " (message get [index : Int] : Any self/items/%index) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [index : Int] : Any self/items/%index)) " &
       "(let r (Ring ^items [10 20 30])) " &
       "[($respond_to? r \"size\") ($respond_to? r \"map_map\")]",
       "[true true]")
@@ -14183,8 +14184,7 @@ suite "spec — node collection families":
       "(type Counted ^props {^items List}) " &
       "(impl ListLike for Counted " &
       " (message size [] : Int (set size_calls (+ size_calls 1)) ($size self/items)) " &
-      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i)) " &
       "(let r (Counted ^items [10 20 30])) " &
       "[(do (let n ($size r)) [n size_calls at_calls]) " &
       " (do (set size_calls 0) (set at_calls 0) " &
@@ -14194,16 +14194,14 @@ suite "spec — node collection families":
       "(type Counted ^props {^items List}) " &
       "(impl ListLike for Counted " &
       " (message size [] : Int (set size_calls (+ size_calls 1)) ($size self/items)) " &
-      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [i : Int] : Any (set at_calls (+ at_calls 1)) self/items/%i)) " &
       "(let r (Counted ^items [10 20 30])) " &
       "[($map r (fn [x] (+ x 1))) size_calls at_calls]",
       "[[11 21 31] 1 3]")
     check_eval("(type Huge ^props {}) " &
       "(impl ListLike for Huge " &
       " (message size [] : Int 18446744073709551617) " &
-      " (message get [i : Int] : Any i) " &
-      " (message set [index : Int value : Any] : Any nil) (message insert [index : Int value : Any] : Any nil) (message delete [index : Int] : Any nil)) " &
+      " (message get [i : Int] : Any i)) " &
       "(let h (Huge)) " &
       "[($size h) ($empty? h) " &
       " (try ($map h (fn [x] x)) catch Fault \"too large\")]",

@@ -135,26 +135,34 @@ A protocol whose impl lives in another module is brought in with
 
 ## Standing in for a collection
 
-Two built-in protocols let a type of your own behave like a List or a Map
-where paths and the list family read it:
+For a read-only collection, implement just the messages needed to read it:
 
-- `ListLike` reads and writes by position: `get`, `size`, `set`, `insert`,
-  and `delete`;
-- `MapLike` reads and writes by name: `get`, `size`, `set`, `has?`, `delete`,
-  and `keys`.
+- `ListLike` reads by position with `get` and `size`.
+- `MapLike` reads by name with `get`, `size`, `has?`, and `keys`.
 
-An impl supplies every message of its protocol, and a read-only type
-implements the writers by raising. Once `Ring` is `ListLike`, a path reads
-and writes it by position, `*` and a Range select from it, and `$size` counts
-it:
+To support writes, add a separate `impl` for the same type:
+
+- `(impl MutableListLike for T ...)` supplies `set`, `insert`, and `delete`.
+- `(impl MutableMapLike for T ...)` supplies `set` and `delete`.
+
+Each mutable impl requires the matching read impl. The type can inherit
+that impl from its parent; the protocols do not inherit from one another.
+Built-in collections still use native traversal.
+
+Here `ListLike` lets a path read `Ring` by position, `*` or a Range, and
+lets `$size` count it. `MutableListLike` lets `set` replace an item:
 
 ```gene runnable
 (type Ring ^props {^items List})
 (impl ListLike for Ring
   (message size [] : Int ($size self/items))
-  (message get [index : Int] : Any self/items/%index)
+  (message get [index : Int] : Any self/items/%index))
+(impl MutableListLike for Ring
   (message set [index : Int value : Any] : Any (set self/items/%index value))
-  (message insert [index : Int value : Any] : Any (self/items .push value))
+  (message insert [index : Int value : Any] : Any
+    (let prefix ($take self/items index))
+    (prefix .push value)
+    (set self/items ($into ($drop self/items index) prefix)))
   (message delete [index : Int] : Any ((Path "items" index) .delete self)))
 (let ring (Ring ^items [10 20 30]))
 (set ring/1 99)
@@ -162,8 +170,9 @@ it:
 # [10 30 3 [10 99 30]]
 ```
 
-A `MapLike` type answers the names it does not store itself, so `reg/alpha`,
-`(set reg/beta 2)`, and a Regex segment all go through it.
+`MapLike` handles names that are not fields of the type. It lets a path
+read `reg/alpha` or select keys with a Regex. Writing `(set reg/beta 2)`
+also requires `MutableMapLike`.
 
 ## Deriving an implementation
 

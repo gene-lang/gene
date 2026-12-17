@@ -31,10 +31,7 @@ suite "value operations — backend boundaries":
 
   let eq = "(impl ValueEq for Key (message equal [other : Key] : Bool true)) "
   let indexed = "(impl ListLike for Key (message size [] : Int 1) " &
-                "(message get [index : Int] : Any nil) " &
-                "(message set [index : Int value : Any] : Any value) " &
-                "(message insert [index : Int value : Any] : Any value) " &
-                "(message delete [index : Int] : Any nil)) "
+                "(message get [index : Int] : Any nil)) "
   let declarations = @[
     ("ValueEq", eq),
     ("ValueHash", eq & "(impl ValueHash for Key (message hash [] : Int 7)) "),
