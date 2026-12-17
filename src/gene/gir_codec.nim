@@ -48,6 +48,15 @@ proc fromJsonHook(cache: var CompilerPreparationCache, node: JsonNode) =
     raise newException(ValueError, "encoded GIR must not contain a compiler cache")
   cache = CompilerPreparationCache()
 
+proc toJsonHook(inst: Instruction, opt: ToJsonOptions): JsonNode =
+  ## Operand names are process-local ids in memory; encode the strings.
+  toJson(inst.toLegacy, opt)
+
+proc fromJsonHook(inst: var Instruction, node: JsonNode, opt: Joptions) =
+  var legacy: LegacyInstruction
+  fromJson(legacy, node, opt)
+  inst = legacy.fromLegacy
+
 proc validateInertValue*(value: Value, seen: var HashSet[uint64]) =
   if value.kind > vkPipeline:
     raise newException(ValueError, "executable GIR contains a runtime value: " & $value.kind)

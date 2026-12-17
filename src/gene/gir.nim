@@ -4,7 +4,9 @@
 ## prototypes. It is the handoff boundary between syntax compilation and runtime
 ## execution.
 
-import std/[math, os, sets, strutils, tables]
+import std/[hashes, math, os, sets, strutils, tables, typetraits]
+when compileOption("threads"):
+  import std/locks
 import ./[clause_syntax, printer, types]
 
 const
@@ -203,13 +205,17 @@ type
     opPathSplice              # %k: protect Str/Sym keys from Path syntax
 
   Instruction* = object
+    ## Plain data, 32 bytes. Operand names live in a process-wide interned
+    ## table (`name`/`names` below read them back); id 0 is the empty name or
+    ## list. GIR artifacts and JSON still carry the strings themselves
+    ## (`LegacyInstruction`), so the encoding does not depend on these ids.
     op*: OpCode
-    intArg*: int
-    depth*: int
-    name*: string
-    names*: seq[string]
     flag*: bool
     tail*: bool
+    nameId*: int32
+    intArg*: int
+    depth*: int
+    namesId*: int32
 
   ParamDefault* = object
     optional*: bool
@@ -1072,18 +1078,138 @@ proc `=destroy`(chunk: var ChunkObj) =
       `=destroy`(field)
   `=destroy`(chunk.macroRuntimeLease)
 
-type InstructionWithoutTail = object
-  ## Target-relative layout baseline for the pre-TCO instruction shape.
-  op: OpCode
-  intArg: int
-  depth: int
-  name: string
-  names: seq[string]
-  flag: bool
+# --- Interned instruction operand names -------------------------------------
+#
+# Append-only and never freed: ids stay valid for the life of the process, so a
+# chunk shared with a scheduler worker reads them without a lock. Storage is in
+# fixed blocks that never move; only interning takes the lock.
+
+const
+  OperandBlockBits = 10
+  OperandBlockSize = 1 shl OperandBlockBits
+  OperandBlockMask = OperandBlockSize - 1
+  MaxOperandBlocks = 1 shl 14
+
+type
+  OperandNameBlock = array[OperandBlockSize, string]
+  OperandNamesBlock = array[OperandBlockSize, seq[string]]
+
+var
+  operandNameBlocks: array[MaxOperandBlocks, ptr OperandNameBlock]
+  operandNamesBlocks: array[MaxOperandBlocks, ptr OperandNamesBlock]
+  operandNameIds: Table[string, int32]
+  operandNamesIds: Table[seq[string], int32]
+  operandNameCount = 1'i32
+  operandNamesCount = 1'i32
+when compileOption("threads"):
+  var operandLock: Lock
+  initLock(operandLock)
+  template withOperandLock(body: untyped) =
+    withLock operandLock: body
+else:
+  template withOperandLock(body: untyped) = body
+operandNameBlocks[0] = cast[ptr OperandNameBlock](allocShared0(sizeof(OperandNameBlock)))
+operandNamesBlocks[0] = cast[ptr OperandNamesBlock](allocShared0(sizeof(OperandNamesBlock)))
+
+proc internOperandName*(name: string): int32 =
+  if name.len == 0: return 0
+  {.cast(gcsafe).}:
+    withOperandLock:
+      result = operandNameIds.getOrDefault(name, 0'i32)
+      if result == 0:
+        result = operandNameCount
+        let blockIndex = int(result shr OperandBlockBits)
+        doAssert blockIndex < MaxOperandBlocks, "too many instruction operand names"
+        if operandNameBlocks[blockIndex] == nil:
+          operandNameBlocks[blockIndex] =
+            cast[ptr OperandNameBlock](allocShared0(sizeof(OperandNameBlock)))
+        operandNameBlocks[blockIndex][result and OperandBlockMask] = name
+        operandNameIds[name] = result
+        inc operandNameCount
+
+proc internOperandNames*(names: seq[string]): int32 =
+  if names.len == 0: return 0
+  {.cast(gcsafe).}:
+    withOperandLock:
+      result = operandNamesIds.getOrDefault(names, 0'i32)
+      if result == 0:
+        result = operandNamesCount
+        let blockIndex = int(result shr OperandBlockBits)
+        doAssert blockIndex < MaxOperandBlocks, "too many instruction operand name lists"
+        if operandNamesBlocks[blockIndex] == nil:
+          operandNamesBlocks[blockIndex] =
+            cast[ptr OperandNamesBlock](allocShared0(sizeof(OperandNamesBlock)))
+        operandNamesBlocks[blockIndex][result and OperandBlockMask] = names
+        operandNamesIds[names] = result
+        inc operandNamesCount
+
+{.push boundChecks: off, overflowChecks: off.}
+proc operandNameSlot*(id: int32): ptr string {.inline.} =
+  addr operandNameBlocks[id shr OperandBlockBits][id and OperandBlockMask]
+
+proc operandNamesSlot*(id: int32): ptr seq[string] {.inline.} =
+  addr operandNamesBlocks[id shr OperandBlockBits][id and OperandBlockMask]
+{.pop.}
+
+# Reads name the shared interned entry itself, as the old fields did, so a
+# `for` loop or a borrow reads it in place. A `lent` proc would be read-only,
+# but Nim copies a `lent` result bound to a loop or `let` (a whole seq[string]
+# per map literal: +11% on map_literal_1M). Writing through these would rename
+# every instruction that shares the entry: change a name only with the setters
+# below. `nim check -d:geneCheckOperandNames` swaps in the `lent` procs so the
+# compiler rejects any write.
+when defined(geneCheckOperandNames):
+  proc name*(inst: Instruction): lent string {.inline.} =
+    operandNameSlot(inst.nameId)[]
+  proc name*(inst: ptr Instruction): lent string {.inline.} =
+    operandNameSlot(inst[].nameId)[]
+  proc names*(inst: Instruction): lent seq[string] {.inline.} =
+    operandNamesSlot(inst.namesId)[]
+  proc names*(inst: ptr Instruction): lent seq[string] {.inline.} =
+    operandNamesSlot(inst[].namesId)[]
+else:
+  template name*(inst: Instruction): string = operandNameSlot(inst.nameId)[]
+  template name*(inst: ptr Instruction): string =
+    operandNameSlot(inst[].nameId)[]
+  template names*(inst: Instruction): seq[string] =
+    operandNamesSlot(inst.namesId)[]
+  template names*(inst: ptr Instruction): seq[string] =
+    operandNamesSlot(inst[].namesId)[]
+template `name=`*(inst: var Instruction, value: string) =
+  inst.nameId = internOperandName(value)
+template `names=`*(inst: var Instruction, value: seq[string]) =
+  inst.namesId = internOperandNames(value)
+
+proc newInstruction*(op: OpCode, intArg = 0, depth = 0, name = "",
+                     names: seq[string] = @[], flag = false,
+                     tail = false): Instruction =
+  Instruction(op: op, intArg: intArg, depth: depth,
+              nameId: internOperandName(name),
+              namesId: internOperandNames(names), flag: flag, tail: tail)
+
+type LegacyInstruction* = object
+  ## The encoded instruction shape, field for field what GIR JSON and binary
+  ## artifacts carried before operand names were interned.
+  op*: OpCode
+  intArg*: int
+  depth*: int
+  name*: string
+  names*: seq[string]
+  flag*: bool
+  tail*: bool
+
+proc toLegacy*(inst: Instruction): LegacyInstruction =
+  LegacyInstruction(op: inst.op, intArg: inst.intArg, depth: inst.depth,
+                    name: inst.name, names: inst.names, flag: inst.flag,
+                    tail: inst.tail)
+
+proc fromLegacy*(legacy: LegacyInstruction): Instruction =
+  newInstruction(legacy.op, legacy.intArg, legacy.depth, legacy.name,
+                 legacy.names, legacy.flag, legacy.tail)
 
 static:
-  doAssert sizeof(Instruction) == sizeof(InstructionWithoutTail),
-    "Instruction.tail must fit existing target padding"
+  doAssert sizeof(Instruction) == 32, "Instruction must stay 32 bytes"
+  doAssert supportsCopyMem(Instruction), "Instruction must stay plain data"
 
 proc newGensymContext*(hash: string, depth: int): GensymContext =
   GensymContext(hash: hash, depth: depth)

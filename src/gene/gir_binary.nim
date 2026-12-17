@@ -504,6 +504,7 @@ proc putBin[T](w: var BinWriter, x: T) =
       when T is Chunk: w.putObject(x[], chunkSkipped)
       elif T is FunctionProto: w.putObject(x[], functionSkipped)
       else: w.putObject(x[], "")
+  elif T is Instruction: w.putObject(x.toLegacy, "")
   elif T is object or T is tuple: w.putObject(x, "")
   else: {.error: "GIR binary codec: unsupported type " & $T.}
 
@@ -581,6 +582,13 @@ proc getBin[T](r: var BinReader, x: var T) =
       else: r.getObject(x[], "")
       r.leave()
     else: fail("reference marker out of range")
+  elif T is Instruction:
+    # Operand names are process-local ids in memory; decode the strings.
+    var legacy: LegacyInstruction
+    r.enter()
+    r.getObject(legacy, "")
+    r.leave()
+    x = legacy.fromLegacy
   elif T is object or T is tuple:
     r.enter()
     r.getObject(x, "")

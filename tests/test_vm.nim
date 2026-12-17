@@ -3347,7 +3347,7 @@ suite "vm — fused stdlib paths":
     expanded.stdlibCacheSlots = 0
     for i, inst in fused.instructions:
       if inst.op == opLoadStdlibPath:
-        for part in [Instruction(op: opLoadName, name: "gene"),
+        for part in [newInstruction(opLoadName, name = "gene"),
                      Instruction(op: opPushConst, intArg: inst.intArg),
                      Instruction(op: opApplySelectorTop)]:
           expanded.instructions.add part

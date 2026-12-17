@@ -11030,10 +11030,10 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
   let checkedChunk = app.callableViewTemplate.chunk
   checkedChunk.owner = app.callableViewTemplate
   checkedChunk.localNames = @["payload"]
-  discard checkedChunk.emit(Instruction(op: opLoadLocal, intArg: 0, name: "payload"))
+  discard checkedChunk.emit(newInstruction(opLoadLocal, 0, name = "payload"))
   discard checkedChunk.emit(Instruction(op: opCheckCallableArguments))
   discard checkedChunk.emit(Instruction(op: opCallPrepared))
-  discard checkedChunk.emit(Instruction(op: opLoadLocal, intArg: 0, name: "payload"))
+  discard checkedChunk.emit(newInstruction(opLoadLocal, 0, name = "payload"))
   discard checkedChunk.emit(Instruction(op: opCheckCallableResult))
   discard checkedChunk.emit(Instruction(op: opReturn))
   buildThrowableTypes(result)

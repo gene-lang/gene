@@ -335,8 +335,7 @@ const CoreSpecialFormNames* = [
 proc emit(c: var Compiler, op: OpCode, intArg = 0, name = "",
           depth = 0,
           names: seq[string] = @[], flag = false, tail = false): int =
-  c.chunk.emit(Instruction(op: op, intArg: intArg, depth: depth,
-                           name: name, names: names, flag: flag, tail: tail),
+  c.chunk.emit(newInstruction(op, intArg, depth, name, names, flag, tail),
                c.currentLoc)
 
 proc callOpForArity(argCount: int): OpCode =
@@ -1736,7 +1735,7 @@ proc rewriteTailReturnGuards(proto: FunctionProto) =
         op: (if imm.ok: opReturnLocalIfIntLtImm else: opReturnLocalIfIntLtConst),
         intArg: load.intArg,
         depth: (if imm.ok: imm.value else: cmp.depth),
-        name: load.name, flag: cmp.flag)
+        nameId: load.nameId, flag: cmp.flag)
       proto.chunk.instructions[i + 1] = Instruction(op: opNoop)
       proto.chunk.instructions[i + 2] = Instruction(op: opNoop)
       proto.chunk.instructions[i + 3] = Instruction(op: opNoop)
@@ -1763,7 +1762,7 @@ proc rewriteBareIntReturnAdds(proto: FunctionProto) =
     if add.op == opIntAdd2 and ret.op == opReturnBareInt and
         sameScopeRecurs >= 2:
       proto.chunk.instructions[i] = Instruction(op: opReturnIntAdd2,
-                                                name: add.name)
+                                                nameId: add.nameId)
       # The opReturnBareInt stays. opReturnIntAdd2 never falls through to
       # it, but a branch that jumps to the function's return does: the
       # then-branch of `(if (< n 2) 1 ...)` lands there.
@@ -1807,7 +1806,7 @@ proc rewriteSelfRecursiveCalls(parent: Chunk) =
             proto.chunk.instructions[i] = Instruction(
               op: fusedOp, intArg: paramSlot,
               depth: (if imm.ok: imm.value else: sub.depth),
-              name: load.name, flag: imm.ok)
+              nameId: load.nameId, flag: imm.ok)
             proto.chunk.instructions[i + 1] = Instruction(op: opNoop)
             proto.chunk.instructions[i + 2] = Instruction(op: opNoop)
             inc i, 3
