@@ -149,12 +149,26 @@ proc validatePathSegments(body: openArray[Value]) =
           "Path segment " & $(i + 1) & " (" & seg.print() &
           ") must accept one argument")
     of pskList:
+      # A List of selectors belongs to one family: positional (Ints and
+      # Ranges) or named (names and Regexes). Mixing within a family is free;
+      # mixing families is a mistake even on a Node, whose body and props are
+      # addressed apart.
+      var positional = false
+      var named = false
       for element in seg.listItems:
         let inner = classifyPathSegment(element)
-        if inner notin {pskKey, pskInt, pskAsKey, pskRegex, pskRange}:
+        case inner
+        of pskInt, pskRange: positional = true
+        of pskKey, pskAsKey, pskRegex: named = true
+        else:
           raise newException(GeneError,
-            "Path segment " & $(i + 1) & ": a List of segments holds only " &
-            "Ints, names, Regexes, and Ranges, not " & element.print())
+            "Path segment " & $(i + 1) & ": a List of segments holds Ints and " &
+            "Ranges, or names and Regexes, not " & element.print())
+      if positional and named:
+        raise newException(GeneError,
+          "Path segment " & $(i + 1) & ": a List of segments is all positions " &
+          "(Ints, Ranges) or all names (Strs, Symbols, Regexes), not both: " &
+          seg.print())
     of pskNested:
       validatePathSegments(seg.body)
     else:
@@ -191,56 +205,20 @@ proc raiseSetPathMissing(segment: Value) {.noreturn.} =
 # The walker
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Targets: the concrete slots a selector names in one parent
+# ---------------------------------------------------------------------------
+
 type
-  PathFrame = object
-    i: int            ## the segment the values below feed into
-    vals: seq[Value]
-    pos: int
-    src: Value        ## a Stream pulled lazily instead of `vals`, or NIL
-
-  PathCursor = ref object of RootObj
-    path: Value       ## the Path being walked, for error values
-    segs: seq[Value]
-    kinds: seq[PathSegKind]
-    frames: seq[PathFrame]
-    scope: Scope
-
-proc newPathCursor(path, root: Value, scope: Scope): PathCursor =
-  # A literal Path (`(Path "a" [0 [1 2]])`) is built at compile time, so its
-  # build checks run here, before the first segment is read.
-  validatePathSegments(path.body)
-  result = PathCursor(path: path, scope: scope)
-  flattenPathSegments(path.body, result.segs)
-  for seg in result.segs:
-    result.kinds.add classifyPathSegment(seg)
-  result.frames.add PathFrame(i: 0, vals: @[root], pos: 0, src: NIL)
-
-proc closeAll(c: PathCursor) =
-  for frame in c.frames:
-    if frame.src.kind == vkStream:
-      try: frame.src.closeStream()
-      except CatchableError: discard
-  c.frames.setLen(0)
-
-proc missLookahead(c: PathCursor, at: int) =
-  ## A branch ended in a miss before segment `at`. A later `!` makes the miss
-  ## an error; a `?` first just ends the branch.
-  for j in at ..< c.segs.len:
-    case c.kinds[j]
-    of pskGuardBang:
-      raisePathMissingAt(c.path, j, "missing", c.scope)
-    of pskGuardOpt:
-      return
-    else:
-      discard
-
-proc pathNoChildren(target: Value, what: string) =
-  raise newException(GeneError,
-    pathTypeLabel(target) & " has no " & what & " for a path to select" &
-    (if what == "children":
-       "; `*` reads the children of a Node, a List, or a Stream"
-     elif what == "props": "; props reads the props of a Node"
-     else: ""))
+  PathTarget = object
+    ## One slot of a parent. A position is normalized against the parent's size
+    ## when the segment is entered; an index that does not name a slot is a
+    ## `miss`, never encoded as another position.
+    isIndex: bool
+    miss: bool
+    index: int64     ## a non-negative position, when not a miss
+    key: string      ## the name, for a key target
+    raw: string      ## the position as written, for a miss's message
 
 proc isIndexedValue(v: Value): bool =
   v.kind == vkNode and v.isIndexedNode
@@ -252,81 +230,83 @@ proc indexedSize(v: Value): int64 =
   if not size.tryIntVal(n): n = 0
   n
 
-proc collectChildren(v: Value, outs: var seq[Value], gen: var Value) =
-  case v.kind
+proc containerSize(parent: Value): int64 =
+  ## The number of positions a Path can address in `parent`, or -1 when it has
+  ## none.
+  case parent.kind
+  of vkList: int64(parent.listItems.len)
+  of vkNode:
+    if parent.isIndexedValue: parent.indexedSize else: int64(parent.body.len)
+  else: -1
+
+proc indexTarget(parent, raw: Value): PathTarget =
+  ## A position as a target, normalized the way a read normalizes it: negative
+  ## counts from the end, a whole Float is its Int, and anything else that does
+  ## not name an item is a miss.
+  let size = containerSize(parent)
+  if size < 0:
+    raisePathNotIndexable(parent, raw)
+  let n = normalizeNumericIndex(raw, newInt(size), false)
+  if n.isMissing:
+    return PathTarget(isIndex: true, miss: true, raw: raw.print())
+  PathTarget(isIndex: true, index: n.intVal, raw: raw.print())
+
+proc declaredFieldNames(typ: Value): seq[string] =
+  if typ.kind != vkType or typ.isEnumType: return
+  for field in typ.typeFields: result.add field.name
+
+proc visibleMapLikeKeys(node: Value): seq[string] =
+  ## The entries a Path sees in a user `MapLike`: the protocol's keys without
+  ## the type's declared fields, which are its storage, not its entries.
+  let declared = declaredFieldNames(node.head)
+  for key in node.mapLikeKeys:
+    if key notin declared and key notin result: result.add key
+
+proc regexKeys(parent: Value, re: Value): seq[string] =
+  ## The keys of `parent` that `re` matches, in entry order.
+  template take(key: string) =
+    if regexFindBounds(re, key, 0).found: result.add key
+  case parent.kind
   of vkNil:
     discard
-  of vkList:
-    for item in v.listItems: outs.add item
-  of vkNode:
-    if v.isIndexedValue:
-      let n = v.indexedSize
-      var i = 0'i64
-      while i < n:
-        outs.add readIndexedValue(v, newInt(i))
-        inc i
-    else:
-      for item in v.body: outs.add item
-  of vkStream:
-    gen = v
-  else:
-    pathNoChildren(v, "children")
-
-proc collectProps(v: Value, outs: var seq[Value]) =
-  case v.kind
-  of vkNil:
-    discard
-  of vkNode:
-    for _, val in v.props: outs.add val
-  else:
-    pathNoChildren(v, "props")
-
-proc childValues(v: Value, kids: var seq[Value]) =
-  ## The containers `descendants` walks through: Lists, Maps, HashMaps, and
-  ## Nodes (props, then body). Everything else is a leaf.
-  case v.kind
-  of vkList:
-    for item in v.listItems: kids.add item
   of vkMap:
-    for _, val in v.mapEntries: kids.add val
-  of vkHashMap:
-    for entry in v.hashMapEntries: kids.add entry.val
+    for key, _ in parent.mapEntries: take(key)
   of vkNode:
-    for _, val in v.props: kids.add val
-    for item in v.body: kids.add item
+    if parent.isMapLikeNode:
+      for key in parent.visibleMapLikeKeys: take(key)
+    else:
+      for key, _ in parent.props: take(key)
+  of vkHashMap:
+    for entry in parent.hashMapEntries:
+      if entry.key.kind == vkString: take(entry.key.strVal)
+  of vkNamespace, vkModule:
+    for name in replMemberNames(parent): take(name)
   else:
-    discard
+    raise newException(GeneError,
+      pathTypeLabel(parent) & " has no keys, so a Regex segment cannot select " &
+      "from it; to match a string write ($path/match re)")
 
-proc collectDescendants(v: Value, outs: var seq[Value]) =
-  if v.kind == vkNil: return
-  var seen = initHashSet[uint64]()
-  var stack: seq[Value]
-  var kids: seq[Value]
-  if v.kind notin {vkList, vkMap, vkHashMap, vkNode}:
-    return
-  seen.incl v.bits
-  kids.setLen(0)
-  childValues(v, kids)
-  for i in countdown(kids.high, 0): stack.add kids[i]
-  while stack.len > 0:
-    let item = stack.pop()
-    outs.add item
-    if item.kind in {vkList, vkMap, vkHashMap, vkNode}:
-      if seen.containsOrIncl(item.bits): continue
-      kids.setLen(0)
-      childValues(item, kids)
-      for i in countdown(kids.high, 0): stack.add kids[i]
+proc rangeOriginalStart(rng: Value): int64 =
+  ## `^!include_start` advances the start by one step when the Range is built.
+  ## A Path resolves the start the caller wrote, then steps.
+  if rng.rangeStartExcluded: rng.rangeStart - rng.rangeStep else: rng.rangeStart
 
 proc sliceIndices(rng: Value, n: int64): seq[int64] =
   ## The positions a Range selects among `n` items, by the slice rules of
   ## JSONPath RFC 9535 §2.3.4: negative bounds count from the end, bounds are
   ## clipped to the size, a negative step walks backward, a zero step selects
-  ## nothing. `^^include_end` includes the stop position.
+  ## nothing. `^^include_end` includes the stop position, and an excluded
+  ## start is stepped over after the written start is resolved.
   let step = rng.rangeStep
   if step == 0: return
   template norm(x: int64): int64 =
     (if x >= 0: x else: n + x)
-  let start = norm(rng.rangeStart)
+  var start = norm(rng.rangeOriginalStart)
+  if rng.rangeStartExcluded:
+    if (step > 0 and start > high(int64) - step) or
+        (step < 0 and start < low(int64) - step):
+      return
+    start += step
   var stop = norm(rng.rangeStop)
   if rng.rangeInclusive:
     if step > 0:
@@ -350,75 +330,296 @@ proc sliceIndices(rng: Value, n: int64): seq[int64] =
       if i < low(int64) - step: break
       i += step
 
-proc collectRange(v: Value, rng: Value, outs: var seq[Value]) =
+proc addTarget(targets: var seq[PathTarget], t: PathTarget) =
+  ## Keep the first occurrence of each position or name, in order.
+  for existing in targets:
+    if existing.isIndex == t.isIndex and existing.miss == t.miss and
+        (if t.miss: existing.raw == t.raw
+         elif t.isIndex: existing.index == t.index
+         else: existing.key == t.key):
+      return
+  targets.add t
+
+proc buildTargets(parent: Value, kind: PathSegKind, seg: Value,
+                  targets: var seq[PathTarget]) =
+  ## The slots a plural or last selector names in `parent`. A nil parent has
+  ## none. Only positions and names are computed here; values are read when
+  ## the walker pulls them.
+  if parent.kind == vkNil: return
+  case kind
+  of pskInt:
+    targets.addTarget indexTarget(parent, seg)
+  of pskKey:
+    targets.addTarget PathTarget(key: seg.pathSegText)
+  of pskAsKey:
+    let k = seg.body[0]
+    if k.kind notin {vkString, vkSymbol}:
+      raise newException(GeneError,
+        "a Path through $path/as_key needs a name here, got " & pathTypeLabel(k))
+    targets.addTarget PathTarget(key: k.pathSegText)
+  of pskRange:
+    let size = containerSize(parent)
+    if size < 0: raisePathNotIndexable(parent, seg)
+    for i in sliceIndices(seg, size):
+      targets.addTarget PathTarget(isIndex: true, index: i, raw: $i)
+  of pskRegex:
+    for key in regexKeys(parent, seg):
+      targets.addTarget PathTarget(key: key)
+  of pskList:
+    for element in seg.listItems:
+      buildTargets(parent, classifyPathSegment(element), element, targets)
+  else:
+    raise newException(GeneError,
+      "a Path segment that selects slots must be a name, an Int, a List, a " &
+      "Range, or a Regex, not " & seg.print())
+
+proc targetSegment(t: PathTarget): Value =
+  if t.isIndex: newInt(t.index) else: newStr(t.key)
+
+proc targetRead(parent: Value, t: PathTarget): Value =
+  ## The value in a slot, or MISSING.
+  if t.miss: return MISSING
+  if t.isIndex: readIndexedValue(parent, newInt(t.index))
+  else: staticLookup(parent, newStr(t.key))
+
+proc targetPresent(parent: Value, t: PathTarget): bool =
+  not targetRead(parent, t).isMissing
+
+proc targetValue(parent: Value, t: PathTarget): Value =
+  ## The current child, or nil when there is none.
+  let found = targetRead(parent, t)
+  if found.isMissing: NIL else: found
+
+proc targetLabel(t: PathTarget): string =
+  if t.isIndex: "position " & (if t.miss: t.raw else: $t.index)
+  else: "key '" & t.key & "'"
+
+# ---------------------------------------------------------------------------
+# Lazy selector frames
+# ---------------------------------------------------------------------------
+
+type
+  LazyKind = enum
+    lkChildren      ## a List or a Node's body (or an indexed type), by position
+    lkStream        ## a Stream, pulled as the walker asks
+    lkStreamRange   ## a Range over a Stream: a forward read to the stop bound
+    lkDescendants   ## every descendant, depth first
+    lkTargets       ## the slots a List, Range, or Regex selector names
+
+  Lazy = ref object
+    ## A selector's results, produced one at a time. First mode stops pulling
+    ## at the first value that completes the Path, so nothing after it is read,
+    ## called, or pulled.
+    kind: LazyKind
+    parent: Value
+    i: int
+    n: int64
+    stream: Value
+    start, stop, step, index: int64
+    stack: seq[Value]
+    seen: HashSet[uint64]
+    targets: seq[PathTarget]
+
+  PathFrame = object
+    i: int            ## the segment the values below feed into
+    vals: seq[Value]  ## a snapshot, for results with no cost to produce
+    pos: int
+    lazy: Lazy
+
+  PathCursor = ref object of RootObj
+    path: Value       ## the Path being walked, for error values
+    segs: seq[Value]
+    kinds: seq[PathSegKind]
+    frames: seq[PathFrame]
+    scope: Scope
+    strict: bool      ## a write's parent walk: a singular miss is an error
+
+proc newPathCursor(path, root: Value, scope: Scope,
+                   strict = false): PathCursor =
+  # A literal Path (`(Path "a" [0 [1 2]])`) is built at compile time, so its
+  # build checks run here, before the first segment is read.
+  validatePathSegments(path.body)
+  result = PathCursor(path: path, scope: scope, strict: strict)
+  flattenPathSegments(path.body, result.segs)
+  for seg in result.segs:
+    result.kinds.add classifyPathSegment(seg)
+  result.frames.add PathFrame(i: 0, vals: @[root], pos: 0)
+
+proc closeLazy(lz: Lazy) =
+  if lz != nil and lz.stream.kind == vkStream:
+    try: lz.stream.closeStream()
+    except CatchableError: discard
+
+proc closeAll(c: PathCursor) =
+  for frame in c.frames: closeLazy(frame.lazy)
+  c.frames.setLen(0)
+
+proc missLookahead(c: PathCursor, at: int) =
+  ## A branch ended in a miss before segment `at`. A later `?` just ends the
+  ## branch. Otherwise a `!` makes the miss an error, and so does a write's
+  ## parent walk: the parent of a write must exist.
+  for j in at ..< c.segs.len:
+    case c.kinds[j]
+    of pskGuardBang:
+      raisePathMissingAt(c.path, j, "missing", c.scope)
+    of pskGuardOpt:
+      return
+    else:
+      discard
+  if c.strict:
+    raisePathMissingAt(c.path, at - 1, "missing", c.scope,
+      "Path write: segment " & $at & " found nothing; the parent of a " &
+      "write must exist (guard it with ? to skip)")
+
+proc pathNoChildren(target: Value, what: string) =
+  raise newException(GeneError,
+    pathTypeLabel(target) & " has no " & what & " for a path to select" &
+    (if what == "children":
+       "; `*` reads the children of a Node, a List, or a Stream"
+     elif what == "props": "; props reads the props of a Node"
+     else: ""))
+
+proc childValues(v: Value, kids: var seq[Value]) =
+  ## The containers `descendants` walks through: Lists, Maps, HashMaps, and
+  ## Nodes (props, then body). Everything else is a leaf.
+  case v.kind
+  of vkList:
+    for item in v.listItems: kids.add item
+  of vkMap:
+    for _, val in v.mapEntries: kids.add val
+  of vkHashMap:
+    for entry in v.hashMapEntries: kids.add entry.val
+  of vkNode:
+    for _, val in v.props: kids.add val
+    for item in v.body: kids.add item
+  else:
+    discard
+
+proc isDescendantContainer(v: Value): bool =
+  v.kind in {vkList, vkMap, vkHashMap, vkNode}
+
+proc lazyNext(lz: Lazy, v: var Value): bool =
+  ## The next value of a lazy selector, or false when it is spent.
+  case lz.kind
+  of lkChildren:
+    case lz.parent.kind
+    of vkList:
+      if lz.i >= lz.parent.listItems.len: return false
+      v = lz.parent.listItems[lz.i]
+    of vkNode:
+      if lz.parent.isIndexedValue:
+        if int64(lz.i) >= lz.n: return false
+        let item = readIndexedValue(lz.parent, newInt(lz.i))
+        v = if item.isMissing: NIL else: item
+      else:
+        if lz.i >= lz.parent.body.len: return false
+        v = lz.parent.body[lz.i]
+    else:
+      return false
+    inc lz.i
+    true
+  of lkStream:
+    if not lz.stream.streamHasNext(): return false
+    v = checkedStreamNext(lz.stream, "Path")
+    true
+  of lkStreamRange:
+    while lz.index < lz.stop and lz.stream.streamHasNext():
+      let item = checkedStreamNext(lz.stream, "Path range")
+      let at = lz.index
+      inc lz.index
+      if at >= lz.start and (at - lz.start) mod lz.step == 0:
+        v = item
+        return true
+    false
+  of lkDescendants:
+    if lz.stack.len == 0: return false
+    let item = lz.stack.pop()
+    v = item
+    if item.isDescendantContainer and not lz.seen.containsOrIncl(item.bits):
+      var kids: seq[Value]
+      childValues(item, kids)
+      for i in countdown(kids.high, 0): lz.stack.add kids[i]
+    true
+  of lkTargets:
+    while lz.i < lz.targets.len:
+      let t = lz.targets[lz.i]
+      inc lz.i
+      let found = targetRead(lz.parent, t)
+      if not found.isMissing:
+        v = found
+        return true
+    false
+
+proc childrenLazy(v: Value): Lazy =
+  ## `*` and `$path/children`; nil has none.
   case v.kind
   of vkNil:
-    discard
+    nil
   of vkList:
-    for i in sliceIndices(rng, int64(v.listItems.len)):
-      outs.add v.listItems[int(i)]
+    Lazy(kind: lkChildren, parent: v)
   of vkNode:
-    if v.isIndexedValue:
-      for i in sliceIndices(rng, v.indexedSize):
-        outs.add readIndexedValue(v, newInt(i))
-    else:
-      for i in sliceIndices(rng, int64(v.body.len)):
-        outs.add v.body[int(i)]
+    Lazy(kind: lkChildren, parent: v,
+         n: (if v.isIndexedValue: v.indexedSize else: 0'i64))
   of vkStream:
-    let start = rng.rangeStart
-    var stop = rng.rangeStop
+    Lazy(kind: lkStream, stream: v)
+  else:
+    pathNoChildren(v, "children")
+    nil
+
+proc descendantsLazy(v: Value): Lazy =
+  if not v.isDescendantContainer: return nil
+  result = Lazy(kind: lkDescendants, seen: initHashSet[uint64]())
+  result.seen.incl v.bits
+  var kids: seq[Value]
+  childValues(v, kids)
+  for i in countdown(kids.high, 0): result.stack.add kids[i]
+
+proc rangeLazy(v: Value, rng: Value): Lazy =
+  case v.kind
+  of vkNil:
+    nil
+  of vkStream:
+    let start = rng.rangeOriginalStart
     let step = rng.rangeStep
+    var stop = rng.rangeStop
     if start < 0 or stop < 0 or step <= 0:
       raise newException(GeneError,
         "a Range over a Stream reads forward: its bounds and step must not be negative")
     if rng.rangeInclusive: inc stop
-    var index = 0'i64
-    while index < stop and v.streamHasNext():
-      let item = checkedStreamNext(v, "Path range")
-      if index >= start and (index - start) mod step == 0:
-        outs.add item
-      inc index
+    Lazy(kind: lkStreamRange, stream: v,
+         start: (if rng.rangeStartExcluded: start + step else: start),
+         stop: stop, step: step)
   else:
-    raisePathNotIndexable(v, rng)
+    var targets: seq[PathTarget]
+    buildTargets(v, pskRange, rng, targets)
+    Lazy(kind: lkTargets, parent: v, targets: targets)
 
-proc regexKeyMatches(re: Value, key: string): bool =
-  regexFindBounds(re, key, 0).found
+proc targetsLazy(v: Value, kind: PathSegKind, seg: Value): Lazy =
+  var targets: seq[PathTarget]
+  buildTargets(v, kind, seg, targets)
+  Lazy(kind: lkTargets, parent: v, targets: targets)
 
-proc collectRegex(v: Value, re: Value, outs: var seq[Value]) =
+proc drainLazy(lz: Lazy, outs: var seq[Value]) =
+  if lz == nil: return
+  var v: Value
+  while lz.lazyNext(v): outs.add v
+  closeLazy(lz)
+
+proc collectProps(v: Value, outs: var seq[Value]) =
   case v.kind
   of vkNil:
     discard
-  of vkMap:
-    for key, val in v.mapEntries:
-      if regexKeyMatches(re, key): outs.add val
   of vkNode:
-    for key, val in v.props:
-      if regexKeyMatches(re, key): outs.add val
-    if v.isMapLikeNode:
-      for key in v.mapLikeKeys:
-        if not v.props.hasKey(key) and regexKeyMatches(re, key):
-          let found = v.mapLikeLookup(key)
-          if not found.isMissing: outs.add found
-  of vkHashMap:
-    for entry in v.hashMapEntries:
-      if entry.key.kind == vkString and regexKeyMatches(re, entry.key.strVal):
-        outs.add entry.val
-  of vkNamespace, vkModule:
-    let ns = if v.kind == vkModule: v.moduleRootNamespace else: v
-    for name in replMemberNames(v):
-      if regexKeyMatches(re, name):
-        let member = ns.exportedBinding(name)
-        if not member.isMissing: outs.add member
+    for _, val in v.props: outs.add val
   else:
-    raise newException(GeneError,
-      pathTypeLabel(v) & " has no keys, so a Regex segment cannot select " &
-      "from it; to match a string write ($path/match re)")
+    pathNoChildren(v, "props")
 
 proc lookupAsKey(v, key: Value): Value =
   ## `($path/as_key x)`: the entry whose key is `x`, never a message, a guard,
-  ## or `*`. A name is the Str key; a HashMap also answers an exact-value key.
-  ## A key of a kind no container can hold is a miss.
-  if v.kind == vkHashMap and key.kind notin {vkString, vkSymbol}:
+  ## or `*`. A HashMap compares the key itself, so a Symbol key is not the Str
+  ## key with the same text; any other container reads a name by its text. A
+  ## key of a kind no container can hold is a miss.
+  if v.kind == vkHashMap:
     for entry in v.hashMapEntries:
       if semanticEqual(entry.key, key): return entry.val
     return MISSING
@@ -435,40 +636,21 @@ proc lookupAsKey(v, key: Value): Value =
 proc pathMessageSegment(seg: Value): Value =
   if seg.kind == vkString: seg else: newStr(seg.symVal)
 
-proc expandOne(c: PathCursor, kind: PathSegKind, seg, v: Value,
-               outs: var seq[Value]): bool =
-  ## Apply a singular selector or a transform. False means a miss.
-  case kind
-  of pskKey, pskInt:
-    let r = staticLookup(v, if seg.kind == vkSymbol: seg else: seg)
-    if r.isMissing: return false
-    outs.add r
-  of pskAsKey:
-    let r = lookupAsKey(v, seg.body[0])
-    if r.isMissing: return false
-    outs.add r
-  else:
-    discard
-  true
-
-proc expandSelectorList(c: PathCursor, list, v: Value, outs: var seq[Value]) =
-  for element in list.listItems:
-    let kind = classifyPathSegment(element)
-    case kind
-    of pskRange: collectRange(v, element, outs)
-    of pskRegex: collectRegex(v, element, outs)
-    else: discard expandOne(c, kind, element, v, outs)
-
 proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
-            gen: var Value) =
-  ## Feed `v` to segment `i`: its results go to `outs`, or a lazily pulled
-  ## Stream to `gen`. No results from a selector is a miss.
+            lazy: var Lazy) =
+  ## Feed `v` to segment `i`: its results go to `outs`, or a lazy selector to
+  ## `lazy`. No results from a selector is a miss.
   let seg = c.segs[i]
   let kind = c.kinds[i]
   case kind
-  of pskKey, pskInt, pskAsKey:
-    if not c.expandOne(kind, seg, v, outs):
-      c.missLookahead(i + 1)
+  of pskKey, pskInt:
+    let r = staticLookup(v, seg)
+    if r.isMissing: c.missLookahead(i + 1)
+    else: outs.add r
+  of pskAsKey:
+    let r = lookupAsKey(v, seg.body[0])
+    if r.isMissing: c.missLookahead(i + 1)
+    else: outs.add r
   of pskMessage:
     outs.add applyPathMessageSegment(seg.pathMessageSegment, v, c.scope)
   of pskOptMessage:
@@ -484,7 +666,7 @@ proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
   of pskGenerator:
     var callArgs = [v]
     let produced = applyCall(seg, callArgs, NamedArgs(), c.scope)
-    if produced.kind == vkStream: gen = produced
+    if produced.kind == vkStream: lazy = Lazy(kind: lkStream, stream: produced)
     else: outs.add produced
   of pskMatch:
     if v.kind != vkString:
@@ -507,35 +689,34 @@ proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
         "a Predicate callback must answer a Bool, got " & pathTypeLabel(verdict))
     if verdict.boolVal: outs.add v
   of pskChildren:
-    collectChildren(v, outs, gen)
+    lazy = childrenLazy(v)
   of pskProps:
     collectProps(v, outs)
   of pskDescendants:
-    collectDescendants(v, outs)
-  of pskList:
-    c.expandSelectorList(seg, v, outs)
+    lazy = descendantsLazy(v)
+  of pskList, pskRegex:
+    lazy = targetsLazy(v, kind, seg)
   of pskRange:
-    collectRange(v, seg, outs)
-  of pskRegex:
-    collectRegex(v, seg, outs)
+    lazy = rangeLazy(v, seg)
   of pskNested:
     discard   # spliced away by flattenPathSegments
 
 proc next(c: PathCursor, found: var Value): bool =
-  ## The next value that completes the Path, depth-first in written order.
+  ## The next value that completes the Path, depth-first in written order. It
+  ## pulls one value at a time, so the walk stops reading at the first answer.
   while c.frames.len > 0:
     let top = c.frames.high
     var v: Value
-    if c.frames[top].src.kind == vkStream:
-      let stream = c.frames[top].src
-      if not stream.streamHasNext():
-        c.frames.setLen(top)
-        continue
-      v = checkedStreamNext(stream, "Path")
+    var got = false
+    let lz = c.frames[top].lazy
+    if lz != nil:
+      got = lz.lazyNext(v)
+      if not got: closeLazy(lz)
     elif c.frames[top].pos < c.frames[top].vals.len:
       v = c.frames[top].vals[c.frames[top].pos]
       inc c.frames[top].pos
-    else:
+      got = true
+    if not got:
       c.frames.setLen(top)
       continue
     let i = c.frames[top].i
@@ -543,12 +724,12 @@ proc next(c: PathCursor, found: var Value): bool =
       found = v
       return true
     var outs: seq[Value]
-    var gen = NIL
-    c.expand(i, v, outs, gen)
-    if gen.kind == vkStream:
-      c.frames.add PathFrame(i: i + 1, src: gen)
+    var produced: Lazy = nil
+    c.expand(i, v, outs, produced)
+    if produced != nil:
+      c.frames.add PathFrame(i: i + 1, lazy: produced)
     elif outs.len > 0:
-      c.frames.add PathFrame(i: i + 1, vals: outs, pos: 0, src: NIL)
+      c.frames.add PathFrame(i: i + 1, vals: outs, pos: 0)
   false
 
 proc pathSegmentSimple(seg: Value): bool =
@@ -724,10 +905,7 @@ proc biPathChildrenFn(args: openArray[Value], call: ptr NativeCall): Value
   ## works as an ordinary function.
   requireOne("path/children", args)
   var outs: seq[Value]
-  var gen = NIL
-  collectChildren(args[0], outs, gen)
-  if gen.kind == vkStream:
-    while gen.streamHasNext(): outs.add checkedStreamNext(gen, "path/children")
+  drainLazy(childrenLazy(args[0]), outs)
   newList(outs)
 
 proc biPathPropsFn(args: openArray[Value]): Value {.nimcall.} =
@@ -739,7 +917,7 @@ proc biPathPropsFn(args: openArray[Value]): Value {.nimcall.} =
 proc biPathDescendantsFn(args: openArray[Value]): Value {.nimcall.} =
   requireOne("path/descendants", args)
   var outs: seq[Value]
-  collectDescendants(args[0], outs)
+  drainLazy(descendantsLazy(args[0]), outs)
   newList(outs)
 
 proc biPathMatchSegment(args: openArray[Value]): Value {.nimcall.} =
@@ -788,7 +966,9 @@ proc biPathTraversal(args: openArray[Value]): Value {.nimcall.} =
     listSize = (if v.isIndexedValue: v.indexedSize else: int64(v.body.len))
     mapSize = int64(v.props.len)
     if v.isMapLikeNode:
-      mapSize = int64(v.mapLikeKeys.len)
+      # The entries a Path sees: the protocol's keys without the declared
+      # fields. This can differ from the protocol's own `size`.
+      mapSize = int64(v.visibleMapLikeKeys.len)
   of vkStream:
     list = true
   of vkRange:
@@ -839,6 +1019,7 @@ proc biPredicateConstruct(args: openArray[Value], call: ptr NativeCall): Value
 proc registerPathBuiltins(root: Scope) =
   ## `$path`: the Path built-ins, and the Predicate type with its combinators
   ## (written in Gene, lib/path_lib.gene).
+  pathBuildCheck = validatePathSegments
   let pathScope = newScope(root)
   gPathChildren = sharedBuiltinNative("path/children",
     builtinNativeCallFn("path/children", biPathChildrenFn, acceptsNamed = false,

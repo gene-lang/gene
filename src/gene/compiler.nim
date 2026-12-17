@@ -7681,6 +7681,30 @@ proc pathQualifiedMessageExpr(part: Value): Value =
   props["optional"] = TRUE
   newNode(newSym("Path"), props = props, body = @[dynamic])
 
+var pathBuildCheck*: proc(body: openArray[Value]) {.nimcall.}
+  ## The VM's check of a Path's segments (path-design.md §5), set at startup.
+  ## A Path whose segments are all literals is built here, at compile time, so
+  ## it is checked here too: a mistake fails when the Path is constructed.
+
+proc listHasComputedItem(part: Value): bool =
+  ## A List segment (`[0 ($range 2 5)]`) names alternatives; an element written
+  ## as a call is computed, the rest stay literal segments.
+  if part.kind != vkList: return false
+  for item in part.listItems:
+    if item.kind == vkNode or item.isUnquoteSegment: return true
+
+proc compileSelectorList(c: var Compiler, part: Value) =
+  for item in part.listItems:
+    if item.isUnquoteSegment:
+      if item.body.len != 1:
+        raise newException(GeneError, "Path unquote requires one expression")
+      compileExpr(c, item.body[0])
+    elif item.kind == vkNode:
+      compileExpr(c, item)
+    else:
+      c.emitConst item
+  discard c.emit(opMakeList, part.listItems.len)
+
 proc compileSelector(c: var Compiler, node: Value) =
   var parts = newSeq[Value](node.body.len)
   for i, part in node.body:
@@ -7689,10 +7713,11 @@ proc compileSelector(c: var Compiler, node: Value) =
   var dynamic = false
   for part in parts:
     if part.isUnquoteSegment or part.kind == vkSymbol or
-        part.kind == vkNode:
+        part.kind == vkNode or part.listHasComputedItem:
       dynamic = true
       break
   if not dynamic and node.props.len == 0:
+    if pathBuildCheck != nil: pathBuildCheck(parts)
     c.emitConst selectorLiteral(parts, node.props)
     return
 
@@ -7704,6 +7729,8 @@ proc compileSelector(c: var Compiler, node: Value) =
         compileExpr(c, part.body[0])
       elif part.kind in {vkSymbol, vkNode}:
         compileExpr(c, part)
+      elif part.listHasComputedItem:
+        compileSelectorList(c, part)
       else:
         c.emitConst part
     discard c.emit(opMakeSelector, parts.len)
@@ -7721,6 +7748,8 @@ proc compileSelector(c: var Compiler, node: Value) =
       compileExpr(c, part.body[0])
     elif part.kind in {vkSymbol, vkNode}:
       compileExpr(c, part)
+    elif part.listHasComputedItem:
+      compileSelectorList(c, part)
     else:
       c.emitConst part
   let idx = c.chunk.addNodeBuild(NodeBuildProto(propNames: propNames,
@@ -7933,6 +7962,10 @@ proc compileSetPath(c: var Compiler, node: Value) =
         raise newException(GeneError,
           "set path segment must be a Sym, Str, or Int")
       compileExpr(c, seg.body[0])
+    elif seg.kind == vkSymbol and seg.symVal.isSpecialPathText:
+      # `*`, `?`, `!` are whole Path segments, not keys, so the write engine
+      # takes them; a Str segment is how the runtime tells them apart.
+      c.emitConst newStr(seg.symVal)
     elif seg.kind in {vkSymbol, vkString, vkInt}:
       c.emitConst seg
     else:

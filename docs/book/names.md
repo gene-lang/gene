@@ -123,7 +123,11 @@ or computed receiver keeps the explicit send (`([1 2] .size)`,
 A segment can select more than one value:
 
 - `*` selects every child of a Node, a List, or a Stream;
-- a List of segments, such as `[0 2]`, selects each of its parts;
+- a List of segments, such as `[0 2]`, selects each of its parts. A List holds
+  positions (Ints and Ranges) or names (Strs, Symbols, and Regexes), never
+  both, and its parts are not nested Lists. Each position or key is taken once,
+  at its first mention: `[2 0 2 1]` selects positions 2, 0, and 1, in that
+  order;
 - a Range, such as `($range 1 -1)`, selects a slice of positions;
 - a Regex selects the values whose key matches.
 
@@ -256,7 +260,9 @@ for a key without raising. A Map's keys are read by message, as in
 `set` writes the value a path reaches. A Path value writes with messages, and
 each says what must already be there:
 
-- `create` adds a key that is absent, and raises `PathExists` otherwise;
+- `create` adds a key that is absent, and raises `PathExists` otherwise. It
+  needs explicit names: a Regex names no key, so `create` through one is a
+  `Fault`;
 - `update` replaces a value that is present, and raises `PathMissing`
   otherwise;
 - `set` updates what is present and creates what is absent;
@@ -303,13 +309,24 @@ Predicate are read-only for now, and a write through one raises a `Fault`:
 (let data {^xs [10 20 30 40] ^users [{^name "Grace"} {^name "Ada"}]})
 (let every ($range 0 -1 ^^include_end))
 (set data/users/%every/active true)
-((Path "xs" [0 1]) .delete data)
+((Path "xs" [1 0]) .delete data ^^allow_shift)
 data
 # {^xs [30 40] ^users [{^name "Grace" ^^active} {^name "Ada" ^^active}]}
 ```
 
-Deleting positions resolves them against the list first and removes the
-highest first, so `[0 1]` removes the first two items.
+A delete follows the same order as every other operation, and each removal
+shifts the items after it down. So `[0 1]` removes position 0, then position 1
+of what is left, which is the old item 2; `[1 0]` removes the first two items.
+Because that is easy to get wrong, a delete through a final Range or through
+several positions raises a `Fault` unless it passes `^^allow_shift`. Deleting
+one position, any number of names, or anything through an earlier segment needs
+no option.
+
+With `^^allow_shift` the caller orders the positions, usually highest first, or
+passes a reversed Range. A path that reaches the same container twice, through
+shared references, sees the shifts of the earlier removal too; Path does not
+plan removals ahead or track aliases, and checks the current bounds before each
+one.
 
 ## Paths as values
 

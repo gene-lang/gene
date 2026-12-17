@@ -61,7 +61,8 @@
 
   (it "fails loudly on a segment kind it cannot read" []
     (assert_raises (fn [] ((Path "a" Str) {^a 1})) Fault)
-    (assert_raises (fn [] ((Path "a" [0 [1 2]]) {^a [1]})) Fault))
+    (let nested [0 [1 2]])
+    (assert_raises (fn [] (Path "a" %nested)) Fault))
 
   (it "raises a Fault for a callable that does not take one argument" []
     (assert_raises (fn [] (Path "a" (fn [x y] x))) Fault))
@@ -219,10 +220,10 @@
     (assert_equal data/users/0/name "Ada")
     (assert_equal ($size data/users) 2))
 
-  (it "resolves positions before removing any, highest first" []
+  (it "deletes in path order, each against the list as the last left it" []
     (let data (sample))
-    ((Path "users" [0 1]) .delete data)
-    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Linus"]))
+    ((Path "users" [0 1]) .delete data ^^allow_shift)
+    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada"]))
 
   (it "removes keys that match a Regex" []
     (let data (sample))
@@ -231,8 +232,11 @@
 
   (it "removes a Range of positions" []
     (let data (sample))
-    ((Path "users" ($range 0 3 2)) .delete data)
-    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada"]))
+    (assert_raises (fn [] ((Path "users" ($range 0 3 2)) .delete data)) Fault)
+    (assert_equal ($size data/users) 3)
+    ((Path "users" ($range 0 3 2)) .delete data ^^allow_shift)
+    # positions 0 and 2 are resolved on entry; removing 0 moves 2 out of range
+    (assert_equal (all_of_path (Path "users" "*" "name") data) ["Ada" "Linus"]))
 
   (it "does nothing for a missing child" []
     (let data (sample))
@@ -271,8 +275,9 @@
     (assert_equal ring/items [10 99 30 40])
     ((Path 0) .delete ring)
     (assert_equal ring/items [99 30 40])
-    ((Path [0 1]) .delete ring)
-    (assert_equal ring/items [40]))
+    ((Path [0 1]) .delete ring ^^allow_shift)
+    # position 1 is resolved on entry and now holds 40: 30 and 40 are gone
+    (assert_equal ring/items [30]))
 
   (it "reads a user MapLike by name and by Regex" []
     (let reg (Registry ^store {^alpha 1 ^beta 2 ^gamma 3}))
@@ -336,3 +341,267 @@
     (assert_equal (all_of_path (Path "*") ([1 2 3 4] .to_stream)) [1 2 3 4])
     (assert_equal (all_of_path (Path ($range 1 3)) ([1 2 3 4] .to_stream)) [2 3])
     (assert_raises (fn [] ((Path 0) ([1 2] .to_stream))) Fault)))
+
+(type Point ^props {^x Int})
+(type Twin ^props {^x Int})
+(type Shape ^props {^point Point})
+
+(type Tape ^props {^items List ^calls List})
+(impl ListLike for Tape
+  (message size [] : Int ($size self/items))
+  (message get [index : Int] : Any (do (self/calls .push index) self/items/%index))
+  (message set [index : Int value : Any] : Any (set self/items/%index value))
+  (message insert [index : Int value : Any] : Any nil)
+  (message delete [index : Int] : Any
+    (do (self/calls .push index) ((Path "items" index) .delete self))))
+
+(describe "review fixes: heads"
+  (it "keeps a typed record's type for life" []
+    (let p (Point ^x 1))
+    (let s (Shape ^point p))
+    (assert_raises (fn [] (p .set_head (quote raw))) Fault)
+    (assert_raises (fn [] (p .set_head Twin)) Fault)
+    (set p/x 5)
+    (assert_equal s/point/x 5)
+    (assert_raises (fn [] (set p/x "hi")) Fault)
+    (assert_equal s/point/x 5))
+
+  (it "renames the head of a plain form, keeping its props and body" []
+    (let q (quote (a ^k 1 2)))
+    (q .set_head (quote b))
+    (assert_equal ($head q) (quote b))
+    (assert_equal q/k 1)
+    (assert_equal q/.body [2])
+    (assert_raises (fn [] (q .set_head Point)) Fault)))
+
+(describe "review fixes: delete and selection order"
+  (it "deletes in path order and checks bounds before each removal" []
+    (let a [10 20 30])
+    (assert_equal ((Path [0 1]) .delete a ^^allow_shift) [10 30])
+    (assert_equal a [20])
+    (let b [10 20 30])
+    (assert_equal ((Path [1 0]) .delete b ^^allow_shift) [20 10])
+    (assert_equal b [30])
+    (let c [10 20 30])
+    (assert_equal ((Path [0 2]) .delete c ^^allow_shift) [10 nil])
+    (assert_equal c [20 30]))
+
+  (it "orders the removals a user ListLike sees" []
+    (let tape (Tape ^items [10 20 30] ^calls []))
+    ((Path [0 1]) .delete tape ^^allow_shift)
+    (assert_equal tape/calls [0 1])
+    (assert_equal tape/items [20]))
+
+  (it "normalizes positions on entry and keeps the first of each" []
+    (assert_equal (all_of_path (Path [2 -1 0]) [10 20 30]) [30 10])
+    (let xs [10 20 30])
+    (assert_equal ((Path [2 -1 0]) .delete xs ^^allow_shift) [30 10])
+    (assert_equal xs [20])
+    (assert_equal (all_of_path (Path ["a" "a"]) {^a 1}) [1])))
+
+(describe "review fixes: a MapLike's storage is not an entry"
+  (it "reads, writes, and counts only the entries" []
+    (let reg (Registry ^store {^alpha 1 ^beta 2}))
+    (let backing reg/store)
+    (assert_equal (all_of_path (Path #"") reg) [1 2])
+    (assert_equal ($path/traversal reg) {^list true ^map true ^list_size 0 ^map_size 2})
+    (assert_equal ((Path #"") .set reg 0) [0 0])
+    (assert_equal reg/store {^alpha 0 ^beta 0})
+    (assert_equal (same? reg/store backing) true))
+
+  (it "keeps a key named like the storage field reachable and untouched" []
+    (let reg (Registry ^store {^alpha 1}))
+    (reg .MapLike:set "store" 9)
+    (assert_equal (reg .MapLike:get "store") 9)
+    (assert_equal (all_of_path (Path #"") reg) [1])
+    ((Path #"") .delete reg)
+    (assert_equal reg/store {^store 9})))
+
+(describe "review fixes: write parents"
+  (it "writes nothing when a Range or Regex selects no parent" []
+    (assert_equal ((Path ($range 0 0) "a" "x") .set [] 1) [])
+    (assert_equal ((Path #"^zz" "x") .set {^a {}} 1) []))
+
+  (it "raises at a missing or nil parent and keeps the earlier writes" []
+    (let xs [{^a {}} {}])
+    (assert_raises (fn [] ((Path [0 1] "a" "x") .set xs 1)) PathMissing)
+    (assert_equal xs/0/a/x 1)
+    (let ys [{^a {}} {^a nil}])
+    (assert_raises (fn [] ((Path [0 1] "a" "x") .set ys 1)) PathMissing))
+
+  (it "skips the branches a ? ends" []
+    (let xs [{^a {}} {}])
+    (assert_equal ((Path [0 1] "a" "?" "x") .set xs 1) [1])
+    (assert_equal ((Path [0 1] "a" "?" "x") .set [{} {}] 1) []))
+
+  (it "lets a ? cover only the value it tested" []
+    (assert_raises (fn [] ((Path "a" "?" "b" "c" "x") .set {^a {}} 1)) PathMissing)))
+
+(describe "review fixes: index conversion and ranges"
+  (it "writes the slot a whole Float reads, never the last item" []
+    (let xs [10 20 30])
+    (let p (Path 1.0))
+    (assert_equal (p xs) 20)
+    (p .set xs 99)
+    (assert_equal xs [10 99 30]))
+
+  (it "treats an index that names no slot as a miss" []
+    (let xs [10 20 30])
+    (let big 18446744073709551616)
+    (assert_raises (fn [] ((Path big) .set xs 7)) Fault)
+    (assert_raises (fn [] ((Path -4) .set xs 7)) Fault)
+    (assert_raises (fn [] ((Path -4) .update xs 7)) PathMissing)
+    (assert_equal ((Path -4) .delete xs) nil)
+    (assert_equal ((Path big) .delete xs) nil)
+    (assert_equal xs [10 20 30]))
+
+  (it "resolves a Range's written start before stepping over it" []
+    (let xs [10 20 30])
+    (let one ($range -1 -1 ^!include_start ^^include_end))
+    (assert_equal ((Path one) .delete xs ^^allow_shift) [])
+    (let back ($range 0 0 -1 ^!include_start ^^include_end))
+    (assert_equal ((Path back) .delete xs ^^allow_shift) [])
+    (assert_equal xs [10 20 30])
+    (assert_equal (all_of_path (Path ($range 0 3 ^!include_start)) xs) [20 30])))
+
+(describe "review fixes: guards and validation"
+  (it "tests a trailing guard before a delete" []
+    (let m {^x nil})
+    (assert_equal ((Path "x" "?") .delete m) nil)
+    (assert_equal ($has_key? m "x") true)
+    (assert_raises (fn [] ((Path "x" "!") .delete m)) PathMissing)
+    (assert_equal ($has_key? m "x") true)
+    (let n {^x 1})
+    (assert_equal ((Path "x" "!") .delete n) 1)
+    (assert_equal ($has_key? n "x") false))
+
+  (it "never writes a segment it would refuse to read" []
+    (let n (quote (n 1 2)))
+    (assert_raises (fn [] (set n/* 9)) Fault)
+    (assert_equal ($has_key? n "*") false)
+    (let xs [10 20])
+    (let nested [0 [1]])
+    (assert_raises (fn [] ((Path %nested) .delete xs)) Fault)
+    (assert_equal xs [10 20])))
+
+(fn ^^generator two_items []
+  (yield 10)
+  (fail "pulled twice"))
+
+(describe "review fixes: first mode reads no later choice"
+  (it "stops at the first answer of a generator-backed Range" []
+    (assert_equal ((Path ($range 0 2)) (two_items)) 10)
+    (assert_equal (((Path ($range 0 2)) .all (two_items)) -> $take 1 -> $into []) [10]))
+
+  (it "does not read a later alternative of the same list" []
+    (let tape (Tape ^items [10 20 30] ^calls []))
+    (assert_equal ((Path [0 ($range 1 3)]) tape) 10)
+    (assert_equal tape/calls [0])
+    (assert_equal ((Path [0 ($range 1 3)]) .has? tape) true))
+
+  (it "calls a user ListLike get only as far as the answer" []
+    (let tape (Tape ^items [10 20 30] ^calls []))
+    (assert_equal ((Path "*") tape) 10)
+    (assert_equal tape/calls [0])))
+
+(describe "review fixes: optional sends and exact keys"
+  (it "ends the branch at ?.m in every query mode" []
+    (let p (Path "x" "?.size" (fn [_] 123)))
+    (assert_equal (p {^x nil}) nil)
+    (assert_equal (p .has? {^x nil}) false)
+    (assert_equal (all_of_path p {^x nil}) [])
+    (assert_equal (p {^x [1]}) 123))
+
+  (it "reads the exact key through $path/as_key on a HashMap" []
+    (let m {{(quote a) : 1 "a" : 2}})
+    (assert_equal ((Path ($path/as_key (quote a))) m) 1)
+    (assert_equal ((Path ($path/as_key "a")) m) 2)
+    (assert_equal m/a 2)))
+
+(describe "selector lists"
+  (it "mixes positions and Ranges, or names and Regexes, in one list" []
+    (let xs [10 20 30 40 50 60])
+    (assert_equal (all_of_path (Path [0 ($range 2 5) -1]) xs) [10 30 40 50 60])
+    (let m {^id 1 ^tag_a 2 ^tag_b 3 ^name 4})
+    (assert_equal (all_of_path (Path ["id" #"^tag_" "name"]) m) [1 2 3 4]))
+
+  (it "refuses to mix the families, even on a Node" []
+    (let mixed [0 "name"])
+    (let ranged [($range 0 3) #"^tag_"])
+    (assert_raises (fn [] (Path %ranged)) Fault)
+    (assert_raises (fn [] (Path %mixed)) Fault)
+    (assert_raises (fn [] ((Path %mixed) (quote (n ^name 1 2)))) Fault)
+    (let nested [0 [1]])
+    (assert_raises (fn [] (Path %nested)) Fault))
+
+  (it "keeps the first occurrence of each position or name" []
+    (let xs [10 20 30 40 50])
+    (assert_equal (all_of_path (Path [2 0 2 1]) xs) [30 10 20])
+    (assert_equal (all_of_path (Path [2 ($range 0 4) 1]) xs) [30 10 20 40])
+    (assert_equal (all_of_path (Path [-1 4]) xs) [50])
+    (assert_equal (all_of_path (Path ["a" #"^a" "b"]) {^a 1 ^b 2}) [1 2]))
+
+  (it "matches a Regex in the container's entry order" []
+    (assert_equal (all_of_path (Path #"^k") {^k2 2 ^k1 1 ^z 0 ^k3 3}) [2 1 3])))
+
+(describe "delete and shifting"
+  (it "deletes one position without the option" []
+    (let xs [10 20 30])
+    (assert_equal ((Path 2) .delete xs) 30)
+    (assert_equal ((Path [0]) .delete xs) [10])
+    (assert_equal xs [20]))
+
+  (it "refuses a final Range or several positions by default" []
+    (let xs [10 20 30 40 50])
+    (assert_raises (fn [] ((Path [0 2 4]) .delete xs)) Fault)
+    (assert_raises (fn [] ((Path ($range 0 2)) .delete xs)) Fault)
+    (assert_raises (fn [] ((Path [0 ($range 2 3)]) .delete xs)) Fault)
+    (assert_equal xs [10 20 30 40 50]))
+
+  (it "accepts ^^allow_shift and applies the removals in path order" []
+    (let xs [10 20 30 40 50])
+    (assert_equal ((Path [4 2 0]) .delete xs ^^allow_shift) [50 30 10])
+    (assert_equal xs [20 40])
+    (let ys [10 20 30 40 50])
+    (assert_equal ((Path [0 2 4]) .delete ys ^^allow_shift) [10 40 nil])
+    (assert_equal ys [20 30 50])
+    (assert_raises (fn [] ((Path 0) .delete ys ^^unknown)) Fault))
+
+  (it "restricts only the final selector" []
+    (let users [{^email "a"} {^email "b"} {^email "c"}])
+    (assert_equal ((Path [0 1 2] "email") .delete users) ["a" "b" "c"])
+    (assert_equal users [{} {} {}])
+    (let names {^a 1 ^b 2 ^c 3})
+    (assert_equal ((Path ["a" "b"]) .delete names) [1 2])
+    (assert_equal names {^c 3})))
+
+(describe "named selector writes"
+  (it "sets explicit names, creating them, and only the existing Regex keys" []
+    (let m {^tag_a 1})
+    (assert_equal ((Path ["id" #"^tag_"]) .set m 0) [0 0])
+    (assert_equal m {^tag_a 0 ^id 0}))
+
+  (it "updates explicit names that exist, and takes zero Regex matches" []
+    (let m {^id 1 ^tag_a 2})
+    (assert_equal ((Path ["id" #"^tag_"]) .update m 0) [0 0])
+    (assert_raises (fn [] ((Path ["nope" #"^tag_"]) .update m 5)) PathMissing)
+    (assert_equal ((Path #"^zz") .update m 5) []))
+
+  (it "never creates through a Regex" []
+    (let m {^a 1})
+    (assert_raises (fn [] ((Path #"^a") .create m 0)) Fault)
+    (assert_raises (fn [] ((Path ["b" #"^a"]) .create m 0)) Fault)
+    (assert_equal m {^a 1})
+    (assert_equal ((Path ["b" "c"]) .create m 0) [0 0]))
+
+  (it "deletes the matching existing keys" []
+    (let m {^id 1 ^tag_a 2 ^tag_b 3 ^name 4})
+    (assert_equal ((Path ["id" #"^tag_" "gone"]) .delete m) [1 2 3 nil])
+    (assert_equal m {^name 4}))
+
+  (it "runs a computed write once per distinct child" []
+    (let m {^a 1 ^b 2})
+    (let calls [])
+    (let bump (fn [k v] (calls .push k) (+ v 1)))
+    (assert_equal ((Path ["a" #"^a" #"^"]) .update_with m bump) [2 3])
+    (assert_equal calls ["a" "b"])))

@@ -13,11 +13,6 @@ type
   WriteOp = enum
     wopCreate, wopUpdate, wopSet, wopUpdateWith, wopSetWith, wopDelete
 
-  WriteTarget = object
-    isIndex: bool
-    index: int64     ## a non-negative position
-    key: string      ## the name, when not an index
-
 proc writeOpName(op: WriteOp): string =
   case op
   of wopCreate: "create"
@@ -60,97 +55,12 @@ proc acceptsTwoArguments(fn: Value): bool =
   else:
     false
 
-proc containerSize(parent: Value): int64 =
-  ## The number of positions a write can address in `parent`, or -1 when it has
-  ## none.
-  case parent.kind
-  of vkList: int64(parent.listItems.len)
-  of vkNode:
-    if parent.isIndexedValue: parent.indexedSize else: int64(parent.body.len)
-  else: -1
-
-proc resolveIndex(parent: Value, raw: Value): int64 =
-  ## A position as a non-negative index, or -1 when it is out of range.
-  let size = containerSize(parent)
-  if size < 0:
-    raisePathNotIndexable(parent, raw)
-  var n: int64
-  if not raw.tryIntVal(n):
-    return -1
-  if n < 0: n += size
-  if n < 0 or n >= size: -1 else: n
-
-proc targetSegment(t: WriteTarget): Value =
-  if t.isIndex: newInt(t.index) else: newStr(t.key)
-
-proc targetPresent(parent: Value, t: WriteTarget): bool =
-  if t.isIndex:
-    not readIndexedValue(parent, newInt(t.index)).isMissing
-  else:
-    not staticLookup(parent, newStr(t.key)).isMissing
-
-proc targetValue(parent: Value, t: WriteTarget): Value =
-  ## The current child, or nil when there is none.
-  let found =
-    if t.isIndex: readIndexedValue(parent, newInt(t.index))
-    else: staticLookup(parent, newStr(t.key))
-  if found.isMissing: NIL else: found
-
-proc concreteTargets(parent: Value, kind: PathSegKind, seg: Value,
-                     targets: var seq[WriteTarget]) =
-  ## The concrete slots a last selector names in one parent.
-  case kind
-  of pskInt:
-    let index = resolveIndex(parent, seg)
-    if index >= 0:
-      targets.add WriteTarget(isIndex: true, index: index)
-    else:
-      # An out-of-range position is still a target: `set` and `update` report
-      # it, `delete` skips it. Keep the raw position for the message.
-      var n: int64
-      discard seg.tryIntVal(n)
-      targets.add WriteTarget(isIndex: true, index: -1 - n)
-  of pskKey:
-    targets.add WriteTarget(key: seg.pathSegText)
-  of pskAsKey:
-    let k = seg.body[0]
-    if k.kind notin {vkString, vkSymbol}:
-      raise newException(GeneError,
-        "a write through $path/as_key needs a name, got " & pathTypeLabel(k))
-    targets.add WriteTarget(key: k.pathSegText)
-  of pskRange:
-    let size = containerSize(parent)
-    if size < 0: raisePathNotIndexable(parent, seg)
-    for i in sliceIndices(seg, size):
-      targets.add WriteTarget(isIndex: true, index: i)
-  of pskRegex:
-    case parent.kind
-    of vkMap:
-      for key, _ in parent.mapEntries:
-        if regexKeyMatches(seg, key): targets.add WriteTarget(key: key)
-    of vkNode:
-      for key, _ in parent.props:
-        if regexKeyMatches(seg, key): targets.add WriteTarget(key: key)
-      if parent.isMapLikeNode:
-        for key in parent.mapLikeKeys:
-          if not parent.props.hasKey(key) and regexKeyMatches(seg, key):
-            targets.add WriteTarget(key: key)
-    else:
-      raise newException(GeneError,
-        pathTypeLabel(parent) & " has no keys, so a Regex segment cannot " &
-        "select from it")
-  of pskList:
-    for element in seg.listItems:
-      concreteTargets(parent, classifyPathSegment(element), element, targets)
-  else:
-    raise newException(GeneError,
-      "a write Path must end in a selector, not " & seg.print())
-
-proc deleteTarget(parent: Value, t: WriteTarget): Value =
+proc deleteTarget(parent: Value, t: PathTarget): Value =
   ## Remove one slot and return what was there, or nil. A missing child is a
-  ## no-op.
+  ## no-op, and so is a position that earlier removals have moved out of range.
+  if t.miss: return NIL
   if t.isIndex:
-    if t.index < 0: return NIL
+    if t.index >= containerSize(parent): return NIL
     case parent.kind
     of vkList:
       return parent.deleteListItem(int(t.index))
@@ -189,9 +99,11 @@ proc deleteTarget(parent: Value, t: WriteTarget): Value =
       "delete cannot remove a key from " & pathTypeLabel(parent) &
       " through a path")
 
-proc writeTarget(op: WriteOp, path, parent: Value, t: WriteTarget,
+proc writeTarget(op: WriteOp, path, parent: Value, t: PathTarget,
                  payload: Value, scope: Scope, at: int): Value =
-  ## Apply one write to one slot.
+  ## Apply one write to one slot. A delete never reads the slot first.
+  if op == wopDelete:
+    return deleteTarget(parent, t)
   let present = targetPresent(parent, t)
   case op
   of wopCreate:
@@ -202,17 +114,14 @@ proc writeTarget(op: WriteOp, path, parent: Value, t: WriteTarget,
   of wopUpdate, wopUpdateWith:
     if not present:
       raisePathMissingAt(path, at, "missing", scope,
-        "Path " & op.writeOpName & ": there is no " &
-        (if t.isIndex: "position " & $t.index else: "key '" & t.key & "'") &
+        "Path " & op.writeOpName & ": there is no " & t.targetLabel &
         " to update; use set to create it")
   of wopSet, wopSetWith:
     if t.isIndex and not present:
       raise newException(GeneError,
-        "set index out of range: " & $(if t.index < 0: -1 - t.index else: t.index))
+        "set index out of range: " & (if t.miss: t.raw else: $t.index))
   of wopDelete:
     discard
-  if op == wopDelete:
-    return deleteTarget(parent, t)
   var value = payload
   if op in {wopUpdateWith, wopSetWith}:
     var callArgs = [t.targetSegment, targetValue(parent, t)]
@@ -223,11 +132,42 @@ proc writeTarget(op: WriteOp, path, parent: Value, t: WriteTarget,
   if result.isManaged:
     noteFunctionStore(parent, result)
 
+proc selectorHasRegex(kind: PathSegKind, seg: Value): bool =
+  if kind == pskRegex: return true
+  if kind == pskList:
+    for element in seg.listItems:
+      if classifyPathSegment(element) == pskRegex: return true
+  false
+
+proc selectorShifts(kind: PathSegKind, seg: Value): bool =
+  ## A final selector that removes several positions, or a Range of them. Each
+  ## removal shifts the later items down, so a later position can name another
+  ## item or fall outside the list.
+  case kind
+  of pskRange: true
+  of pskList:
+    var positions = 0
+    for element in seg.listItems:
+      case classifyPathSegment(element)
+      of pskRange: return true
+      of pskInt: inc positions
+      else: discard
+    positions > 1
+  else: false
+
 proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
-                      scope: Scope): Value =
+                      scope: Scope, allowShift = false): Value =
   ## Write through `selector` in `root`. Returns the value written or removed
-  ## for a singular Path, and a List of the per-location results for a plural
-  ## one; `nil` when a `?` made the write conditional and it did nothing.
+  ## for a singular Path, and a List of the per-slot results for a plural one.
+  ## A `?` that skips every parent leaves nothing to write: nil for a singular
+  ## Path, an empty List for a plural one.
+  ##
+  ## The parent part is read with the same walker a query uses, in strict mode:
+  ## a parent that is missing or nil is an error unless a `?` guards it, while
+  ## a Range or Regex that selects nothing selects no parents and writes
+  ## nothing. Writes apply in path order, each against the container as the
+  ## earlier ones left it.
+  validatePathSegments(selector.body)
   var segs: seq[Value]
   flattenPathSegments(selector.body, segs)
   var kinds: seq[PathSegKind]
@@ -259,74 +199,69 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
     if not kinds[i].pathKindIsGuard:
       raise newException(GeneError,
         "a write Path must end in a selector, not " & segs[i].print())
+  if op == wopCreate and selectorHasRegex(kinds[last], segs[last]):
+    raise newException(GeneError,
+      "create adds a named key, and a Regex names no key: " & segs[last].print() &
+      "; use set to write the keys it matches")
+  if op == wopDelete and not allowShift and
+      selectorShifts(kinds[last], segs[last]):
+    raise newException(GeneError,
+      "delete through " & segs[last].print() & " removes several positions, " &
+      "and each removal shifts the later items down; delete one position, or " &
+      "pass ^^allow_shift and list the positions descending (or use a " &
+      "reversed Range) when the original positions matter")
   let singular = block:
     var one = true
     for kind in kinds:
       if kind.pathKindIsPlural: one = false
     one
-  # The parent part is read like a query.
-  let parentPath = newNode(newSym("Path"), body = copyItems(segs[0 ..< last]))
-  var parents: seq[Value]
-  var conditional = false
-  for i in 0 ..< last:
-    if kinds[i] == pskGuardOpt: conditional = true
-  if last == 0:
-    parents.add root
-  else:
-    let cursor = newPathCursor(parentPath, root, scope)
-    defer: cursor.closeAll()
-    var found: Value
-    while cursor.next(found): parents.add found
-  if parents.len == 0:
-    if conditional: return NIL
-    raisePathMissingAt(selector, last, "missing", scope,
-      "Path " & op.writeOpName & ": the parent of segment " & $(last + 1) &
-      " does not exist")
+  # Parents are pulled one at a time and written at once, so a failure at a
+  # later parent leaves the earlier writes in place (§8.6).
+  var cursor: PathCursor = nil
+  if last > 0:
+    let parentPath = newNode(newSym("Path"), body = copyItems(segs[0 ..< last]))
+    cursor = newPathCursor(parentPath, root, scope, strict = true)
+  defer:
+    if cursor != nil: cursor.closeAll()
   var results: seq[Value]
-  for parent in parents:
+  var rootDone = false
+  while true:
+    var parent: Value
+    if last == 0:
+      if rootDone: break
+      rootDone = true
+      parent = root
+    elif not cursor.next(parent):
+      break
     if parent.isAbsent:
-      if conditional: continue
       raisePathMissingAt(selector, last, "nil", scope,
         "Path " & op.writeOpName & ": the parent of segment " & $(last + 1) &
         " is nil")
-    var targets: seq[WriteTarget]
-    concreteTargets(parent, kinds[last], segs[last], targets)
-    if op == wopDelete:
-      # Positions resolve against the container before any removal, then go
-      # highest-first, so `[0 1]` removes the first two items.
-      var indexes: seq[int64]
-      for t in targets:
-        if t.isIndex and t.index >= 0 and t.index notin indexes:
-          indexes.add t.index
-      indexes.sort(order = SortOrder.Descending)
-      var removed = initTable[int64, Value]()
-      for index in indexes:
-        removed[index] = deleteTarget(parent, WriteTarget(isIndex: true, index: index))
-      for t in targets:
-        if t.isIndex:
-          results.add (if removed.hasKey(t.index): removed[t.index] else: NIL)
-        else:
-          results.add deleteTarget(parent, t)
-      continue
+    var targets: seq[PathTarget]
+    buildTargets(parent, kinds[last], segs[last], targets)
     for t in targets:
-      # Guards after the last selector test the current value first.
+      # Guards after the last selector test the current value of each slot
+      # first, whatever the operation, so a guard also protects a delete.
       var skip = false
       for i in last + 1 ..< kinds.len:
-        let current = targetValue(parent, t)
-        let present = targetPresent(parent, t) and not current.isAbsent
+        let current = targetRead(parent, t)
+        let present = not current.isMissing and not current.isAbsent
         case kinds[i]
         of pskGuardBang:
           if not present:
             raisePathMissingAt(selector, i,
-              (if targetPresent(parent, t): "nil" else: "missing"), scope)
+              (if current.isMissing: "missing" else: "nil"), scope)
         of pskGuardOpt:
-          if not present: skip = true
+          if not present:
+            skip = true
+            break
         else: discard
       if skip: continue
       results.add writeTarget(op, selector, parent, t, payload, scope, last)
-  if singular and results.len == 1: results[0]
-  elif singular and results.len == 0: NIL
-  else: newList(results)
+  if singular:
+    if results.len == 1: results[0] else: NIL
+  else:
+    newList(results)
 
 proc pathWriteArgs(name: string, args: openArray[Value], arity: int) =
   if args.len != arity or not args[0].isSelector:
@@ -355,7 +290,18 @@ proc biPathSetWith(args: openArray[Value], call: ptr NativeCall): Value {.nimcal
 
 proc biPathDelete(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   pathWriteArgs("Path/delete", args, 2)
-  pathWriteInPlace(wopDelete, args[0], args[1], NIL, pathScopeOf(call))
+  var allowShift = false
+  if call != nil:
+    for i, name in call.namedNames:
+      if name != "allow_shift":
+        raise newException(GeneError,
+          "Path/delete got unexpected named argument: " & name)
+      let value = call.namedValues[i]
+      if value.kind != vkBool:
+        raise newException(GeneError, "Path/delete ^allow_shift expects a Bool")
+      allowShift = value.boolVal
+  pathWriteInPlace(wopDelete, args[0], args[1], NIL, pathScopeOf(call),
+                   allowShift)
 
 proc installPathWriteMessages(methods: var Table[string, Value]) =
   methods["create"] = builtinNativeCallFn("Path/create", biPathCreate,
@@ -369,8 +315,7 @@ proc installPathWriteMessages(methods: var Table[string, Value]) =
                                                acceptsNamed = false)
   methods["set_with"] = builtinNativeCallFn("Path/set_with", biPathSetWith,
                                             acceptsNamed = false)
-  methods["delete"] = builtinNativeCallFn("Path/delete", biPathDelete,
-                                          acceptsNamed = false)
+  methods["delete"] = builtinNativeCallFn("Path/delete", biPathDelete)
 
 proc pathSegmentNeedsWriteEngine(seg: Value): bool =
   ## A `set` segment the plain key/position writer cannot take.

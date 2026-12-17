@@ -1085,6 +1085,21 @@ proc selectValue(analysis: ErrorAnalysis, target: AbstractValue, selector: Value
       result.errors.open = true
       current = unknownValue()
       break
+    if segment.kind in {vkSymbol, vkString}:
+      # `!`, `?`, and `*` are whole Path segments, not field names
+      # (path-design.md §5.7). `!` raises PathMissing, an Error, so a function
+      # that reads through it must declare or catch it; `?` passes a present
+      # value through; `*` fans out and may consume a Stream.
+      let text = if segment.kind == vkSymbol: segment.symVal else: segment.strVal
+      if text == "!":
+        result.errors.mergeErrors(oneError("PathMissing"))
+        continue
+      elif text == "?":
+        continue
+      elif text == "*":
+        result.errors.open = true
+        current = unknownValue()
+        continue
     let key = if segment.kind == vkSymbol: segment.symVal
               elif segment.kind == vkString: segment.strVal else: $segment.intVal
     let originalTarget = current.target

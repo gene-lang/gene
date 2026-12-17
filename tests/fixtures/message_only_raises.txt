@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 402	src/gene/compiler.nim
+# 403	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -24,13 +24,13 @@
 # 5	src/gene/macro_runtime.nim
 # 47	src/gene/native_api.nim
 # 187	src/gene/native_managed.nim
-# 25	src/gene/path_eval.nim
-# 14	src/gene/path_write.nim
+# 28	src/gene/path_eval.nim
+# 15	src/gene/path_write.nim
 # 266	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 63	src/gene/types.nim
-# 827	src/gene/vm.nim
+# 828	src/gene/vm.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -88,6 +88,7 @@ src/gene/compiler.nim	<expr name & " is a special form, but a binding named " & 
 src/gene/compiler.nim	<expr node.head.symVal & " does not accept ^" & key)>
 src/gene/compiler.nim	<expr rejected)>
 src/gene/compiler.nim	<expr what & " '" & s & "' may not end in '?'; optionality moved t>
+src/gene/compiler.nim	Path unquote requires one expression
 src/gene/compiler.nim	Path unquote requires one expression
 src/gene/compiler.nim	Path unquote requires one expression
 src/gene/compiler.nim	^effects is reserved for a future static effect system
@@ -863,9 +864,10 @@ src/gene/path_eval.nim	$path/exists? expects a Path and a value
 src/gene/path_eval.nim	$path/match expects a Regex
 src/gene/path_eval.nim	$path/match expects a Str, got 
 src/gene/path_eval.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
+src/gene/path_eval.nim	<expr pathTypeLabel(parent) & " has no keys, so a Regex segment ca>
 src/gene/path_eval.nim	<expr pathTypeLabel(target) & " has no " & what & " for a path to>
-src/gene/path_eval.nim	<expr pathTypeLabel(v) & " has no keys, so a Regex segment cannot>
 src/gene/path_eval.nim	Path contains an unresolved dynamic segment
+src/gene/path_eval.nim	Path segment 
 src/gene/path_eval.nim	Path segment 
 src/gene/path_eval.nim	Path segment 
 src/gene/path_eval.nim	Path/append expects a Path receiver
@@ -880,6 +882,8 @@ src/gene/path_eval.nim	Predicate expects one callback, got
 src/gene/path_eval.nim	Predicate got the callback both positionally and by name
 src/gene/path_eval.nim	Predicate got unexpected named argument: 
 src/gene/path_eval.nim	Predicate requires a callback: (Predicate f) or (Predicate ^callback f)
+src/gene/path_eval.nim	a Path segment that selects slots must be a name, an Int, a List, a 
+src/gene/path_eval.nim	a Path through $path/as_key needs a name here, got 
 src/gene/path_eval.nim	a Predicate callback must answer a Bool, got 
 src/gene/path_eval.nim	a Predicate callback must be a function that accepts one argument
 src/gene/path_eval.nim	a Range over a Stream reads forward: its bounds and step must not be negative
@@ -887,15 +891,16 @@ src/gene/path_eval.nim	path/exists? expects 2 arguments, got
 src/gene/path_write.nim	<expr name & " expects a Path receiver and " & $(arity - 1) & " ar>
 src/gene/path_write.nim	<expr op.writeOpName & " expects a callback that accepts two argum>
 src/gene/path_write.nim	<expr op.writeOpName & " needs a non-empty Path")>
-src/gene/path_write.nim	<expr pathTypeLabel(parent) & " has no keys, so a Regex segment ca>
-src/gene/path_write.nim	a write Path must end in a selector, not 
+src/gene/path_write.nim	Path/delete ^allow_shift expects a Bool
+src/gene/path_write.nim	Path/delete got unexpected named argument: 
 src/gene/path_write.nim	a write Path must end in a selector, not 
 src/gene/path_write.nim	a write cannot go through 
-src/gene/path_write.nim	a write through $path/as_key needs a name, got 
 src/gene/path_write.nim	cannot mutate immutable Node
 src/gene/path_write.nim	cannot mutate immutable Node
+src/gene/path_write.nim	create adds a named key, and a Regex names no key: 
 src/gene/path_write.nim	create needs a name; to add to a List use insert
 src/gene/path_write.nim	delete cannot remove a key from 
+src/gene/path_write.nim	delete through 
 src/gene/path_write.nim	set index out of range: 
 src/gene/path_write.nim	set path segment must be a name, an Int, a List, a Range, or a Regex 
 src/gene/stdlib.nim	<expr if ctx.message.len > 0: ctx.message>
@@ -1519,6 +1524,7 @@ src/gene/vm.nim	Node/put expects 3 arguments, got
 src/gene/vm.nim	Node/set expects 3 arguments, got 
 src/gene/vm.nim	Node/set_body expects 2 arguments, got 
 src/gene/vm.nim	Node/set_body expects a List
+src/gene/vm.nim	Node/set_head changes the head of a plain Node to another plain head; 
 src/gene/vm.nim	Node/set_head expects 2 arguments, got 
 src/gene/vm.nim	Node/set_prop expects 3 arguments, got 
 src/gene/vm.nim	Path ^strict was retired; end the path with ! to require a value

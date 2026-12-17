@@ -5812,7 +5812,7 @@ proc biRange(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
         (step < 0 and start < low(int64) - step):
       raise newException(GeneError, "range start overflows with ^!include_start")
     start += step
-  newRange(start, stop, step, includeEnd)
+  newRange(start, stop, step, includeEnd, startExcluded = not includeStart)
 
 proc unsignedDistanceGreater(a, b: int64): uint64 =
   ## Distance from b to a, where a >= b. Written to avoid signed overflow when
@@ -8857,8 +8857,10 @@ proc biNodeSet(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
   setMutableChild(args[0], args[1], args[2])
 
 proc biNodeSetHead(args: openArray[Value]): Value {.nimcall.} =
-  ## `(node .set_head x)`: replace the head in place and return it. A typed
-  ## node's new head goes through the checks construction makes.
+  ## `(node .set_head x)`: replace the head of a plain Node in place and return
+  ## it. A typed record keeps its type for its whole life, because other values
+  ## may hold it under a field boundary that depends on that type; to convert,
+  ## build a fresh value through the destination type's own constructor.
   if args.len != 2:
     raise newException(GeneError,
       "Node/set_head expects 2 arguments, got " & $args.len)
@@ -8866,16 +8868,13 @@ proc biNodeSetHead(args: openArray[Value]): Value {.nimcall.} =
   rejectCallerEnvEscape("Node/set_head", args[1])
   if args[0].nodeImmutable:
     raise newException(GeneError, "cannot mutate immutable Node")
-  if args[0].head.kind == vkType and args[0].head.isNativeWrapperType and
-      not args[0].nodeConstructing:
-    rejectNativeWrapperWrite("Node/set_head cannot modify " &
-                             args[0].head.typeName)
+  if args[0].head.kind == vkType or args[1].kind == vkType:
+    raise newException(GeneError,
+      "Node/set_head changes the head of a plain Node to another plain head; " &
+      "a typed value keeps its type, so build a new value through " &
+      (if args[1].kind == vkType: args[1].typeName
+       else: args[0].head.typeName) & "'s constructor instead")
   let head = strengthenStoredValue(args[1])
-  if head.kind == vkType:
-    rejectNativeWrapperConstruction(head, "Node/set_head")
-    var props = copyEntries(args[0].props)
-    var body = copyItems(args[0].body)
-    validateTypedNodeParts(head, props, body, tnvmMutation)
   args[0].setNodeHead(head)
   head
 
@@ -9124,7 +9123,8 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     let value {.cursor.} = stack[baseIndex + 2]
     let base {.cursor.} = stack[baseIndex]
     let segment {.cursor.} = stack[baseIndex + 1]
-    if not value.isManaged and base.isNodeValue and segment.isSymbolValue:
+    if not value.isManaged and base.isNodeValue and segment.isSymbolValue and
+        not segment.symVal.isSpecialPathText:
       return setCheckedNodeProp(base, segment.symbolId, value)
   for i in 0 ..< segCount:
     # A guard, a Range, a List, a Regex, ... : the Path write engine takes it.
@@ -31770,12 +31770,16 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
     result =
       case segment.kind
       of vkProtocolMessage:
+        # `?.P:m` is `?/.P:m` (path-design.md §5.7): an absent value ends the
+        # branch, so a later segment never sees it.
         if selector.props.hasKey("optional") and result.isAbsent:
-          result
+          MISSING
         else:
           applyPathHeldMessage(segment, result, scope)
       of vkString:
-        if segment.strVal.startsWith(".") or segment.strVal.startsWith("?."):
+        if segment.strVal.startsWith("?.") and result.isAbsent:
+          MISSING
+        elif segment.strVal.startsWith(".") or segment.strVal.startsWith("?."):
           applyPathMessageSegment(segment, result, scope)
         else:
           staticLookup(result, segment)

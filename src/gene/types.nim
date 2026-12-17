@@ -948,6 +948,8 @@ type
     stop: int64
     step: int64
     inclusive: bool
+    startExcluded: bool ## `^!include_start`: `start` was advanced one step, and
+                        ## a Path resolves the original start before stepping
 
   DateData = ref object of GeneObjectData
     year: int16
@@ -5671,6 +5673,9 @@ proc rangeStep*(v: Value): int64 =
 proc rangeInclusive*(v: Value): bool =
   v.rangeData.inclusive
 
+proc rangeStartExcluded*(v: Value): bool =
+  v.rangeData.startExcluded
+
 proc dateData(v: Value): DateData =
   if v.tagOf != OBJECT_TAG or objData(v).objKind != okDate:
     raise newException(FieldDefect, "value is not a Date")
@@ -8948,11 +8953,12 @@ proc newPipelineFunction*(stages: sink seq[PipelineStage],
   newPipeline(newSym(pipelineFunctionMarker), stages, immutable)
 
 proc newRange*(start, stop: int64, step: int64 = 1,
-               inclusive = false): Value =
+               inclusive = false, startExcluded = false): Value =
   if step == 0:
     raise newException(GeneError, "range step must not be zero")
   boxObject(RangeData(objKind: okRange, start: start, stop: stop,
-                      step: step, inclusive: inclusive))
+                      step: step, inclusive: inclusive,
+                      startExcluded: startExcluded))
 
 proc isLeapYear(year: int): bool {.inline.} =
   (year mod 4 == 0 and year mod 100 != 0) or (year mod 400 == 0)

@@ -341,10 +341,15 @@ It belongs in a "Watch out" next to the existing one in `collections.md`.
 from the end and needs a known size; on a Stream (size `-1`) it raises.
 
 **List of segments**: `[0 2]`, `["a" "b"]`, `["id" #"^tag_"]` (plural).
-Union in written order. Each element must itself be a selector: an Int, a
-name, a Regex, or a Range. Mixed lists are allowed on a Node (body positions
-and props). Duplicates are kept on read and collapsed on delete. A nested
-list such as `[0 [1 2]]` raises a `Fault` when the Path is built. A List is
+Union in written order. A List belongs to one family: **positional** (Ints and
+Ranges) or **named** (Strs, Symbols, Regexes); mixing within a family is free,
+mixing families (`[0 "name"]`) raises a `Fault` when the Path is built, even
+on a Node. Each position or key is kept at its *first* mention, on reads and
+writes alike: elements expand in written order, negatives normalize against
+the parent size, and the first occurrence by concrete index or key wins
+(never by child value). `[2 0 2 1]` selects 2, 0, 1; `[2 ($range 0 4) 1]`
+selects 2, 0, 1, 3. A nested list such as `[0 [1 2]]` raises a `Fault` when
+the Path is built. A List is
 bound first and spliced:
 
 ```gene
@@ -918,10 +923,19 @@ as `(fn [_ v] (f v))`. The book's
 
 - Last selector: an Int, a Range, a List of segments, a name, or a Regex.
 - Positions are removed through `ListLike:delete`; later items shift down.
-  Indexes resolve against the container before any removal: they are
-  normalized (negatives resolved), deduplicated, and removed highest-first,
-  so `[0 1]` removes the first two items, and `($range 0 10 2)` removes every
-  other item.
+  Delete follows the same traversal order as every other operation: there is
+  no automatic descending sort. Removals apply immediately in path order,
+  each re-bounds-checked against the list as the last removal left it. So
+  `[0 1]` removes old items 0 and 2; `[1 0]` removes the first two.
+- A final Range, or a final List with more than one position, raises a
+  `Fault` unless the call passes `^^allow_shift`. A single position, named
+  lists, and positions in a non-final selector need no option.
+- `.create` through a selector holding a Regex is a `Fault` (a Regex names no
+  key).
+- With `^^allow_shift` the caller orders positions descending, or supplies a
+  reversed Range. Index shifting and mutation through shared containers are
+  known limitations: no global mutation planning, no alias tracking; the
+  current bounds are checked before each removal.
 - Names and Regex matches are removed through `MapLike:delete`. On a Node,
   one List may mix Ints (body) and names (props).
 - **A missing child is a no-op.**
@@ -1034,10 +1048,10 @@ next.
 data/users/1/name                 # => "Ada"
 data/users/-1/name                # => "Linus"      (negative counts from the end)
 data/users/0/email                # => nil          (a miss: Grace has no email)
-data/users/*/email                # => "ada@x.org"  (first result that completes;
+data/users/*/email                # => "ada@x.org"  (the first result that completes;
                                   #     Grace's branch misses and is skipped)
 data/users/*/%admin?/name         # => "Ada"        (a Predicate guard)
-data/config/%db                   # => "db.local"   (first key matching ^db_)
+data/config/%db                   # => "db.local"   (the first key matching ^db_)
 ((Path "users" 0 "email" ^default "none") data)   # => "none"
 data/users/0/email/!              # raises PathMissing ^at 3 ^found missing
 data/users/9/?/.size              # => nil          (? stops before the message)
@@ -1123,7 +1137,7 @@ d2/config                                          # => {^name "app"}
 # in place
 (/users/0 .delete data)                            # => {^name "Grace" ^roles []}  (the removed value)
 (let firsts [0 1])
-((Path "users" firsts) .delete data)               # removes items 0 and 1, highest first
+((Path "users" firsts) .delete data)               # a Fault without ^^allow_shift; removes items 0 and 2 with it
 ```
 
 ---
@@ -1425,7 +1439,8 @@ the design as agreed; this appendix wins where it disagrees with them.
   `.update`, `.set`, `.update_with`, `.set_with`, `.delete`, with
   `PathMissing` and `PathExists`, guards before and after the last selector,
   plural writes through a Range, a List of segments, or a Regex, and the
-  read-only segments rejected. Positions delete highest-first.
+  read-only segments rejected. Positions delete in path order (§8.5);
+  a final Range or several positions needs `^^allow_shift`.
 - **Protocols** (§6): `ListLike` and `MapLike` replace `IndexRead` and
   `IndexWrite`, and every message is required. A user type that implements
   them works with `*`, a Range, an Int, a name, a Regex, the writes, and
@@ -1443,10 +1458,20 @@ the design as agreed; this appendix wins where it disagrees with them.
   `fs/path.doc.gene` documents `$fs/path`; `root.doc.gene` documents `$range`,
   `ListLike`, `MapLike`, `PathMissing`, and `PathExists`; `str.doc.gene`
   documents `$str/chars`, `graphemes`, and `bytes`.
-- **Tests**: `tests/stdlib/path_spec.gene` (49 examples: query one, query all,
+- **Tests**: `tests/stdlib/path_spec.gene` (83 examples: query one, query all,
   update, delete, guards, protocols, text segments).
 
 **Differences from the text above**
+
+- **Review round** (after the first commit): delete is path-ordered, not
+  highest-first, and gated by `^^allow_shift`; List segments are one family
+  (checked when the Path is built, literal ones at compile time); first
+  occurrence wins for duplicate positions/keys on reads and writes;
+  `.create` refuses a Regex; a write through a plural selector with no
+  parents writes nothing; a `($range ...)` or `%x` element inside a literal
+  List segment is evaluated, so `(Path [0 ($range 2 5)])` works; `.set_head`
+  only renames a plain Node's head; a Range carries `^!include_start` as
+  `startExcluded`.
 
 - **Map `.put` is kept.** `.set` is added as the new name, but `.put` has
   about 2,400 uses in the repository, so retiring it is a separate migration.
