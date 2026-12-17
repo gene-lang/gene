@@ -836,7 +836,7 @@ proc installPathWriteMessages(methods: var Table[string, Value])
 proc pathSegmentNeedsWriteEngine(seg: Value): bool
 proc runSetPathThroughEngine(stack: var seq[Value], baseIndex,
                              segCount: int): Value
-proc raiseSetPathMissing(segment: Value) {.noreturn.}
+proc raiseSetPathMissing(parts: openArray[Value], at: int, nilParent: bool) {.noreturn.}
 
 var gBuiltinSurfaceTypes: HashSet[uint64]
   ## Identities of every built-in surface type. Read by `isBuiltinSurfaceType`
@@ -8784,8 +8784,17 @@ proc readSetPathChild(target, segment: Value): Value =
       readIndexedValue(target, segment)
     else:
       readUpdateChild("set", target, segment)
-  if result.isMissing:
-    raiseSetPathMissing(segment)
+
+proc resolveSetParent(root: Value, parts: openArray[Value]): Value =
+  ## Slow path for plain writes. Keep the failing index without replaying
+  ## user-defined lookups. Only a failure needs to materialize a Path.
+  result = root
+  for i in 0 ..< parts.high:
+    if result.isAbsent:
+      raiseSetPathMissing(parts, i, true)
+    result = readSetPathChild(result, parts[i])
+    if result.isMissing:
+      raiseSetPathMissing(parts, i, false)
 
 proc setMutableChild(target, segment, value: Value): Value
 proc biNodePushBodyBang(args: openArray[Value]): Value {.nimcall.}
@@ -9159,9 +9168,9 @@ proc storePathChild(target, segment, value: Value): Value {.inline.} =
 proc setStaticPath(root, value: Value, parts: openArray[Value]): Value =
   var target = tryPlainPath(root, parts.toOpenArray(0, parts.high - 1), true)
   if target.isMissing:
-    target = root
-    for i in 0 ..< parts.high:
-      target = readSetPathChild(target, parts[i])
+    target = resolveSetParent(root, parts)
+  if target.isAbsent:
+    raiseSetPathMissing(parts, parts.high, true)
   storePathChild(target, parts[^1], value)
 
 proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
@@ -9192,9 +9201,11 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
       # A guard, a Range, a List, a Regex, ... : the Path write engine takes it.
       if stack[baseIndex + 1 + i].pathSegmentNeedsWriteEngine:
         return runSetPathThroughEngine(stack, baseIndex, segCount)
-    target = stack[baseIndex]
-    for i in 0 ..< segCount - 1:
-      target = readSetPathChild(target, stack[baseIndex + 1 + i])
+    target = resolveSetParent(stack[baseIndex],
+      stack.toOpenArray(baseIndex + 1, baseIndex + segCount))
+  if target.isAbsent:
+    raiseSetPathMissing(stack.toOpenArray(baseIndex + 1, baseIndex + segCount),
+                        segCount - 1, true)
   storePathChild(target, stack[baseIndex + segCount], stack[baseIndex + segCount + 1])
 
 proc biNodePushBodyBang(args: openArray[Value]): Value {.nimcall.} =

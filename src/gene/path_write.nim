@@ -200,8 +200,7 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
   # later parent leaves the earlier writes in place (§8.6).
   var cursor: PathCursor = nil
   if last > 0:
-    let parentPath = newNode(newSym("Path"), body = copyItems(segs[0 ..< last]))
-    cursor = newPathCursor(parentPath, root, scope, strict = true)
+    cursor = newPathCursor(selector, root, scope, parentEnd = last, writeOp = op.writeOpName)
   defer:
     if cursor != nil: cursor.closeAll()
   var results: seq[Value]
@@ -215,9 +214,7 @@ proc pathWriteInPlace(op: WriteOp, selector, root: Value, payload: Value,
     elif not cursor.next(parent):
       break
     if parent.isAbsent:
-      raisePathMissingAt(selector, last, "nil", scope,
-        "Path " & op.writeOpName & ": the parent of segment " & $(last + 1) &
-        " is nil")
+      raiseWriteParentMissing(selector, last, scope, true, op.writeOpName)
     var targets: seq[PathTarget]
     buildTargets(parent, kinds[last], segs[last], targets)
     for t in targets:
@@ -300,11 +297,6 @@ proc runSetPathThroughEngine(stack: var seq[Value], baseIndex,
                              segCount: int): Value =
   ## `(set data/a/%r/b v)` where a segment is a guard, a Range, a List, a
   ## Regex, or another non-plain kind.
-  var segs: seq[Value]
-  for i in 0 ..< segCount:
-    segs.add stack[baseIndex + 1 + i]
-  let path = newNode(newSym("Path"), body = segs)
-  validatePathSegments(segs)
+  let path = setPathSelector(stack.toOpenArray(baseIndex + 1, baseIndex + segCount))
   pathWriteInPlace(wopSet, path, stack[baseIndex], stack[baseIndex + segCount + 1],
-                   (if activeVmScope != nil: activeVmScope[]
-                    else: currentApplication().builtinsScope()))
+                   pathReadScope())

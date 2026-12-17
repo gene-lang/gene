@@ -344,8 +344,11 @@ data
 # {^users [{^name "Grace" ^email "grace@new.org"} {^name "Ada"}]}
 ```
 
-Each explicitly named or indexed parent must exist. A missing parent
-raises `PathMissing` unless a `?` guards it. In a List of alternatives,
+Each explicitly named or indexed parent must exist and be non-`nil`, unless
+`?` guards it. Both `(set d/a/b 1)` and `(/a/b .set d 1)` report the whole
+Path `/a/b` in `PathMissing`. If `a` is missing, `found` is `"missing"` and
+`at` is `0` (the lookup of `a`). If `a` holds `nil`, `found` is `"nil"` and
+`at` is `1` (the write to `b` needs a parent). In a List of alternatives,
 earlier writes remain in place and a guarded miss skips just that branch.
 A Range or Regex with no matches opens no branches. A trailing guard tests
 the current value first, so `(set a/b/! v)` only overwrites a present,

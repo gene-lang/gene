@@ -204,10 +204,24 @@ proc raisePathMissingAt(path: Value, at: int, found: string, scope: Scope,
   e.hasErrVal = true
   raise e
 
-proc raiseSetPathMissing(segment: Value) {.noreturn.} =
-  ## `(set a/b/c v)` where `a/b` is absent: the parent must exist.
-  raisePathMissingAt(NIL, 0, "missing", pathReadScope(),
-    "set path segment '" & segment.print() & "' is missing")
+proc raiseWriteParentMissing(path: Value, at: int, scope: Scope, nilParent: bool,
+                             operation = "set") {.noreturn.} =
+  if nilParent:
+    raisePathMissingAt(path, at, "nil", scope,
+      "Path " & operation & ": the parent of segment " & $(at + 1) & " is nil")
+  raisePathMissingAt(path, at, "missing", scope,
+    "Path write: segment " & $(at + 1) & " found nothing; the parent of a " &
+    "write must exist (guard it with ? to skip)")
+
+proc setPathSelector(parts: openArray[Value]): Value =
+  # Direct writes use interned Symbols; public Path segments use Str names.
+  var body = newSeq[Value](parts.len)
+  for i, part in parts:
+    body[i] = if part.isSymbolValue: newStr(part.symVal) else: part
+  newNode(newSym("Path"), body = body)
+
+proc raiseSetPathMissing(parts: openArray[Value], at: int, nilParent: bool) {.noreturn.} =
+  raiseWriteParentMissing(setPathSelector(parts), at, pathReadScope(), nilParent)
 
 # ---------------------------------------------------------------------------
 # The walker
@@ -503,15 +517,17 @@ type
     kinds: seq[PathSegKind]
     frames: seq[PathFrame]
     scope: Scope
-    strict: bool      ## a write's parent walk: a singular miss is an error
+    writeOp: string   ## nonempty for a strict walk of a write's parent
 
 proc newPathCursor(path, root: Value, scope: Scope,
-                   strict = false): PathCursor =
+                   parentEnd = -1, writeOp = ""): PathCursor =
   # A literal Path (`(Path "a" [0 [1 2]])`) is built at compile time, so its
   # build checks run here, before the first segment is read.
   validatePathSegments(path.body)
-  result = PathCursor(path: path, scope: scope, strict: strict)
+  result = PathCursor(path: path, scope: scope, writeOp: writeOp)
   flattenPathSegments(path.body, result.segs)
+  # Walk only the parent prefix, but report the original Path on failure.
+  if parentEnd >= 0: result.segs.setLen(parentEnd)
   for seg in result.segs:
     result.kinds.add classifyPathSegment(seg)
   result.frames.add PathFrame(i: 0, vals: @[root], pos: 0)
@@ -525,7 +541,7 @@ proc closeAll(c: PathCursor) =
   for frame in c.frames: closeLazy(frame.lazy)
   c.frames.setLen(0)
 
-proc missLookahead(c: PathCursor, at: int) =
+proc missLookahead(c: PathCursor, at: int, nilParent = false) =
   ## A branch ended in a miss before segment `at`. A later `?` just ends the
   ## branch. Otherwise a `!` makes the miss an error, and so does a write's
   ## parent walk: the parent of a write must exist.
@@ -537,10 +553,8 @@ proc missLookahead(c: PathCursor, at: int) =
       return
     else:
       discard
-  if c.strict:
-    raisePathMissingAt(c.path, at - 1, "missing", c.scope,
-      "Path write: segment " & $at & " found nothing; the parent of a " &
-      "write must exist (guard it with ? to skip)")
+  if c.writeOp.len > 0:
+    raiseWriteParentMissing(c.path, at - 1, c.scope, nilParent, c.writeOp)
 
 proc pathNoChildren(target: Value, what: string) =
   raise newException(GeneError,
@@ -708,11 +722,11 @@ proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
   case kind
   of pskKey, pskInt:
     let r = staticLookup(v, seg)
-    if r.isMissing: c.missLookahead(i + 1)
+    if r.isMissing: c.missLookahead(i + 1, v.isAbsent)
     else: outs.add r
   of pskAsKey:
     let r = lookupAsKey(v, seg.body[0])
-    if r.isMissing: c.missLookahead(i + 1)
+    if r.isMissing: c.missLookahead(i + 1, v.isAbsent)
     else: outs.add r
   of pskMessage:
     outs.add applyPathMessageSegment(seg.pathMessageSegment, v, c.scope)

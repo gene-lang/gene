@@ -220,6 +220,39 @@
     (assert_raises (fn [] (set data/nope/x 1)) PathMissing)
     (assert_equal (set data/nope/?/x 1) nil))
 
+  (it "reports the same complete Path for missing and nil parents in both set forms" []
+    (fn check_failure [d at found]
+      (let direct (assert_raises (fn [] (set d/a/b 1)) PathMissing))
+      (let via_path (assert_raises (fn [] (/a/b .set d 1)) PathMissing))
+      (for err in [direct via_path]
+        (assert_equal [err/path err/at err/found] [/a/b at found]))
+      (assert_equal direct/.message via_path/.message))
+    (check_failure {} 0 "missing")
+    (check_failure {^a nil} 1 "nil"))
+
+  (it "keeps the failing index for static and dynamic parent lookups" []
+    (fn check_failure [d at found]
+      (let i 0)
+      (let direct (assert_raises (fn [] (set d/rows/0/a/b 1)) PathMissing))
+      (let dynamic (assert_raises (fn [] (set d/rows/%i/a/b 1)) PathMissing))
+      (let via_path (assert_raises (fn [] (/rows/0/a/b .set d 1)) PathMissing))
+      (for err in [direct dynamic via_path]
+        (assert_equal [err/path err/at err/found] [/rows/0/a/b at found])
+        (assert_equal err/.message via_path/.message)))
+    (check_failure {^rows []} 1 "missing")
+    (check_failure {^rows [{}]} 2 "missing")
+    (check_failure {^rows [nil]} 2 "nil")
+    (check_failure {^rows [{^a nil}]} 3 "nil"))
+
+  (it "preserves the full write Path on a parent guard failure" []
+    (let d {})
+    (let direct (assert_raises (fn [] (set d/a/!/b 1)) PathMissing))
+    (let via_path (assert_raises (fn [] (/a/!/b .set d 1)) PathMissing))
+    (for err in [direct via_path]
+      (assert_equal [err/path err/at err/found] [/a/!/b 1 "missing"]))
+    (assert_equal (set d/a/?/b 1) nil)
+    (assert_equal d {}))
+
   (it "tests the current value with a guard after the last selector" []
     (let data (sample))
     (assert_raises (fn [] (set data/users/0/phone/! "555")) PathMissing)
