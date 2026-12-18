@@ -260,10 +260,8 @@ proc isBytesDigit(prefix, c: char): bool =
 
 proc isHexIntLexeme(lexeme: string): bool =
   ## A complete `0x` hex-digit run, with an optional leading `-` exactly as
-  ## `isIntLexeme` allows for decimal. Classification happens on the whole
-  ## atom rather than by scanning eagerly, so `0x1fg` is the single symbol
-  ## `0x1fg` — the way `12abc` and `1-2` already lex — instead of splitting
-  ## into `0x1f` and `g`, which would silently change a call's arity.
+  ## `isIntLexeme` allows for decimal. Check the whole atom so `0x1fg`
+  ## fails instead of splitting into `0x1f` and `g` and changing call arity.
   var i = 0
   if lexeme.len > 0 and lexeme[0] == '-':
     i = 1
@@ -1115,6 +1113,11 @@ proc tokenizeImpl(r: var Reader,
         r.addToken(tkInt, lexeme, startLine, startCol, startByte)
       elif parseutils.parseFloat(lexeme, valFloat) == lexeme.len:
         r.addToken(tkFloat, lexeme, startLine, startCol, startByte)
+      elif isDigit(lexeme[0]) or
+          (lexeme.len > 1 and lexeme[0] in {'+', '-'} and isDigit(lexeme[1])):
+        raiseReadErrorAt(r.sourceName, startLine, startCol,
+          "invalid numeric or temporal literal '" & lexeme & "'",
+          r.context.snapshot(r.sourceName))
       elif lexeme == "->":
         # Only the whole atom is a delimiter, so `->name`, `a->b`, and `-->`
         # stay ordinary symbols without a spacing rule of their own.

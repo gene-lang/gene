@@ -88,17 +88,27 @@ suite "reader — atoms and containers":
     check_read("0x10000000000000000", "18446744073709551616")
     check read("0x4869").kind == vkInt
     check read("0x4869").intToString == "18537"
-  test "a hex literal is classified from the whole atom":
-    # A hex run followed by a symbol char is one atom, exactly as `1-2` and
-    # `12abc` already are. Splitting it would silently change call arity:
-    # `(f 0x1fg)` would pass two arguments instead of failing.
-    check_read("0x1f-3a", "0x1f-3a")
-    check_read("0x1fg", "0x1fg")
     check_read("-0x1f", "-31")
-    check_read("0x1f", "31")
-    # `0x` not followed by a hex digit stays a symbol.
-    check_read("0x", "0x")
-    check_read("0xg", "0xg")
+  test "digit-led atoms must be complete numeric or temporal literals":
+    for atom in ["12abc", "-12abc", "+12abc", "1-2", "1.2.3", "1e+", "12:30abc",
+                 "0x", "0xg", "0x1fg", "-0x1fg", "0x1f-3a"]:
+      checkpoint atom
+      try:
+        discard read("(f\n  " & atom & ")", "numbers.gene")
+        check false
+      except ReadError as error:
+        check error.sourceName == "numbers.gene"
+        check error.line == 2
+        check error.col == 3
+        check atom in error.msg
+  test "valid literals and nonnumeric symbols remain distinct":
+    check read("1e10").kind == vkFloat
+    check read("+1.5").kind == vkFloat
+    check read("12:30").kind == vkTime
+    check read("2026-01-01").kind == vkDate
+    check read("2026-01-01T12:30").kind == vkDateTime
+    for name in ["+", "-", "abc12"]:
+      check read(name).kind == vkSymbol
   test "float":              check_read("3.14",       "3.14")
   test "bool true":          check_read("true",       "true")
   test "bool false":         check_read("false",      "false")

@@ -36,6 +36,10 @@ remainder, which takes the sign of the dividend:
 # [3 1 -3 -1 3.5 1000.0]
 ```
 
+A token starting with a digit, or with `+` or `-` followed by a digit,
+must be a complete number, date, time, or date-time. `12abc` and `-12abc`
+are syntax errors, not symbols. Use `"12abc"` for text.
+
 > **Watch out:** `//` is the remainder, not floor division as in Python.
 > `(// -7 3)` is `-1`. For a result that is never negative when the divisor
 > is positive, adjust it:
