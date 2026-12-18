@@ -1,0 +1,262 @@
+# Line-oriented scripted Harness service for the single-file WASI command.
+# It opens one real Harness runtime per workspace and drives its real round
+# controller, evaluator, sessions and event store. It never starts the shell
+# launcher or the native supervisor.
+
+(mod wasi_main)
+(import scripted_wasi_profile ^from "../profiles/scripted_wasi")
+(import open_runtime close_runtime prepare_workspace_root ^from "../runtime/wasi_bootstrap")
+(import WorkspaceInUse recover_workspace_lock ^from "../runtime/workspace_lock")
+(import create_session load_session require_record ^from "../runtime/sessions")
+(import submit_round cancel_round round_receipt round_state ^from "../runtime/round_controller")
+(import events_for ^from "../storage/state")
+
+(fn send [value]
+  ($println ($json/stringify value))
+  ($io/flush_stdout)
+  nil)
+
+(fn failure_fields [error]
+  {^code (?? error/code "error")
+   ^message (try error/.message catch Throwable ($to_str error))})
+
+(fn response_error [request, error]
+  {^kind "response" ^id (?? request/id nil) ^op (?? request/op "")
+   ^ok false ^error (failure_fields error)})
+
+(fn response_ok [request, payload]
+  (let result
+    {^kind "response" ^id (?? request/id nil) ^op (?? request/op "")
+     ^ok true})
+  (map_for [key value] in payload
+    (result .put ($to_str key) value))
+  result)
+
+(fn receipt_view [receipt]
+  (if ($absent? receipt) (return nil))
+  (let view {})
+  (for key in ["id" "request_id" "submission_seq" "state" "message" "reason"
+               "reply" "result" "turn_count" "last_turn" "digest" "prompt"
+               "finished_at" "attention" "questions" "selection" "continued_from"
+               "continuation_mode" "effective_limits"]
+    (let value (receipt .get key))
+    (if ($present? value) (view .put key value)))
+  view)
+
+(fn transcript_view [runtime, session : Str]
+  (let records [])
+  (for envelope in (events_for runtime/events "session" session)
+    (records .push envelope))
+  records)
+
+(fn copy_view [value]
+  ($thaw ($freeze value)))
+
+(fn session_views [runtime]
+  (let records [])
+  (map_for [id record] in runtime/sessions/index/.get
+    (records .push (copy_view record)))
+  ($order/sort_by records (fn [record] ($to_str record/id))))
+
+(fn wait_round [runtime, session : Str, round_id, ^request request = nil]
+  (let controller runtime/services/values/controller)
+  (let frame (controller/rounds/.get .get session))
+  (if ($present? frame)
+    (let watcher frame/watcher)
+    (if ($present? watcher)
+      (try (await watcher) catch Throwable nil)))
+  (let receipt
+    (if ($present? round_id)
+      (round_receipt controller session round_id)
+      else
+      (let loaded (load_session runtime/sessions session))
+      loaded/round/.get))
+  {^receipt (receipt_view receipt)
+   ^events (transcript_view runtime session)})
+
+(fn handle_runtime_command [runtime, request]
+  (let op (?? request/op ""))
+  (try
+    (match op
+      when "create_session"
+        (let record
+          (create_session ^id (?? request/session "") ^title (?? request/title "New conversation")
+            runtime/sessions))
+        (send (response_ok request {^session (copy_view record)}))
+      when "list_sessions"
+        (send (response_ok request {^sessions (session_views runtime)}))
+      when "submit"
+        (let session ($to_str (?? request/session "default")))
+        (require_record runtime/sessions session)
+        (let controller runtime/services/values/controller)
+        (let state (round_state controller session))
+        (let sequence
+          (if ($present? request/sequence) request/sequence else state/next_seq))
+        (let request_id
+          (if ($present? request/request_id) ($to_str request/request_id)
+           else $"wasi-${($crypto/random_hex 8)}"))
+        (let text (if ($present? request/text) ($to_str request/text) else ""))
+        (let receipt
+          (submit_round controller session request_id sequence text))
+        (send (response_ok request
+          {^session session ^receipt (receipt_view receipt)
+           ^round receipt/id ^request_id request_id
+           ^sequence receipt/submission_seq}))
+      when "wait"
+        (let session ($to_str (?? request/session "default")))
+        (require_record runtime/sessions session)
+        (let result
+          (if ($present? request/round)
+            (wait_round runtime session ($to_str request/round) ^request request)
+            else
+            (let loaded (load_session runtime/sessions session))
+            (let current loaded/round/.get)
+            (wait_round runtime session (?? current/id nil) ^request request)))
+        (send (response_ok request
+          {^session session ^receipt result/receipt ^events result/events}))
+      when "cancel"
+        (let session ($to_str (?? request/session "default")))
+        (require_record runtime/sessions session)
+        (let controller runtime/services/values/controller)
+        (let receipt
+          (if ($present? request/round)
+            (cancel_round controller session ($to_str request/round))
+            else
+            (let loaded (load_session runtime/sessions session))
+            (let current loaded/round/.get)
+            (if ($present? current)
+              (cancel_round controller session current/id)
+              else (fail (Error ^_msg "no current round")))))
+        (send (response_ok request
+          {^session session ^requested true
+           ^receipt (receipt_view receipt)}))
+      when "receipt"
+        (let session ($to_str (?? request/session "default")))
+        (require_record runtime/sessions session)
+        (let controller runtime/services/values/controller)
+        (let receipt
+          (if ($present? request/round)
+            (round_receipt controller session ($to_str request/round))
+            else
+            (let loaded (load_session runtime/sessions session))
+            loaded/round/.get))
+        (if ($absent? receipt)
+          (fail (Error ^code "not_found" ^_msg "round receipt not found")))
+        (send (response_ok request
+          {^session session ^receipt (receipt_view receipt)}))
+      when "transcript"
+        (let session ($to_str (?? request/session "default")))
+        (require_record runtime/sessions session)
+        (send (response_ok request
+          {^session session ^events (transcript_view runtime session)}))
+      when "events"
+        (send (response_ok request
+          {^session (?? request/session nil)
+           ^events (transcript_view runtime ($to_str (?? request/session "default")))}))
+      else
+        (fail (Error ^code "invalid_request" ^_msg $"unknown op ${op}")))
+    catch Throwable
+      (send (response_error request $err))))
+
+(fn parse_workspace [args]
+  (var workspace "/workspace")
+  (var recover false)
+  (var index 0)
+  (while (< index ($size args))
+    (let arg ($to_str args/%index))
+    (if (== arg "--workspace")
+      (if (>= (+ index 1) ($size args))
+        (fail (Error ^_msg "--workspace needs a directory")))
+      (set index (+ index 1))
+      (set workspace ($to_str args/%index))
+      elif (== arg "--recover-owner")
+        (set recover true)
+      elif (|| (== arg "--help") (== arg "harness"))
+        nil
+      else
+        (fail (Error ^_msg $"unknown option ${arg}")))
+    (set index (+ index 1)))
+  {^workspace workspace ^recover recover})
+
+(fn serve [runtime, args]
+  (let active ($cell true))
+  (let waiters ($cell []))
+  (let emitter
+    (spawn ^lane root
+      (do
+        (let emitted ($cell {}))
+        (while active/.get
+          (try
+            (map_for [id record] in runtime/sessions/index/.get
+              (let session ($to_str id))
+              (let last (?? (emitted/.get .get session) 0))
+              (for envelope in (events_for runtime/events "session" session)
+                (if (> envelope/seq last)
+                  (emitted/.get .put session envelope/seq)
+                  (send {^kind "event" ^session session ^seq envelope/seq
+                         ^type envelope/type ^payload envelope/payload
+                         ^origin envelope/origin ^owner envelope/owner}))))
+            catch Throwable nil)
+          ($sleep 5)))))
+  (try
+    (serve_commands runtime args active waiters)
+  ensure
+    (active .set false))
+  nil)
+
+(fn serve_commands [runtime, args, active, waiters]
+  (let parsed (parse_workspace args))
+  (if (== ($map_size runtime/sessions/index/.get) 0)
+    (create_session ^id "default" ^title "Scripted workspace" runtime/sessions))
+  (let sessions [])
+  (map_for [id record] in runtime/sessions/index/.get
+    (sessions .push ($to_str id)))
+  (send {^kind "ready" ^workspace runtime/root ^protocol 1
+         ^session (if (sessions .contains? "default") "default" else (?? sessions/0 nil))
+         ^sessions sessions})
+  (loop
+    (let line
+      (try (await ($os/read_line_async))
+        catch Throwable nil))
+    (if ($absent? line) (break))
+    (let text ($to_str line))
+    (if (!= ($str/trim text) "")
+      (let request
+        (try ($json/parse text) catch Throwable nil))
+      (if ($absent? request)
+        (send {^kind "response" ^ok false
+               ^error {^code "invalid_request" ^message "invalid JSON"}})
+        else
+        (let op (?? request/op ""))
+        (if (|| (== op "quit") (== op "stop"))
+          (do
+            (send (response_ok request {^stopped true}))
+            (break))
+          elif (== op "wait")
+            (let task (spawn ^lane root (handle_runtime_command runtime request)))
+            (waiters/.get .push task)
+          else
+            (handle_runtime_command runtime request)))))
+  nil)
+
+(fn main [args]
+  (let parsed (try (parse_workspace args)
+    catch Throwable
+      (do ($eprintln $err/.message)
+          (return 2))))
+  (let root (prepare_workspace_root ^root parsed/workspace))
+  (try
+    (if parsed/recover (recover_workspace_lock root))
+    (let runtime
+      (open_runtime root "default" (scripted_wasi_profile)
+        ^event_scope "workspace" ^entry "src/wasi/main.gene"))
+    (try
+      (serve runtime args)
+    ensure (close_runtime runtime))
+    0
+  catch WorkspaceInUse
+    ($eprintln $err/.message)
+    1
+  catch Throwable
+    ($eprintln ($to_str (?? $err/code "error") ": " $err/.message))
+    1))

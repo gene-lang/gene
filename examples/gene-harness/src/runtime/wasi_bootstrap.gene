@@ -1,0 +1,78 @@
+# In-process workspace runtime for the single-file WASI command. It mirrors
+# the native bootstrap's service ownership and layout, but starts the reduced
+# scripted service graph directly instead of the shell/supervisor launcher.
+
+(mod wasi_bootstrap)
+(import HostServiceError close_host_services new_host_services start_host_services
+  ^from "./host_services")
+(import wasi_runtime_service_specs ^from "./wasi_services")
+(import host_build ^from "./host_identity")
+(import WorkspaceInUse acquire_workspace_lock close_workspace_lock
+  ^from "./workspace_lock" ^^export)
+
+(type HarnessRuntime ^props {^root Str ^state_root Str ^epoch Str ^h Any ^workspace Any ^profile Any ^events Any ^sessions Any ^body_users Any ^body_collecting Any ^body_gc_pending Any ^stopping Any ^exit_code Any ^ownership Any ^owns_ownership Bool ^owns_events Bool ^closed Any ^restarted Bool ^shutdown_watchdog Any ^listen_port Any? ^supervised Bool? ^recovery Bool? ^managed Bool? ^services Any? ^launch Any?})
+(type RuntimeCleanupError : Error)
+
+(fn prepare_workspace_root [^root root : Str = ""] : Str
+  (let chosen (if (== root "") ($os/launch_dir) else root))
+  ($fs/make_dir chosen)
+  ($fs/real_path chosen))
+
+(fn prepare_layout [root : Str]
+  (let state_root $"${root}/.gene-harness")
+  (for directory in ["composition" "modules" "blobs" "events" "sessions"]
+    ($fs/make_dir $"${state_root}/${directory}"))
+  (if_not ($fs/exists? $"${state_root}/config.gene")
+    ($fs/write_text_atomic $"${state_root}/config.gene"
+      ($serde/write_data
+        {^response_budget {^timeout_ms 5000 ^max_memory_mb 1024}})))
+  state_root)
+
+(fn close_runtime [runtime : HarnessRuntime]
+  (if runtime/closed/.get (return nil))
+  (try
+    (close_host_services runtime/services)
+  catch HostServiceError
+    (fail (RuntimeCleanupError ^_msg $err/.message))
+  ensure
+    (runtime/closed .set true)
+    (let watchdog runtime/shutdown_watchdog/.get)
+    (if ($present? watchdog) watchdog/.cancel watchdog/.join))
+  nil)
+
+(fn open_runtime [root : Str, session : Str, profile, ^events supplied_events = nil,
+  ^ownership supplied_ownership = nil, ^entry entry : Str = "", ^event_scope event_scope : Str = "workspace",
+  ^activate activate : Bool = true, ^mode mode : Str = "normal", ^managed managed : Bool = false,
+  ^lock_wait_ms lock_wait_ms : Int = 0, ^service_event service_event = nil, ^launch launch = nil,
+  ^objects objects = nil] : HarnessRuntime
+  (if_not (["normal" "doctor" "recovery"] .contains? mode)
+    (fail (HostServiceError ^_msg $"Unknown runtime startup mode ${mode}.")))
+  (let recovery (== mode "recovery"))
+  (let build (host_build))
+  (let canonical (prepare_workspace_root ^root root))
+  (let context
+    {^root canonical ^session session ^profile profile ^build build
+     ^supplied_events supplied_events ^owns_events (&& (! recovery) ($absent? supplied_events))
+     ^events nil ^workspace nil ^h nil ^runtime nil ^inbox nil ^harness_closed false
+     ^owns_ownership ($absent? supplied_ownership) ^supplied_ownership supplied_ownership
+     ^entry (if (== entry "") this_mod/.path else entry) ^event_scope event_scope ^activate activate
+     ^mode mode ^recovery recovery ^managed managed ^lock_wait_ms lock_wait_ms ^objects objects
+     ^launch launch})
+  (let services (new_host_services context
+    (wasi_runtime_service_specs prepare_layout
+      (fn [ctx]
+        (let runtime (HarnessRuntime ^root ctx/root ^state_root ctx/state_root
+          ^epoch ($crypto/random_hex 16) ^sessions nil
+          ^body_users ($atomic_cell 0) ^body_collecting ($cell false) ^body_gc_pending ($cell false)
+          ^stopping ($cell false) ^exit_code ($cell 0) ^restarted ctx/restarted ^shutdown_watchdog ($cell nil)
+          ^h ctx/h ^workspace ctx/workspace ^profile ctx/profile ^events ctx/events
+          ^ownership ctx/ownership ^owns_ownership ctx/owns_ownership ^owns_events ctx/owns_events
+          ^closed ($cell false) ^recovery ctx/recovery ^managed ctx/managed ^services ctx/services ^launch launch))
+        runtime))
+    ^observe service_event))
+  (set context/services services)
+  (try
+    (start_host_services services mode)
+    context/runtime
+  unwind
+    (if ($present? context/runtime) (context/runtime/closed .set true))))

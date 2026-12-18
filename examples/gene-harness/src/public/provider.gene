@@ -14,11 +14,7 @@
   responses_stream_result
   ^from "./provider_payloads")
 (import $os/exec_async)
-
-(fn nonempty [value]
-  (if ($absent? value) (return nil))
-  (let text ($str/trim ($to_str value)))
-  (if (== text "") nil else text))
+(import nonempty ^from "./text" ^^export)
 
 # Secrets are returned only to a transport operation, never to prepare.
 (fn resolve_credential [spec, ^timeout_ms timeout_ms : Int = 5000, ^environment environment = nil]

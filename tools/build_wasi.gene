@@ -8,11 +8,78 @@
   ($assert (== result/status 0) $"${name} failed; see ${log}")
   result/stdout)
 
+
+(fn package_files [source_root prefix_ok files]
+  (for entry in ($fs/walk source_root ^max_depth 30)
+    (if (== entry/kind "file")
+      (let relative entry/relative_path)
+      (if (prefix_ok relative)
+        (files .put relative ($fs/read_text entry/path))))))
+
+(fn src_files [package_root out]
+  (package_files $"${package_root}/src"
+    (fn [relative] ($str/ends_with? relative ".gene"))
+    out)
+  (package_files package_root (fn [relative] (== relative "package.gene")) out)
+  (let rooted {})
+  (map_for [relative text] in out
+    (if (== ($to_str relative) "package.gene")
+      (rooted .put relative text)
+      else
+      (rooted .put $"src/${relative}" text)))
+  rooted)
+
+(fn write_bundle [out]
+  (let harness (src_files "examples/gene-harness" {}))
+  (let cordis (src_files "examples/cordis" {}))
+  (let documents (src_files "src/genex/documents" {}))
+  (let reference {})
+  (package_files "tools/gene-lang-skill" (fn [relative] (|| (== relative "package.gene") (== relative "reference.gene") (== relative "SKILL.md"))) reference)
+  (let bundle_files {})
+  (map_for [relative text] in harness
+    (bundle_files .put $"/__gene__/harness/${relative}" text))
+  (map_for [relative text] in cordis
+    (bundle_files .put $"/__gene__/cordis/${relative}" text))
+  (map_for [relative text] in documents
+    (bundle_files .put $"/__gene__/documents/${relative}" text))
+  (map_for [relative text] in reference
+    (bundle_files .put $"/__gene__/gene_reference/${relative}" text))
+  (let bundle
+    {^format 1
+     ^entry "src/wasi/main.gene"
+     ^root_id "gene/harness@0.1.0"
+     ^runtime_digest $"sha256:${($crypto/sha256 ($fs/read_bytes ($os/executable_path)))}"
+     ^packages [
+       {^id "gene/harness@0.1.0" ^root "/__gene__/harness" ^name "gene/harness" ^version "0.1.0"
+        ^manifest "/__gene__/harness/package.gene"
+        ^tree_digest $"sha256:${($crypto/sha256 ($json/stringify harness))}"
+        ^dependencies {^cordis "genex/cordis@0.1.0" ^documents "genex/documents@0.1.0"
+                       ^gene_reference "gene/reference@0.1.0"}}
+       {^id "genex/cordis@0.1.0" ^root "/__gene__/cordis" ^name "genex/cordis" ^version "0.1.0"
+        ^manifest "/__gene__/cordis/package.gene"
+        ^tree_digest $"sha256:${($crypto/sha256 ($json/stringify cordis))}"
+        ^dependencies {}}
+       {^id "genex/documents@0.1.0" ^root "/__gene__/documents" ^name "genex/documents" ^version "0.1.0"
+        ^manifest "/__gene__/documents/package.gene"
+        ^tree_digest $"sha256:${($crypto/sha256 ($json/stringify documents))}"
+        ^dependencies {}}
+       {^id "gene/reference@0.1.0" ^root "/__gene__/gene_reference" ^name "gene/reference" ^version "0.1.0"
+        ^manifest "/__gene__/gene_reference/package.gene"
+        ^tree_digest $"sha256:${($crypto/sha256 ($json/stringify reference))}"
+        ^dependencies {}}]
+     ^files bundle_files})
+  ($fs/make_dir $"${out}/generated")
+  ($fs/write_text $"${out}/generated/harness.bundle" ($json/stringify bundle))
+  ($fs/write_text $"${out}/generated/gene_wasi_harness_bundle.nim"
+    "const embeddedBundle* = staticRead(\"harness.bundle\")\n")
+  bundle_files)
+
 (fn main [args] : Int
   (let probe (== args/0 "--probe"))
-  (let first (if probe 1 else 0))
+  (let harness (== args/0 "--harness"))
+  (let first (if (|| probe harness) 1 else 0))
   (let count (- ($size args) first))
-  ($assert (<= 2 count 3) "usage: bin/gene run tools/build_wasi.gene [--probe] SDK_DIR COMMAND_ADAPTER [BUILD_DIR]")
+  ($assert (<= 2 count 3) "usage: bin/gene run tools/build_wasi.gene [--probe|--harness] SDK_DIR COMMAND_ADAPTER [BUILD_DIR]")
   (let adapter_index (+ first 1))
   (let directory_index (+ first 2))
   (let sdk ($fs/real_path args/%first))
@@ -23,10 +90,12 @@
   (let directory (if (== count 3) args/%directory_index else "build/wasi"))
   ($fs/make_dir directory)
   (let out ($fs/real_path directory))
-  (let name (if probe "probe" else "gene-wasi"))
+  (let name (if probe "probe" elif harness "gene-harness" else "gene-wasi"))
   (let core $"${out}/${name}.core.wasm")
   (let component $"${out}/${name}.wasm")
-  (let source (if probe "tests/wasi_command_probe.nim" else "src/gene_wasi.nim"))
+  (var source "src/gene_wasi.nim")
+  (if probe (set source "tests/wasi_command_probe.nim"))
+  (if harness (write_bundle out))
   (let linker $"${sdk}/bin/wasm32-wasip1-clang")
   (let clang (?? ($os/env? "WASI_CLANG") linker))
   (let wasm_tools (?? ($os/env? "WASM_TOOLS") "wasm-tools"))
@@ -45,6 +114,9 @@
     "--passC:-D_WASI_EMULATED_GETPID" "--passL:-lwasi-emulated-getpid"
     "--passL:-Wl,-z,stack-size=8388608" $"--nimcache:${out}/nimcache"
     $"-o:${core}"])
+  (if harness
+    (flags .push "-d:geneWasiHarness")
+    (flags .push $"--path:${out}/generated"))
   (if (!= clang linker)
     (flags .push "--passC:--target=wasm32-wasip1")
     (flags .push $"--passC:--sysroot=${sdk}/share/wasi-sysroot"))
@@ -66,10 +138,11 @@
                    ($str/starts_with? trimmed "import wasi:random/"))
         $"unexpected command import: ${trimmed}")))
   (for artifact in [core component]
-    (let command (if probe ["run" artifact] else ["run" artifact "eval" "(+ 20 22)"]))
-    (let answer (tool wasmtime command $"${artifact}.run.log"))
-    (let expected (if probe "WASI command probe passed" else "42"))
-    ($assert (== ($str/trim answer) expected) $"unexpected result from ${artifact}"))
+    (if harness
+      (let command (if probe ["run" artifact] else ["run" artifact "eval" "(+ 20 22)"]))
+      (let answer (tool wasmtime command $"${artifact}.run.log"))
+      (let expected (if probe "WASI command probe passed" else "42"))
+      ($assert (== ($str/trim answer) expected) $"unexpected result from ${artifact}")))
   (let bytes ($fs/read_bytes component))
   (let manifest {^nim nim_version ^sdk sdk_version ^clang clang_version ^wasm_tools tools_version ^wasmtime host_version
     ^adapter_sha256 digest ^size_bytes ($binary/size bytes) ^sha256 ($crypto/sha256 bytes)})

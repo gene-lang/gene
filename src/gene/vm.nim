@@ -666,6 +666,10 @@ type
     currentPackage: Package
     launchDir: string          # canonical launch cwd, captured once (§4)
     userStoreRoot: string      # canonical `~/.gene/packages` (§7)
+    # Read-only sources embedded in a single-file distribution. The bundled
+    # package graph resolves imports to these absolute virtual paths and the
+    # compiler reads them without a checkout or preopened bundle directory.
+    embeddedSources: Table[string, string]
     packageGraph: MaterializedGraph
     executionProvenance: Value # captured before loading; NIL for mutable source runs
     executionSourceRoot: string # diagnostic/relaunch location, never identity data
@@ -785,6 +789,8 @@ type
     application: Application
     ownerLane: int
     fd: int
+    path: string
+    token: string
 
   MaterializedResourceRecord = ref object
     application: Application
@@ -1276,10 +1282,24 @@ proc finishTailCallStats*(): TailCallStats =
   collectTailCallStats = false
   currentTailCallStats
 
-proc closeFileLock(fd: int) {.raises: [].} =
+const wasiLockMarker* = "gene-wasi-lock-v1\n"
+
+proc closeFileLock(record: FsFileLockRecord) {.raises: [].} =
   when defined(posix) and not defined(emscripten) and not defined(geneWasm):
-    if fd >= 0:
-      discard posix.close(cint(fd))
+    if record.fd >= 0:
+      discard posix.close(cint(record.fd))
+      record.fd = -1
+  when defined(geneWasi):
+    if record.fd >= 0:
+      discard posix.close(cint(record.fd))
+      record.fd = -1
+    if record.path.len > 0 and record.token.len > 0:
+      try:
+        let expected = wasiLockMarker & record.token & "\n"
+        if readFile(record.path) == expected:
+          removeFile(record.path)
+      except CatchableError:
+        discard
 
 var nextResourceId {.global.}: Atomic[uint64]
 var resourceRecordLock: Lock
@@ -1359,8 +1379,7 @@ proc releaseResourceRecord(id: uint64) {.nimcall, raises: [].} =
     fsWatcherRecords.del(id)
   let fileLock = fsFileLockRecords.getOrDefault(id)
   if fileLock != nil:
-    closeFileLock(fileLock.fd)
-    fileLock.fd = -1
+    closeFileLock(fileLock)
     fsFileLockRecords.del(id)
   let materialized = materializedResourceRecords.getOrDefault(id)
   if materialized != nil:
@@ -9948,7 +9967,7 @@ proc biPrintln(args: openArray[Value]): Value {.nimcall.} =
 proc biEprint(args: openArray[Value]): Value {.nimcall.} =
   var parts: seq[string]
   for a in args: parts.add displayStr(a)
-  when defined(geneWasm): discard
+  when defined(geneWasm) and not defined(geneWasi): discard
   else:
     stderr.write parts.join(" ")
     stderr.flushFile()
@@ -9957,7 +9976,7 @@ proc biEprint(args: openArray[Value]): Value {.nimcall.} =
 proc biEprintln(args: openArray[Value]): Value {.nimcall.} =
   var parts: seq[string]
   for a in args: parts.add displayStr(a)
-  when defined(geneWasm): discard
+  when defined(geneWasm) and not defined(geneWasi): discard
   else:
     stderr.write parts.join(" ")
     stderr.write "\n"
@@ -12262,6 +12281,19 @@ proc setExecutionProvenance*(app: Application, provenance: Value,
     raise newException(GeneError, "capture execution provenance before loading modules")
   app.executionProvenance = freezeValue(provenance)
   app.executionSourceRoot = sourceRoot
+
+proc installEmbeddedSource*(app: Application, path, source: string) =
+  ## Register one read-only bundled source file at an absolute virtual path.
+  ## This is used by the single-file WASI distribution, never by native runs.
+  let normalized = normalizedPath(absolutePath(path))
+  if normalized.len == 0 or source.len == 0:
+    raise newException(GeneError,
+      "embedded source path and content must be nonempty")
+  app.embeddedSources[normalized] = source
+
+proc embeddedSourceFor*(app: Application, path: string): string =
+  let normalized = normalizedPath(absolutePath(path))
+  app.embeddedSources.getOrDefault(normalized, "")
 
 proc setErrorCheckingMode*(app: Application, mode: string) =
   discard parseErrorMode(mode)
@@ -38103,6 +38135,8 @@ proc moduleCompileHeader(app: Application,
   let source =
     if absPath.isUrlModulePath:
       app.fetchUrlModuleSource(absPath).body
+    elif app.embeddedSources.hasKey(normalizedPath(absolutePath(absPath))):
+      app.embeddedSources[normalizedPath(absolutePath(absPath))]
     else:
       if not fileExists(absPath):
         raisePackageError(pecModuleNotFound, "module not found: " & absPath)
@@ -38528,7 +38562,8 @@ proc loadModuleValue(app: Application, absPath: string): Value =
       "runtime module initialization cycle at " & absPath)
   app.inheritCompileArtifact(identity)
   if not absPath.isUrlModulePath and not fileExists(absPath) and
-      not app.moduleCompileArtifacts.hasKey(identity):
+      not app.moduleCompileArtifacts.hasKey(identity) and
+      not app.embeddedSources.hasKey(normalizedPath(absolutePath(absPath))):
     raisePackageError(pecModuleNotFound, "module not found: " & absPath)
   app.moduleLoading.incl identity
   # **Held across the run, not just the scope.** A module's imports happen while

@@ -86,6 +86,28 @@ proc fsWriteBytes(path, content: string) = writeFile(path, content)
 
 var fsAtomicWriteCounter {.threadvar.}: int
 
+when defined(geneWasi):
+  proc wasiGetentropy(buffer: pointer, size: csize_t): cint
+    {.importc: "getentropy", header: "<unistd.h>".}
+
+  proc wasiRandomHex(size: int): string =
+    if size < 1 or size > 1024:
+      raise newException(GeneError,
+        "random byte count must be between 1 and 1024")
+    var data: array[1024, byte]
+    if wasiGetentropy(addr data[0], csize_t(size)) != 0:
+      raiseOSError(osLastError())
+    result = newStringOfCap(size * 2)
+    for value in data[0 ..< size]:
+      result.add toHex(value, 2).toLowerAscii()
+
+  var fsWasiNotes: seq[string]
+  proc fsWasiNoteOnce(kind, message: string) =
+    if kind in fsWasiNotes: return
+    fsWasiNotes.add kind
+    stderr.writeLine "gene-wasi: " & message
+    stderr.flushFile()
+
 proc fsWriteAtomic(path, content: string, ownerOnly = false) =
   ## Write a sibling temporary file, flush it to disk, then rename it over the
   ## destination, so a reader sees the old or the new contents and never a
@@ -98,10 +120,15 @@ proc fsWriteAtomic(path, content: string, ownerOnly = false) =
     var file = open(temporary, fmWrite)
     try:
       if ownerOnly:
-        setFilePermissions(temporary, {fpUserRead, fpUserWrite})
+        when defined(geneWasi):
+          fsWasiNoteOnce("chmod",
+            "chmod is unavailable (ENOSYS); owner-only file modes are not enforced inside the guest; the preopened workspace directory and exclusive ownership marker are the trust boundary")
+        else:
+          setFilePermissions(temporary, {fpUserRead, fpUserWrite})
       file.write(content)
       file.flushFile()
-      when defined(posix) and not defined(emscripten) and not defined(geneWasm):
+      when defined(geneWasi) or
+          (defined(posix) and not defined(emscripten) and not defined(geneWasm)):
         if posix.fsync(getFileHandle(file)) != 0:
           raiseOSError(osLastError())
     finally:
@@ -126,7 +153,22 @@ proc fsSyncDirectory(path: string) =
   when defined(geneStoreFaultTests):
     if fsSyncFailPath.len > 0 and path == fsSyncFailPath:
       raise newException(OSError, "injected directory sync failure: " & path)
-  when defined(posix) and not defined(emscripten) and not defined(geneWasm):
+  when defined(geneWasi):
+    let fd = posix.open(path.cstring, O_RDONLY)
+    if fd < 0:
+      raiseOSError(osLastError())
+    defer: discard posix.close(fd)
+    while posix.fsync(fd) != 0:
+      let code = errno
+      if code == EINTR: continue
+      if code == EBADF or code == EINVAL or code == ENOTSUP or
+          code == ENOSYS or code == EROFS:
+        fsWasiNoteOnce("dir_fsync",
+          "directory fsync is unavailable on this adapter (" & osErrorMsg(OSErrorCode(code)) &
+          "); file contents are fsynced and CURRENT is replaced by rename, but durability of the rename across a host crash is not enforceable with stock Preview 1 WASI")
+        break
+      raiseOSError(OSErrorCode(code))
+  elif defined(posix) and not defined(emscripten) and not defined(geneWasm):
     let fd = posix.open(path.cstring, O_RDONLY)
     if fd < 0:
       raiseOSError(osLastError())
@@ -166,7 +208,11 @@ proc fsRemoveDir(path: string) =
       os.removeDir(path)
 
 proc fsRestrictDirToOwner(path: string) =
-  setFilePermissions(path, {fpUserRead, fpUserWrite, fpUserExec})
+  when defined(geneWasi):
+    fsWasiNoteOnce("chmod",
+      "chmod is unavailable (ENOSYS); owner-only directory modes are not enforced inside the guest; the preopened workspace directory and exclusive ownership marker are the trust boundary")
+  else:
+    setFilePermissions(path, {fpUserRead, fpUserWrite, fpUserExec})
 
 proc fsRealPath(path: string): string =
   ## Absolute, symlink-resolved form of a path. A path that does not exist yet
@@ -206,19 +252,55 @@ when defined(posix) and not defined(emscripten) and not defined(geneWasm):
   proc flockNative(fd: cint, operation: cint): cint
     {.importc: "flock", header: "<sys/file.h>".}
 
-proc fsTryLock(path: string): int =
+proc fsTryLock(path: string, token: var string): int =
   ## A lifetime claim on a stable inode. Never unlink lock files: a waiter
   ## opening a replacement inode would otherwise acquire a second lock. The
   ## kernel releases the claim on close or process death. Returns the open
   ## descriptor, or -1 when another holder has the claim.
-  when defined(posix) and not defined(emscripten) and not defined(geneWasm):
+  when defined(geneWasi):
+    # A fail-closed ownership marker: atomic exclusive creation replaces the
+    # unavailable POSIX flock. Orderly close removes only our own marker, and
+    # a marker left by a crashed owner refuses every later writer until the
+    # operator performs explicit recovery.
+    if token.len == 0:
+      token = wasiRandomHex(16)
+    let fd = posix.open(path.cstring,
+      O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC, 0o600)
+    if fd < 0:
+      if errno == EEXIST:
+        return -1
+      raiseOSError(osLastError())
+    let marker = wasiLockMarker & token & "\n"
+    var failed = false
+    if posix.write(fd, unsafeAddr marker[0], marker.len) != marker.len:
+      failed = true
+    elif posix.fsync(fd) != 0:
+      failed = true
+    if failed:
+      let failure = osLastError()
+      discard posix.close(fd)
+      discard posix.unlink(path.cstring)
+      raiseOSError(failure)
+    return int(fd)
+  elif defined(posix) and not defined(emscripten) and not defined(geneWasm):
     const lockExclusive = 2.cint
     const lockNonBlocking = 4.cint
     let fd = posix.open(path.cstring,
-      O_WRONLY or O_CREAT or O_APPEND or O_CLOEXEC, 0o666)
+      O_RDWR or O_CREAT or O_APPEND or O_CLOEXEC, 0o666)
     if fd < 0:
       raiseOSError(osLastError())
     if flockNative(fd, lockExclusive or lockNonBlocking) == 0:
+      # A WASI owner records a marker in this inode. Native must refuse it
+      # while the marker exists, including after an abrupt exit, so native
+      # and WASI writers can never share a workspace.
+      var probe: array[64, char]
+      let count = posix.read(fd, addr probe[0], probe.len)
+      if count > 0 and count >= wasiLockMarker.len:
+        var content = newString(count)
+        for i in 0 ..< count: content[i] = probe[i]
+        if content.startsWith(wasiLockMarker):
+          discard posix.close(fd)
+          return -1
       return int(fd)
     let failure = osLastError()
     discard posix.close(fd)
@@ -5691,7 +5773,8 @@ proc biOsStdoutTty(args: openArray[Value]): Value {.nimcall.} =
   when defined(posix): newBool(isatty(STDOUT_FILENO) != 0)
   else: FALSE
 
-when defined(posix) and not defined(emscripten) and not defined(geneWasm):
+when defined(posix) and not defined(emscripten) and
+    (not defined(geneWasm) or defined(geneWasi)):
   var stdinLineTask {.threadvar.}: Value
   var stdinLineScheduler {.threadvar.}: SchedulerState
   var stdinLineBuffer {.threadvar.}: string
@@ -6127,14 +6210,16 @@ proc biFsTryLock(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.
   requireStr("fs/try_lock path", args[0])
   let scope {.cursor.} = if call == nil: nil else: call[].dispatchScope
   try:
-    let fd = fsTryLock(args[0].strVal)
+    var token = ""
+    let fd = fsTryLock(args[0].strVal, token)
     if fd < 0:
       return NIL
     let id = nextRuntimeResourceId()
     acquire(resourceRecordLock)
     try:
       fsFileLockRecords[id] = FsFileLockRecord(
-        application: scope.application(), ownerLane: currentEventLane(), fd: fd)
+        application: scope.application(), ownerLane: currentEventLane(), fd: fd,
+        path: args[0].strVal, token: token)
     finally:
       release(resourceRecordLock)
     newRuntimeResourceHandle(scope, "FsFileLock", id)
@@ -6154,8 +6239,7 @@ proc biFsFileLockClose(args: openArray[Value], call: ptr NativeCall): Value {.ni
     if record.fd >= 0:
       if record.application != scope.application() or record.ownerLane != currentEventLane():
         raise newException(GeneError, "filesystem claim belongs to another application or lane")
-      closeFileLock(record.fd)
-      record.fd = -1
+      closeFileLock(record)
       record.application = nil
   finally:
     release(resourceRecordLock)
@@ -9912,7 +9996,14 @@ proc biCryptoRandomHex(args: openArray[Value], call: ptr NativeCall): Value {.ni
   if size < 1 or size > 1024:
     raise newException(GeneError,
       "crypto/random_hex byte count must be between 1 and 1024")
-  when not defined(emscripten) and not defined(geneWasm):
+  when defined(geneWasi):
+    try:
+      newStr(wasiRandomHex(int(size)))
+    except OSError as error:
+      raiseBuiltinError("OsError",
+        "crypto/random_hex could not read the operating-system random source: " &
+        error.msg)
+  elif not defined(emscripten) and not defined(geneWasm):
     try:
       let bytes = urandom(Natural(size))
       var encoded = newStringOfCap(bytes.len * 2)

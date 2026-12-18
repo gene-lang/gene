@@ -1,8 +1,78 @@
 # UTF-8-safe bounds and image stripping for plugin and host text.
 (mod harness_text)
 
+(fn nonempty [value]
+  (if ($absent? value) (return nil))
+  (let text ($str/trim ($to_str value)))
+  (if (== text "") nil else text))
+
+(fn collapse_whitespace [text : Str] : Str
+  # Equivalent to replacing ASCII whitespace runs with one space and trimming.
+  # The Guest has no regular expression engine on the stock WASI build.
+  (var normalized text)
+  (for character in ["\n" "\r" "\t"]
+    (set normalized ($str/replace normalized character " ")))
+  (let parts [])
+  (for part in ($str/split normalized " ")
+    (if (!= part "") (parts .push part)))
+  ($str/join parts " "))
+
+(fn first_sentence [text : Str] : Str
+  # The prefix before the first '.', '!' or '?' followed by whitespace or the
+  # end of the text, the same partition `$regex/split` performed.
+  (let characters ($chars text))
+  (let output [])
+  (var index 0)
+  (while (< index ($size characters))
+    (let character ($to_str characters/%index))
+    (if (|| (== character ".") (== character "!") (== character "?"))
+      (let next (if (< (+ index 1) ($size characters))
+        ($to_str (characters .get (+ index 1)))
+        else ""))
+      (if (|| (== next "") (== next " ") (== next "\t") (== next "\n") (== next "\r"))
+        (return ($str/join output ""))))
+    (output .push character)
+    (set index (+ index 1)))
+  ($str/join output ""))
+
 (fn without_markdown_images [text : Str] : Str
-  ($regex/replace_all #"!\[[^]]*\]\([^)]+\)" text ""))
+  (let characters ($chars text))
+  (let count ($size characters))
+  (let output [])
+  (var index 0)
+  (while (< index count)
+    (let character ($to_str characters/%index))
+    (if (&& (== character "!") (< (+ index 1) count)
+            (== ($to_str (characters .get (+ index 1))) "["))
+      (do
+        (var close-bracket (+ index 2))
+        (while (&& (< close-bracket count)
+                   (!= ($to_str (characters .get close-bracket)) "]"))
+          (set close-bracket (+ close-bracket 1)))
+        (if (&& (< close-bracket count) (< (+ close-bracket 1) count)
+                (== ($to_str (characters .get (+ close-bracket 1))) "("))
+          (do
+            (var close-paren (+ close-bracket 2))
+            (var body false)
+            (while (&& (< close-paren count)
+                       (!= ($to_str (characters .get close-paren)) ")"))
+              (set body true)
+              (set close-paren (+ close-paren 1)))
+            (if (&& body (< close-paren count))
+              (set index (+ close-paren 1))
+              else
+              (do
+                (output .push character)
+                (set index (+ index 1)))))
+          else
+          (do
+            (output .push character)
+            (set index (+ index 1)))))
+      else
+      (do
+        (output .push character)
+        (set index (+ index 1)))))
+  ($str/join output ""))
 
 (fn byte_prefix [text : Str, maximum : Int] : Str
   (var count ($math/min maximum ($str/byte_size text)))

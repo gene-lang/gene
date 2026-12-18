@@ -1,0 +1,282 @@
+# Acceptance driver for the single-file scripted Gene Harness WASI component.
+# Run from the repository root:
+#   bin/gene run tools/test_wasi_harness.gene [COMPONENT] [WASMTIME]
+
+(import $str/[trim])
+(import $io/[AsyncReader IoResource])
+
+(fn tool-path [name fallback]
+  (?? ($os/env? name) fallback))
+
+(fn copy-bytes [from to]
+  ($fs/write_bytes to ($fs/read_bytes from)))
+
+(fn make-temp-root [wasmtime component]
+  (let base (?? ($os/env? "TMPDIR") "/tmp"))
+  (let root ($fs/path/join base $"gene-harness-wasi-${($crypto/random_hex 8)}"))
+  ($fs/make_dir root)
+  (let copied ($fs/path/join root "gene-harness.wasm"))
+  (copy-bytes component copied)
+  {^root root ^wasmtime wasmtime ^component copied})
+
+(fn drain-stderr [reader path]
+  (let chunks [])
+  (try
+    (loop
+      (let chunk (try (await (reader .AsyncReader:read 65536)) catch Throwable nil))
+      (if ($absent? chunk) (break))
+      (chunks .push ($binary/decode_utf8 chunk)))
+    catch Throwable nil)
+  (try
+    ($fs/write_text path ($str/join chunks ""))
+    catch Throwable nil)
+  nil)
+
+(fn launch [fixture workspace ^recover recover : Bool = false]
+  (let input ($io/pipe))
+  (let channel ($channel ^capacity 4096))
+  (let errors ($io/pipe))
+  (let dir fixture/root)
+  (let log ($fs/path/join dir $"stderr-${($crypto/random_hex 4)}.log"))
+  (let args ["run" "--dir" $"${workspace}::/workspace" "./gene-harness.wasm"
+             "--workspace" "/workspace"])
+  (if recover (args .push "--recover-owner"))
+  (let process
+    ($os/exec_stream_async fixture/wasmtime args...
+      ^dir dir ^stdin_pipe input/0 ^stdout_chan channel ^stderr_pipe errors/1
+      ^max_bytes 8388608 ^timeout_ms 120000))
+  (spawn ^lane root (drain-stderr errors/0 log))
+  {^input input ^channel channel ^process process ^root dir ^log log})
+
+(fn send-raw [session value]
+  ($io/write_all session/input/1
+    ($binary/from_str ($to_str ($json/stringify value) "\n")))
+  nil)
+
+(fn next-line [session]
+  (try
+    (let value session/channel/.recv)
+    ($to_str value)
+    catch Throwable (do ($eprintln ($to_str "next-line error: " (?? $err/.message ($to_str $err)))) nil)))
+
+(fn read-ready [session]
+  (let line (next-line session))
+  ($assert ($present? line) "Harness process closed before ready")
+  (let data ($json/parse line))
+  ($assert (== data/kind "ready") $"expected ready, got ${line}")
+  data)
+
+(fn read-response [session id]
+  (loop
+    (let line (next-line session))
+    ($assert ($present? line) $"Harness closed before response ${id}")
+    (let data ($json/parse line))
+    (if (&& (== data/kind "response") (== (?? data/id "") id))
+      (return data))))
+
+(fn request [session value]
+  (send-raw session value)
+  (read-response session value/id))
+
+(fn submit [session text ^request_id request_id : Str = "" ^sequence sequence = nil]
+  (let payload {^op "submit" ^id $"submit-${($crypto/random_hex 6)}"
+                ^session "default" ^text text})
+  (if (!= request_id "") (payload .put "request_id" request_id))
+  (if ($present? sequence) (payload .put "sequence" sequence))
+  (let result (request session payload))
+  ($assert (== result/ok true) ($to_str result))
+  result)
+
+(fn wait-current [session]
+  (let result
+    (request session {^op "wait" ^id $"wait-${($crypto/random_hex 6)}" ^session "default"}))
+  ($assert (== result/ok true) ($to_str result))
+  result)
+
+(fn wait-done [session]
+  (let result (wait-current session))
+  ($assert (== result/receipt/state "done")
+    $"round did not finish: ${($to_str result/receipt)}")
+  result)
+
+(fn stop-session [session]
+  (let result (request session {^op "quit" ^id "quit"}))
+  ($assert (== result/ok true) ($to_str result))
+  (let outcome (await session/process))
+  ($assert (== outcome/status 0) ($to_str outcome))
+  nil)
+
+(fn one-shot [fixture workspace recover]
+  (let args ["run" "--dir" $"${workspace}::/workspace" "./gene-harness.wasm"
+             "--workspace" "/workspace"])
+  (if recover (args .push "--recover-owner"))
+  (await ($os/exec_async fixture/wasmtime args...
+    ^dir fixture/root ^timeout_ms 15000 ^max_bytes 8192)))
+
+(fn contains-event-type? [events name]
+  (for event in events
+    (if (== event/type name) (return true)))
+  false)
+
+(fn find-event-text [events needle]
+  (let encoded ($json/stringify events))
+  ($str/contains? encoded needle))
+
+(fn run-main [args] : Int
+  (let component (if (> ($size args) 0) ($fs/real_path args/0) ($fs/real_path "build/wasi/gene-harness.wasm")))
+  (let wasmtime (if (> ($size args) 1) ($fs/real_path args/1) (tool-path "WASMTIME" "wasmtime")))
+  (let fixture (make-temp-root wasmtime component))
+  ($println $"component copy: ${fixture/component}")
+  (let workspace ($fs/path/join fixture/root "workspace"))
+  ($fs/make_dir workspace)
+  (var session nil)
+  (try
+    # 1. A fresh persistent workspace evaluates scripted Gene code.
+    (set session (launch fixture workspace))
+    (let ready (read-ready session))
+    ($assert (== ready/session "default") ($to_str ready))
+    (let submitted (submit session "evaluate scripted code" ^request_id "req-1"))
+    (let waited (wait-done session))
+    ($assert (== waited/receipt/reply "evaluated 42") ($to_str waited/receipt))
+    ($assert (== (contains-event-type? waited/events "turn/response") true)
+      "transcript omitted the evaluated response")
+    ($assert (== (contains-event-type? waited/events "reply") true)
+      "transcript omitted the reply event")
+    ($assert (== (find-event-text waited/events "evaluated 42") true)
+      "transcript omitted the reply text")
+    ($assert (== ($fs/read_text ($fs/path/join workspace "eval-result.txt")) "42")
+      "evaluated Gene code did not write its result")
+    (let transcript
+      (request session {^op "transcript" ^id "transcript-1" ^session "default"}))
+    ($assert (== transcript/ok true) ($to_str transcript))
+    (let seqs [])
+    (for event in transcript/events
+      (seqs .push event/seq))
+    ($assert (== seqs ($order/sort_by seqs (fn [n] n))) "transcript events were not ordered")
+    (let first-count ($size transcript/events))
+    (stop-session session)
+    (set session nil)
+    ($assert (! ($fs/exists? ($fs/path/join workspace ".gene-harness/lock")))
+      "orderly close left the ownership marker")
+    ($println "PASS fresh scripted round, receipt, transcript and result")
+
+    # 2. Restart recovers the session and continues it.
+    (set session (launch fixture workspace))
+    (read-ready session)
+    (let submitted2 (submit session "continue after restart" ^request_id "req-2"))
+    (let waited2 (wait-done session))
+    ($assert (== waited2/receipt/reply "evaluated 42") ($to_str waited2/receipt))
+    ($assert (> ($size waited2/events) first-count)
+      "restart did not restore the previous transcript")
+    ($assert (== (find-event-text waited2/events waited2/receipt/id) true)
+      "continued round was not recorded in the transcript")
+    (stop-session session)
+    (set session nil)
+    ($println "PASS restart, session recovery and continuation")
+
+    # 3. Cancellation is cooperative and the workspace stays usable.
+    (set session (launch fixture workspace))
+    (read-ready session)
+    (submit session "prime after restart" ^request_id "req-prime-3")
+    (wait-done session)  # consumes fixture response 0 after restart
+    (let running (submit session "run a runaway evaluation" ^request_id "req-3"))
+    (let round-id running/round)
+    ($sleep 250)
+    (let cancelled
+      (request session {^op "cancel" ^id "cancel-1" ^session "default"
+                        ^round round-id}))
+    ($assert (== cancelled/ok true) ($to_str cancelled))
+    (let after-cancel (wait-current session))
+    ($assert (== after-cancel/receipt/state "cancelled")
+      $"runaway round was not cancelled: ${($to_str after-cancel/receipt)}")
+    (let after-cancel-round (submit session "after cancellation" ^request_id "req-4"))
+    (let after-cancel-done (wait-done session))
+    ($assert (== after-cancel-done/receipt/reply "continued after the first round")
+      ($to_str after-cancel-done/receipt))
+    (stop-session session)
+    (set session nil)
+    ($println "PASS cooperative cancellation and workspace survival")
+
+    # 4. A CPU-bound evaluation hits the Gene execution budget.
+    (set session (launch fixture workspace))
+    (read-ready session)
+    (submit session "prime before budget" ^request_id "req-prime-5")
+    (wait-done session)  # consumes response 0 after restart
+    (let budget-running (submit session "run a CPU-bound evaluation" ^request_id "req-5"))
+    (let budget-wait
+      (request session {^op "wait" ^id "wait-budget" ^session "default"}))
+    ($assert (== budget-wait/ok true) ($to_str budget-wait))
+    ($assert (== (find-event-text budget-wait/events "response budget timed out") true)
+      "CPU-bound evaluation did not hit its Gene execution budget")
+    ($assert ($present? budget-wait/receipt)
+      "round receipt disappeared after the execution budget")
+    (let after-budget (submit session "after budget expiry" ^request_id "req-6"))
+    (let after-budget-done (wait-done session))
+    ($assert (== after-budget-done/receipt/reply "workspace remained usable")
+      ($to_str after-budget-done/receipt))
+    (let listed (request session {^op "list_sessions" ^id "list-after-budget"}))
+    ($assert (== listed/ok true) "workspace did not answer after a budget failure")
+    (stop-session session)
+    (set session nil)
+    ($println "PASS CPU-bound Gene budget and workspace survival")
+
+    # 5. Second owner is refused while the first owns the workspace.
+    (let owner-workspace ($fs/path/join fixture/root "owner-workspace"))
+    ($fs/make_dir owner-workspace)
+    (set session (launch fixture owner-workspace))
+    (read-ready session)
+    (let rejected (one-shot fixture owner-workspace false))
+    ($assert (!= rejected/status 0) "a second owner was admitted")
+    ($assert (|| ($str/contains? rejected/stderr "is in use")
+                 ($str/contains? rejected/stderr "fail-closed"))
+      $"second-owner refusal did not explain ownership: ${rejected/stderr}")
+    (let pid-text (await ($os/exec_async "/usr/bin/pgrep" "-f" owner-workspace ^timeout_ms 5000)))
+    (let pid-lines ($str/split ($str/trim pid-text/stdout) "\n"))
+    (let pid ($str/trim (?? (pid-lines .get 0) "")))
+    ($assert (!= pid "") $"could not find the running component pid: ${($to_str pid-text)}")
+    (let killed (await ($os/exec_async "/bin/kill" "-9" pid ^timeout_ms 5000)))
+    ($assert (== killed/status 0) ($to_str killed))
+    (let killed-process session/process)
+    (let killed-outcome (killed-process .join))
+    (set session nil)
+    ($assert ($fs/exists? ($fs/path/join owner-workspace ".gene-harness/lock"))
+      "forced termination did not leave the fail-closed marker")
+    (let stale (one-shot fixture owner-workspace false))
+    ($assert (!= stale/status 0) "a stale marker was taken over automatically")
+    ($assert (|| ($str/contains? stale/stderr "is in use")
+                 ($str/contains? stale/stderr "fail-closed"))
+      $"stale marker refusal was unclear: ${stale/stderr}")
+    (set session (launch fixture owner-workspace ^recover true))
+    (read-ready session)
+    (submit session "after explicit recovery" ^request_id "req-recovered")
+    (let recovered (wait-done session))
+    ($assert (== recovered/receipt/reply "evaluated 42") ($to_str recovered/receipt))
+    (stop-session session)
+    (set session nil)
+    ($println "PASS second-owner refusal, forced termination and explicit recovery")
+
+    # 6. A native or unrecognised lock marker is never adopted by WASI.
+    (let native-workspace ($fs/path/join fixture/root "native-workspace"))
+    ($fs/make_dir ($fs/path/join native-workspace ".gene-harness"))
+    ($fs/write_text ($fs/path/join native-workspace ".gene-harness/lock") "")
+    (let native-rejected (one-shot fixture native-workspace false))
+    ($assert (!= native-rejected/status 0) "a native-style marker was accepted")
+    (let native-recover (one-shot fixture native-workspace true))
+    ($assert (!= native-recover/status 0) "native and WASI writers were mixed by recovery")
+    ($assert ($str/contains? native-recover/stderr "native or unrecognised")
+      $"native marker recovery was not refused clearly: ${native-recover/stderr}")
+    ($println "PASS native/WASI marker separation")
+
+    0
+  ensure
+    (try
+      (if ($present? session)
+        (let process session/process)
+        (if_not process/.done?
+          (do
+            (try (process/.cancel) catch Throwable nil)
+            (try (process .join) catch Throwable nil))))
+      catch Throwable nil))
+  )
+
+(fn main [args] (run-main args))

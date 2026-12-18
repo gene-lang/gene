@@ -62,13 +62,21 @@
 (const consecutive_error_limit 6)
 
 (fn error_signature [error] : Str
-  # The first line of an error with its source position removed, so the same mistake on
-  # another line counts as the same error. Names and numbers that distinguish one
-  # failure from another stay: `undefined symbol: read1` is not `read2`.
+  # The first line of an error with a leading `response:<line>[:<col>]:` source
+  # position removed, so the same mistake on another line counts as the same
+  # error. Names and numbers that distinguish one failure from another stay:
+  # `undefined symbol: read1` is not `read2`.
   (var first ($str/trim (?? (($str/split ($to_str (?? error "")) "\n") .get 0) "")))
-  (set first ($regex/replace_all #"^response:[0-9]+(:[0-9]+)?:\s*" first ""))
-  (set first ($regex/replace_all #"opened at [^ ]*[0-9]+:[0-9]+" first "opened at LOC"))
-  (set first ($regex/replace_all #"\bline [0-9]+" first "line N"))
+  (if ($str/starts_with? first "response:")
+    (let parts ($str/split first ":"))
+    (if (>= ($size parts) 3)
+      (if ($present? ($parse/parse_int parts/1))
+        (let rest [])
+        (var index 2)
+        (while (< index ($size parts))
+          (rest .push parts/%index)
+          (set index (+ index 1)))
+        (set first ($str/trim ($str/join rest ":"))))))
   first)
 
 (fn recall_model_context [runtime, session : Str, id : Str]

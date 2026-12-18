@@ -1,6 +1,6 @@
 (mod provider_selection)
 (import HarnessError row rows ^from "../kernel")
-(import nonempty ^from "../public/provider")
+(import nonempty ^from "../public/text")
 (import model_entry model_window provider_transport resolve_effort transport_identity
   ^from "../public/models")
 

@@ -1,0 +1,209 @@
+# Reduced host service graph for the single-file scripted WASI workspace.
+# The real event store, sessions, round controller, evaluator, commands and
+# kernel are retained; feature hosts that need native tools, network or UI
+# services are omitted.
+
+(mod wasi_runtime_services)
+(import ExecutionLimits response_execution_limits ^from "../plugin_api")
+(import contribute new_harness shutdown_harness ^from "../kernel")
+(import HostServiceError ^from "./host_services")
+(import profile_admissions ^from "../profiles/profile")
+(import close_event_store flush_event_store open_event_store
+  repair_interrupted_turns unload_event_stream ^from "../storage/state")
+(import attach_history close_workspace open_workspace set_profile_plugins
+  ^from "../storage/composition_store")
+(import activate_workspace_plan prepare_workspace ^from "../storage/workspace_activation")
+(import acquire_workspace_lock close_workspace_lock ^from "./workspace_lock")
+(import open_appearance ^from "./appearance")
+(import effective_config effective_setting new_settings_state note_active_setting
+  startup_config ^from "./settings_resolver")
+(import shared_settings_root ^from "./shared_settings")
+(import close_session_manager create_session load_session open_session_manager
+  recover_sessions ^from "./sessions")
+(import close_round_controller new_round_controller ^from "./round_controller")
+(import close_command_manager new_command_manager quiesce_command_manager
+  ^from "./commands")
+(import install_core_prompt_rows ^from "../agents/instructions")
+(import install_initiators ^from "./initiators")
+(import install_outcome_extensions ^from "./outcome_extensions")
+(import install_turn_participants ^from "./turn_participant_registry")
+(import install_round_lifecycle ^from "./round_lifecycle")
+(import new_plugin_services ^from "./plugin_services")
+
+(fn close_kernel [ctx, h]
+  (if (== ctx/harness_closed true) (return nil))
+  (set ctx/harness_closed true)
+  (let result (shutdown_harness h))
+  (if (== result/status "recovery_required")
+    (fail (HostServiceError ^_msg $"Composition cleanup requires recovery: ${result/errors}")))
+  nil)
+
+(fn configuration [ctx]
+  (let settings
+    (if (== ctx/mode "normal")
+      (startup_config ctx/state_root (shared_settings_root ctx))
+      else {}))
+  (let requested (?? settings/response_budget {}))
+  (let base (?? ctx/profile/limits (response_execution_limits)))
+  (set ctx/limits
+    (ExecutionLimits
+      ^max_memory_mb (?? requested/max_memory_mb base/max_memory_mb)
+      ^timeout_ms (?? requested/timeout_ms base/timeout_ms)))
+  (set ctx/restarted
+    (&& (== ctx/mode "normal") ($fs/exists? $"${ctx/state_root}/restart_notice")))
+  (if ctx/restarted ($fs/remove $"${ctx/state_root}/restart_notice"))
+  ($os/set_cwd ctx/root)
+  nil)
+
+(fn workspace_service [ctx]
+  (let workspace
+    (open_workspace
+      ^blob_root $"${ctx/state_root}/modules"
+      ^state_root ctx/state_root
+      ^workspace_root ctx/root
+      ^generated_dir $"${ctx/state_root}/modules/source" $"${ctx/state_root}/composition"))
+  (try
+    (set_profile_plugins workspace
+      (profile_admissions ^limits ctx/limits ctx/profile))
+    (let builtins [])
+    (for plugin in ctx/profile/plugins
+      (builtins .push
+        {^id plugin/id ^provides (?? plugin/provides [])
+         ^requires (?? plugin/requires [])}))
+    (attach_history workspace ctx/build
+      {^name ctx/profile/name
+       ^requires (?? ctx/profile/requires [])
+       ^provider (?? ctx/profile/provider nil)
+       ^builtins builtins
+       ^limits {^max_memory_mb ctx/limits/max_memory_mb
+                ^timeout_ms ctx/limits/timeout_ms}})
+    (set ctx/workspace workspace)
+    workspace
+  unwind (close_workspace workspace)))
+
+(fn kernel_service [ctx]
+  (let h
+    (new_harness
+      ^plugin_services ctx/services/values/plugin_services
+      ^event_store ctx/events
+      ^event_scope ctx/event_scope
+      ^event_stream ctx/session
+      ^workspace ctx/workspace
+      ^limits ctx/limits))
+  (set ctx/h h)
+  h)
+
+(fn activate_services [ctx]
+  (if (&& ctx/activate (! ctx/recovery))
+    (activate_workspace_plan
+      ^profile_admissions (profile_admissions ^limits ctx/limits ctx/profile)
+      ctx/prepared ctx/h))
+  ctx/h)
+
+(fn wasi_runtime_service_specs [layout, make_runtime]
+  [
+    {^name "ownership" ^layer "kernel" ^requires []
+     ^open (fn [ctx]
+       (let lock
+         (if ctx/owns_ownership
+           (acquire_workspace_lock ^wait_ms ctx/lock_wait_ms ctx/root ctx/entry)
+           else ctx/supplied_ownership))
+       (set ctx/ownership lock) lock)
+     ^recover (fn [ctx]
+       (let lock
+         (if ctx/owns_ownership
+           (acquire_workspace_lock ^wait_ms ctx/lock_wait_ms ctx/root ctx/entry)
+           else ctx/supplied_ownership))
+       (set ctx/ownership lock) lock)
+     ^close (fn [ctx, lock]
+       (if ctx/owns_ownership (close_workspace_lock lock)))}
+    {^name "layout" ^layer "kernel" ^requires ["ownership"]
+     ^open (fn [ctx] (set ctx/state_root (layout ctx/root)) nil)
+     ^recover (fn [ctx] (set ctx/state_root (layout ctx/root)) nil)}
+    {^name "configuration" ^layer "kernel" ^requires ["layout"]
+     ^open configuration ^recover configuration}
+    {^name "settings" ^layer "kernel" ^requires ["layout"]
+     ^open (fn [ctx] (new_settings_state))
+     ^recover (fn [ctx] (new_settings_state))}
+    {^name "appearance" ^layer "kernel" ^requires ["layout"]
+     ^open (fn [ctx] (open_appearance ctx/state_root))
+     ^recover (fn [ctx] (open_appearance ctx/state_root))}
+    {^name "events" ^layer "kernel" ^requires ["configuration"]
+     ^open (fn [ctx]
+       (let events
+         (if ctx/owns_events
+           (open_event_store $"${ctx/state_root}/events")
+           else ctx/supplied_events))
+       (set ctx/events events) events)
+     ^recover nil
+     ^close (fn [ctx, events]
+       (if ctx/owns_events (close_event_store events)
+        else (flush_event_store events)))}
+    {^name "workspace" ^layer "kernel" ^requires {^normal ["events"] ^recovery ["configuration"]}
+     ^open workspace_service ^recover workspace_service
+     ^close (fn [ctx, workspace] (close_workspace workspace))}
+    {^name "plugin_services" ^layer "kernel" ^requires {^normal ["workspace"] ^recovery ["workspace"] ^doctor ["workspace"]}
+     ^open (fn [ctx] (new_plugin_services ctx/events nil))
+     ^recover (fn [ctx] (new_plugin_services nil))}
+    {^name "kernel" ^layer "kernel" ^requires ["plugin_services"]
+     ^open kernel_service ^recover kernel_service
+     ^close close_kernel}
+    {^name "runtime" ^layer "kernel" ^requires ["kernel" "settings"]
+     ^open (fn [ctx] (set ctx/runtime (make_runtime ctx)) ctx/runtime)
+     ^recover (fn [ctx] (set ctx/runtime (make_runtime ctx)) ctx/runtime)}
+    {^name "catalog" ^layer "kernel" ^requires ["runtime"]
+     ^open (fn [ctx]
+       (set ctx/prepared
+         (prepare_workspace ctx/workspace ctx/h ^session ctx/session))
+       nil)
+     ^recover nil}
+    {^name "sessions" ^layer "kernel" ^requires ["catalog" "events"]
+     ^open (fn [ctx]
+       (let idle
+         (if (== ctx/mode "normal")
+           (note_active_setting ctx/runtime "idle_timeout_ms"
+             (effective_setting ctx/runtime "idle_timeout_ms"))
+           else 600000))
+       (let sessions
+         (open_session_manager ^idle_timeout_ms idle
+           ctx/runtime ctx/events ctx/state_root ^!recover))
+       (set ctx/runtime/sessions sessions)
+       sessions)
+     ^recover nil
+     ^close (fn [ctx, sessions] (close_session_manager sessions))}
+    {^name "repair" ^layer "kernel" ^requires ["sessions"]
+     ^open (fn [ctx]
+       (recover_sessions ctx/runtime/sessions)
+       (repair_interrupted_turns ctx/runtime/events)
+       (map_for [id record] in ctx/runtime/sessions/index/.get
+         (if ($absent? (ctx/runtime/sessions/loaded/.get .get id))
+           (unload_event_stream ctx/runtime/events "session" ($to_str id))))
+       nil)
+     ^recover nil}
+    {^name "core_prompt" ^layer "loop" ^requires ["runtime" "repair"]
+     ^open (fn [ctx] (install_core_prompt_rows ctx/h)) ^recover nil}
+    {^name "participants" ^layer "loop" ^requires ["runtime" "repair"]
+     ^open (fn [ctx]
+       (install_initiators ctx/runtime)
+       (install_outcome_extensions ctx/runtime)
+       (install_turn_participants ctx/runtime)
+       nil)
+     ^recover nil}
+    {^name "commands" ^layer "feature_host" ^requires ["runtime" "sessions" "appearance"]
+     ^open (fn [ctx]
+       (let commands (new_command_manager ctx/runtime))
+       commands)
+     ^recover nil
+     ^quiesce (fn [ctx, commands] (quiesce_command_manager commands))
+     ^close (fn [ctx, commands] (close_command_manager commands))}
+    {^name "controller" ^layer "loop" ^requires ["commands" "participants"]
+     ^open (fn [ctx]
+       (install_round_lifecycle ctx/runtime)
+       (new_round_controller ctx/runtime))
+     ^recover nil
+     ^quiesce (fn [ctx, controller] (close_round_controller controller))
+     ^close (fn [ctx, controller] (close_round_controller controller))}
+    {^name "plugins" ^layer "loop"
+     ^requires ["runtime" "catalog" "workspace" "kernel" "sessions" "commands" "controller" "participants" "core_prompt"]
+     ^open activate_services ^recover activate_services ^close close_kernel}
+  ])

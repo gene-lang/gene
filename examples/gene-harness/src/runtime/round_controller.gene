@@ -50,6 +50,7 @@
 (import CommandResult ^from "../plugin_api")
 (import claimed? dispatch_round_event ^from "./round_lifecycle")
 (import decision_available? ^from "./decision_service")
+(import collapse_whitespace first_sentence ^from "../public/text")
 
 (type RoundController ^props {^runtime Any ^rounds Any ^closed Any})
 
@@ -517,8 +518,8 @@
     (changes .put "first_request" display_request)
     (changes .put "first_request_media" attachments)
     (if (&& user_source (== metadata/title "New conversation"))
-      (let normalized ($str/trim ($regex/replace_all #"\s+" display_request " ")))
-      (let title ($first ($regex/split #"[.!?](?:\s|$)" normalized)))
+      (let normalized (collapse_whitespace display_request))
+      (let title (first_sentence normalized))
       (if (!= title "")
         (var prefix "")
         (for character in ($take ($graphemes title) 64)

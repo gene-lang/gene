@@ -6,7 +6,7 @@
 (import decide decision_input_text decision_status estimated_tokens ^from "./decision_service")
 (import core_state events_for flush_event_store record_core_state ^from "../storage/state")
 (import read_body write_body ^from "../agents/history")
-(import byte_prefix ^from "../public/text")
+(import byte_prefix collapse_whitespace ^from "../public/text")
 
 (const check_in_use "round/check_in")
 (const window_turns 30)
@@ -48,14 +48,21 @@
   (byte_prefix ($str/trim ($first ($str/split text "\n"))) cap))
 
 (fn collapsed [text : Str, cap : Int] : Str
-  (byte_prefix ($str/trim ($regex/replace_all #"\s+" text " ")) cap))
+  (byte_prefix (collapse_whitespace text) cap))
 
 # Values the code produced for the next request. Patch, error and the model's own
 # Outcome prompt have their own fields or are prose, so they are excluded.
+(fn result_item_id? [id : Str] : Bool
+  (let hash ($str/index_of id "#"))
+  (var base id)
+  (if ($present? hash) (set base ($str/slice_bytes id 0 hash)))
+  (|| ($str/ends_with? base ".patch") ($str/ends_with? base ".error")
+      ($str/ends_with? base ".result")))
+
 (fn observed_outputs [items] : Str
   (let parts [])
   (for item in (?? items [])
-    (if ($present? (#"\.(patch|error|result)(#[0-9]+)?$" .match ($to_str (?? item/id "")))) (continue))
+    (if (result_item_id? ($to_str (?? item/id ""))) (continue))
     (if ($present? item/value) (parts .push ($to_str item/value))))
   ($str/join parts "\n"))
 

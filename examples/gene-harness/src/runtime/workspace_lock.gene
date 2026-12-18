@@ -24,7 +24,7 @@
     (let source (if ($absent? owner) "unknown entry" else (?? owner/entry "unknown entry")))
     (let started (if ($absent? owner) "unknown" else (?? owner/started "unknown")))
     (fail
-      (WorkspaceInUse ^root canonical ^owner owner ^_msg $"workspace ${canonical} is in use by PID ${pid} (${source}, since ${started})")))
+      (WorkspaceInUse ^root canonical ^owner owner ^_msg $"workspace ${canonical} is in use by PID ${pid} (${source}, since ${started}). The ownership marker is fail-closed; confirm the previous process stopped before explicit recovery.")))
   (var ready false)
   (try
     ($fs/write_text_atomic $"${state_root}/owner"
@@ -33,6 +33,26 @@
     (set ready true)
     (WorkspaceLock ^root canonical ^state_root state_root ^handle handle ^closed ($cell false))
     ensure (if_not ready handle/.close)))
+
+(fn recover_workspace_lock [root : Str] : Nil
+  # Explicit operator recovery only. It never runs automatically on startup:
+  # the caller must have confirmed that the previous process stopped. A lock
+  # created by a native POSIX owner has no WASI marker and is refused so a
+  # native and a WASI writer can never share one workspace.
+  (let canonical ($fs/real_path root))
+  (let state_root $"${canonical}/.gene-harness")
+  (let lock_path $"${state_root}/lock")
+  (if_not ($fs/exists? lock_path) (return nil))
+  (let content
+    (try ($fs/read_text lock_path) catch Error ""))
+  (if_not ($str/starts_with? content "gene-wasi-lock-v1\n")
+    (fail
+      (WorkspaceInUse ^root canonical ^owner nil
+        ^_msg $"workspace ${canonical} has a native or unrecognised lock marker; refusing to overwrite it. Use a fresh WASI workspace instead of mixing native and WASI writers.")))
+  ($fs/remove lock_path)
+  (let owner_path $"${state_root}/owner")
+  (if ($fs/exists? owner_path) ($fs/remove owner_path))
+  nil)
 
 (fn close_workspace_lock [lock : WorkspaceLock]
   (if_not lock/closed/.get

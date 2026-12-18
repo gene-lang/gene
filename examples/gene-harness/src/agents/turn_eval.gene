@@ -722,7 +722,9 @@
           when (TaskOutcome/ok value)
             (set validated (validate_value value))
           when (TaskOutcome/error failure)
-            (set error ($to_str failure/.message))
+            (let failure_message ($to_str failure/.message))
+            (set error (if ($str/contains? failure_message "timeout exceeded")
+              "response budget timed out" else failure_message))
             (set error_line (response_error_line failure))
             (set error_in_response (response_owned? failure))
             (set own_check (&& error_in_response (== ($head failure) AdHocError)))
@@ -758,7 +760,8 @@
         error
         """
 Return executable Gene code only. Put any prose preamble in # comments; evaluation stopped at this symbol.""")))
-  (if ($present? error)
+  (if (&& ($present? error)
+          (! ($str/starts_with? error "response budget timed out")))
     (let hint
       (if prose
         ($to_str

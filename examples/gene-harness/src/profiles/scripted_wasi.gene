@@ -1,0 +1,17 @@
+# Reduced profile for the single-file WASI workspace. It keeps the real
+# scripted provider and round controller/evaluator/session/event-store path
+# while excluding plugins that need native tools or live providers.
+
+(mod scripted_wasi_profile)
+(import Profile ^from "./profile")
+(import ExecutionLimits ^from "../plugin_api")
+(import provider_scripted ^from "../builtin/provider_scripted")
+(import fixture_responses ^from "../wasi/fixture")
+
+(fn scripted_wasi_profile [^responses responses = nil] : Profile
+  (let selected (?? responses (fixture_responses)))
+  (Profile ^name "scripted-wasi"
+    ^plugins [(provider_scripted selected)]
+    ^limits (ExecutionLimits ^max_memory_mb 1024 ^timeout_ms 5000)
+    ^requires []
+    ^provider "scripted"))

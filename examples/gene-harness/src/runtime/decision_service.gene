@@ -12,7 +12,7 @@
 (import catalog_default_model catalog_snapshot select_provider selection_metadata
   ^from "../agents/provider_selection")
 (import resolve_effort ^from "../public/models")
-(import nonempty ^from "../public/provider")
+(import nonempty ^from "../public/text")
 (import safe_publish ^from "../notifications/publisher")
 (import immutable_view ^from "./composition")
 (import byte_prefix ^from "../public/text")

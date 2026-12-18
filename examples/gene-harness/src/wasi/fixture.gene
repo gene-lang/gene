@@ -1,0 +1,15 @@
+# Deterministic scripted fixture embedded in the single-file WASI component.
+# The provider index belongs to activation memory, so a restart starts at
+# response 0 again.
+(mod wasi_fixture)
+
+(fn fixture_responses []
+  [
+    """(let total (+ 20 22))
+($fs/write_text ($to_str workspace/root "/eval-result.txt") ($to_str total))
+($println ($to_str "evaluated " total))
+(Outcome ^^done ^reply ($to_str "evaluated " total))"""
+    "(while true nil)\n(Outcome ^^done ^reply \"unreachable\")"
+    """(Outcome ^^done ^reply "continued after the first round")"""
+    """(Outcome ^^done ^reply "workspace remained usable")"""
+  ])

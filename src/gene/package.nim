@@ -1067,7 +1067,7 @@ proc parseWorkspace(value: Value, manifestPath: string): WorkspaceDecl =
         "workspace member pattern must not be empty", [manifestPath])
 
 proc parseManifest*(source, manifestPath, root: string,
-                    origin: PackageOrigin): Package =
+                    origin: PackageOrigin, validateFiles = true): Package =
   ## Read and validate one `package.gene`. The manifest is data: it is read
   ## with `readAll` and never compiled or executed (§6).
   var forms: seq[Value]
@@ -1271,29 +1271,30 @@ proc parseManifest*(source, manifestPath, root: string,
     pattern = normalizeRelativePath(pattern, "files.exclude", manifestPath)
   for pattern in result.files.executables.mitems:
     pattern = normalizeRelativePath(pattern, "files.executable", manifestPath)
-  var requiredFiles = @[ManifestFileName]
-  if result.hasLibrary:
-    requiredFiles.add result.library.entry
-  for application in result.applications:
-    requiredFiles.add application.entry
-  for path in requiredFiles:
-    var selected = false
-    for pattern in result.files.includes:
-      if globMatches(pattern, path):
-        selected = true
-        break
-    for pattern in result.files.excludes:
-      if globMatches(pattern, path):
-        selected = false
-    if not selected:
-      raisePackageError(pecManifestInvalid,
-        "^files excludes required package file: " & path, [manifestPath])
-    let absolute = normalizedPath(absolutePath(path, root))
-    if (fileExists(absolute) or dirExists(absolute)) and
-        not containsPath(canonicalPath(root), canonicalPath(absolute)):
-      raisePackageError(pecBoundary,
-        "declared package path escapes through a symlink: " & path,
-        [manifestPath])
+  if validateFiles:
+    var requiredFiles = @[ManifestFileName]
+    if result.hasLibrary:
+      requiredFiles.add result.library.entry
+    for application in result.applications:
+      requiredFiles.add application.entry
+    for path in requiredFiles:
+      var selected = false
+      for pattern in result.files.includes:
+        if globMatches(pattern, path):
+          selected = true
+          break
+      for pattern in result.files.excludes:
+        if globMatches(pattern, path):
+          selected = false
+      if not selected:
+        raisePackageError(pecManifestInvalid,
+          "^files excludes required package file: " & path, [manifestPath])
+      let absolute = normalizedPath(absolutePath(path, root))
+      if (fileExists(absolute) or dirExists(absolute)) and
+          not containsPath(canonicalPath(root), canonicalPath(absolute)):
+        raisePackageError(pecBoundary,
+          "declared package path escapes through a symlink: " & path,
+          [manifestPath])
   if entries.hasKey("profiles"):
     if entries["profiles"].kind != vkMap:
       raisePackageError(pecManifestInvalid, "^profiles must be a map",
