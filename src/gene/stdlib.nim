@@ -11,7 +11,7 @@ include ./ext/term/stdlib_term_decls
 proc biIoFlushStdout(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 0:
     raise newException(GeneError, "io/flush_stdout takes no arguments")
-  when not defined(geneWasm): stdout.flushFile()
+  when not defined(geneWasm) or defined(geneWasi): stdout.flushFile()
   NIL
 
 # --- plain filesystem operations ---------------------------------------------
@@ -11934,8 +11934,9 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
                                            scope: root)],
                                @[], root)
   httpScope.define("RequestMsg", requestMsgType)
-  httpScope.define("serve", builtinNativeCallFn("http/serve", biHttpServe))
-  httpScope.define("listen", builtinNativeCallFn("http/listen", biHttpListen))
+  when not defined(geneWasi):
+    httpScope.define("serve", builtinNativeCallFn("http/serve", biHttpServe))
+    httpScope.define("listen", builtinNativeCallFn("http/listen", biHttpListen))
   httpScope.define("stop", builtinNativeCallFn("http/stop", biHttpStop))
   httpScope.define("status", builtinNativeCallFn("http/status", biHttpStatus))
   httpScope.define("route", builtinNativeCallFn("http/route", biHttpRoute))
@@ -12322,14 +12323,15 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
                                  acceptsNamed = false))
   osScope.define("set_cwd", builtinNativeCallFn("os/set_cwd", biOsSetCwd,
                                               acceptsNamed = false))
-  osScope.define("exec", builtinNativeCallFn("os/exec", biOsExec))
-  osScope.define("exec_stream", builtinNativeCallFn("os/exec_stream", biOsExecStream))
-  osScope.define("exec_stdio", builtinNativeCallFn("os/exec_stdio", biOsExecStdio))
-  osScope.define("exec_async", builtinNativeCallFn("os/exec_async", biOsExecAsync))
-  osScope.define("exec_stream_async",
-                 builtinNativeCallFn("os/exec_stream_async", biOsExecStreamAsync))
-  osScope.define("exec_stdio_async",
-                 builtinNativeCallFn("os/exec_stdio_async", biOsExecStdioAsync))
+  when not defined(geneWasi):
+    osScope.define("exec", builtinNativeCallFn("os/exec", biOsExec))
+    osScope.define("exec_stream", builtinNativeCallFn("os/exec_stream", biOsExecStream))
+    osScope.define("exec_stdio", builtinNativeCallFn("os/exec_stdio", biOsExecStdio))
+    osScope.define("exec_async", builtinNativeCallFn("os/exec_async", biOsExecAsync))
+    osScope.define("exec_stream_async",
+                   builtinNativeCallFn("os/exec_stream_async", biOsExecStreamAsync))
+    osScope.define("exec_stdio_async",
+                   builtinNativeCallFn("os/exec_stdio_async", biOsExecStdioAsync))
   osScope.define("begin_interrupt",
                  builtinNativeFn("os/begin_interrupt", biOsBeginInterrupt))
   osScope.define("take_interrupt",
@@ -12345,11 +12347,12 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
   osScope.define("process_id",
                  builtinNativeCallFn("os/process_id", biOsProcessId,
                                  acceptsNamed = false))
-  osScope.define("spawn_detached",
-                 builtinNativeCallFn("os/spawn_detached", biOsSpawnDetached))
-  osScope.define("process_alive?",
-                 builtinNativeCallFn("os/process_alive?", biOsProcessAlive,
-                                 acceptsNamed = false))
+  when not defined(geneWasi):
+    osScope.define("spawn_detached",
+                   builtinNativeCallFn("os/spawn_detached", biOsSpawnDetached))
+    osScope.define("process_alive?",
+                   builtinNativeCallFn("os/process_alive?", biOsProcessAlive,
+                                   acceptsNamed = false))
   osScope.define("exit", builtinNativeCallFn("os/exit", biOsExit,
                                             acceptsNamed = false))
   osScope.define("stdin_tty?", builtinNativeFn("os/stdin_tty?", biOsStdinTty))

@@ -11900,12 +11900,13 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
   # `registerStdlibNamespaces` extends this same namespace with `http` and
   # `http_client` rather than rebinding the name, so there is one `net`.
   let netScope = newScope(result)
-  netScope.define("tcp_read_text_async",
-                  builtinNativeFn("net/tcp_read_text_async",
-                                  biNetTcpReadTextAsync))
-  netScope.define("tcp_write_text_async",
-                  builtinNativeFn("net/tcp_write_text_async",
-                                  biNetTcpWriteTextAsync))
+  when not defined(geneWasi):
+    netScope.define("tcp_read_text_async",
+                    builtinNativeFn("net/tcp_read_text_async",
+                                    biNetTcpReadTextAsync))
+    netScope.define("tcp_write_text_async",
+                    builtinNativeFn("net/tcp_write_text_async",
+                                    biNetTcpWriteTextAsync))
   result.define("net", newNamespace("net", netScope))
   result.define("cell", builtinNativeFn("cell", biCell))
   result.defineBuiltinType(vkCell, "Cell", {
@@ -11932,10 +11933,11 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
     cScope.define(name, cAbiTypeValue(name))
   result.define("C", newNamespace("C", cScope))
   let ffiScope = newScope(result)
-  ffiScope.define("open", builtinNativeCallFn("ffi/open", biFfiOpen,
-                                           acceptsNamed = false))
-  ffiScope.define("bind", builtinNativeCallFn("ffi/bind", biFfiBind,
-                                           acceptsNamed = false))
+  when not defined(geneWasi):
+    ffiScope.define("open", builtinNativeCallFn("ffi/open", biFfiOpen,
+                                             acceptsNamed = false))
+    ffiScope.define("bind", builtinNativeCallFn("ffi/bind", biFfiBind,
+                                             acceptsNamed = false))
   # The FFI type surface joins the same `ffi` namespace as the
   # operations, rather than sitting beside it under an uppercase name.
   ffiScope.define("Callable", ffiTypeValue("Callable"))

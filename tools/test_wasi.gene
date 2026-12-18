@@ -1,0 +1,43 @@
+# Check a built Preview 2 command with stock Wasmtime. Run from the repository root.
+
+(fn guest [host component args ^workspace workspace = nil]
+  (let options ["run"])
+  (if ($present? workspace)
+    (options .push "--dir")
+    (options .push $"${workspace}::/workspace"))
+  (options .push component)
+  (for arg in args (options .push arg))
+  (let result (await ($os/exec_async host options... ^timeout_ms 60000 ^max_bytes 65536)))
+  ($assert (! result/truncated) "guest output exceeded test bounds")
+  result)
+
+(fn main [args] : Int
+  ($assert (== ($size args) 2) "usage: bin/gene run tools/test_wasi.gene COMPONENT EMPTY_TEST_DIR")
+  (let component ($fs/real_path args/0))
+  (let workspace ($fs/real_path args/1))
+  ($assert (== ($size ($fs/list_dir workspace)) 0) "test directory must be empty")
+  (let host (?? ($os/env? "WASMTIME") "wasmtime"))
+  ($fs/write_text $"${workspace}/helper.gene" "(fn answer [] 42)\n")
+  ($fs/write_text $"${workspace}/main.gene"
+    """(import answer ^from "./helper")
+(fn main [args] : Int
+  ($assert (== args ["café"]) "arguments were not forwarded")
+  ($fs/write_text "/workspace/result" ($to_str (answer) ":" args/0))
+  ($println ($fs/read_text "/workspace/result"))
+  0)
+""")
+  (let result (guest host component ["run" "/workspace/main.gene" "café"] ^workspace workspace))
+  ($assert (== result/status 0) result/stderr)
+  ($assert (== ($str/trim result/stdout) "42:café") result/stdout)
+  ($assert (== ($fs/read_text $"${workspace}/result") "42:café") "workspace write was not persisted")
+  (let denied (guest host component ["run" "/workspace/main.gene" "café"]))
+  ($assert (!= denied/status 0) "file outside the granted filesystem was accessible")
+  (let invalid (guest host component ["eval" "((("]))
+  ($assert (!= invalid/status 0) "invalid source succeeded")
+  ($assert ($str/contains? invalid/stderr "unexpected EOF") invalid/stderr)
+  (let budget (guest host component ["eval"
+    "(try (eval (quote (while true nil)) ^in (env ^policy {^timeout_ms 25})) catch Error ($str/contains? $err/.message \"timeout\"))"]))
+  ($assert (== budget/status 0) budget/stderr)
+  ($assert (== ($str/trim budget/stdout) "true") budget/stdout)
+  ($println "WASI component: imports, arguments, UTF-8, filesystem confinement, syntax errors and deadline passed")
+  0)

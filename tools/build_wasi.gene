@@ -1,0 +1,78 @@
+# Run from the repository root with a native Gene build.
+# The WASI SDK (clang), Nim, wasm-tools and Wasmtime are publisher-side tools.
+
+(fn tool [name arguments log ^timeout_ms timeout_ms = 60000]
+  (let result (await ($os/exec_async name arguments... ^timeout_ms timeout_ms ^max_bytes 2097152)))
+  ($fs/write_text log ($to_str result/stdout result/stderr))
+  ($assert (! result/truncated) $"${name} response exceeded its bound; see ${log}")
+  ($assert (== result/status 0) $"${name} failed; see ${log}")
+  result/stdout)
+
+(fn main [args] : Int
+  (let probe (== args/0 "--probe"))
+  (let first (if probe 1 else 0))
+  (let count (- ($size args) first))
+  ($assert (<= 2 count 3) "usage: bin/gene run tools/build_wasi.gene [--probe] SDK_DIR COMMAND_ADAPTER [BUILD_DIR]")
+  (let adapter_index (+ first 1))
+  (let directory_index (+ first 2))
+  (let sdk ($fs/real_path args/%first))
+  (let adapter ($fs/real_path args/%adapter_index))
+  (let digest ($crypto/sha256 ($fs/read_bytes adapter)))
+  ($assert (== digest "336e139bb03ed52ef8d7ff5d042520ff89436a9f287f2d9677a98e0c34c99517")
+    "expected the Wasmtime v38.0.3 wasi_snapshot_preview1.command.wasm adapter")
+  (let directory (if (== count 3) args/%directory_index else "build/wasi"))
+  ($fs/make_dir directory)
+  (let out ($fs/real_path directory))
+  (let name (if probe "probe" else "gene-wasi"))
+  (let core $"${out}/${name}.core.wasm")
+  (let component $"${out}/${name}.wasm")
+  (let source (if probe "tests/wasi_command_probe.nim" else "src/gene_wasi.nim"))
+  (let linker $"${sdk}/bin/wasm32-wasip1-clang")
+  (let clang (?? ($os/env? "WASI_CLANG") linker))
+  (let wasm_tools (?? ($os/env? "WASM_TOOLS") "wasm-tools"))
+  (let wasmtime (?? ($os/env? "WASMTIME") "wasmtime"))
+  (let nim_version ($str/trim (tool "nim" ["--version"] $"${out}/nim.version")))
+  (let sdk_version ($str/trim (tool linker ["--version"] $"${out}/sdk.version")))
+  (let clang_version ($str/trim (tool clang ["--version"] $"${out}/clang.version")))
+  (let tools_version ($str/trim (tool wasm_tools ["--version"] $"${out}/wasm-tools.version")))
+  (let host_version ($str/trim (tool wasmtime ["--version"] $"${out}/wasmtime.version")))
+  ($assert ($str/starts_with? tools_version "wasm-tools 1.240.0 ") "use wasm-tools 1.240.0 for this experiment")
+  ($assert ($str/starts_with? host_version "wasmtime 38.0.3 ") "use Wasmtime 38.0.3 for this experiment")
+  (let flags ["c" "--os:linux" "--cpu:wasm32" "--mm:orc" "--threads:off"
+    "--exceptions:goto" "--cc:clang" $"--clang.exe:${clang}" $"--clang.linkerexe:${linker}"
+    "-d:release" "-d:geneWasm" "-d:geneWasi" "-d:useMalloc" "-d:noSignalHandler"
+    "--stackTrace:off" "--opt:size" "--path:src" "--hints:off"
+    "--passC:-D_WASI_EMULATED_GETPID" "--passL:-lwasi-emulated-getpid"
+    "--passL:-Wl,-z,stack-size=8388608" $"--nimcache:${out}/nimcache"
+    $"-o:${core}"])
+  (if (!= clang linker)
+    (flags .push "--passC:--target=wasm32-wasip1")
+    (flags .push $"--passC:--sysroot=${sdk}/share/wasi-sysroot"))
+  (flags .push source)
+  (tool "nim" flags $"${out}/${name}.build.log" ^timeout_ms 900000)
+  (tool wasm_tools ["validate" core] $"${out}/${name}.validate-core.log")
+  (tool wasm_tools ["component" "new" core "--adapt"
+    $"wasi_snapshot_preview1=${adapter}" "-o" component] $"${out}/${name}.component.log")
+  (tool wasm_tools ["validate" component] $"${out}/${name}.validate-component.log")
+  (let wit (tool wasm_tools ["component" "wit" component] $"${out}/${name}.wit"))
+  ($assert ($str/contains? wit "export wasi:cli/run@0.2.") "expected a Preview 2 command component")
+  (for line in ($str/split wit "\n")
+    (let trimmed ($str/trim line))
+    (if ($str/starts_with? trimmed "import ")
+      ($assert (|| ($str/starts_with? trimmed "import wasi:cli/")
+                   ($str/starts_with? trimmed "import wasi:clocks/")
+                   ($str/starts_with? trimmed "import wasi:filesystem/")
+                   ($str/starts_with? trimmed "import wasi:io/")
+                   ($str/starts_with? trimmed "import wasi:random/"))
+        $"unexpected command import: ${trimmed}")))
+  (for artifact in [core component]
+    (let command (if probe ["run" artifact] else ["run" artifact "eval" "(+ 20 22)"]))
+    (let answer (tool wasmtime command $"${artifact}.run.log"))
+    (let expected (if probe "WASI command probe passed" else "42"))
+    ($assert (== ($str/trim answer) expected) $"unexpected result from ${artifact}"))
+  (let bytes ($fs/read_bytes component))
+  (let manifest {^nim nim_version ^sdk sdk_version ^clang clang_version ^wasm_tools tools_version ^wasmtime host_version
+    ^adapter_sha256 digest ^size_bytes ($binary/size bytes) ^sha256 ($crypto/sha256 bytes)})
+  ($fs/write_text $"${out}/${name}.json" ($json/stringify manifest))
+  ($println ($json/stringify manifest))
+  0)
