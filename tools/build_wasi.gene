@@ -138,11 +138,16 @@
                    ($str/starts_with? trimmed "import wasi:random/"))
         $"unexpected command import: ${trimmed}")))
   (for artifact in [core component]
-    (if harness
-      (let command (if probe ["run" artifact] else ["run" artifact "eval" "(+ 20 22)"]))
-      (let answer (tool wasmtime command $"${artifact}.run.log"))
-      (let expected (if probe "WASI command probe passed" else "42"))
-      ($assert (== ($str/trim answer) expected) $"unexpected result from ${artifact}")))
+    (let command
+      (if probe ["run" artifact]
+       elif harness ["run" artifact "--help"]
+       else ["run" artifact "eval" "(+ 20 22)"]))
+    (let answer (tool wasmtime command $"${artifact}.run.log"))
+    (let expected
+      (if probe "WASI command probe passed"
+       elif harness "usage: gene-harness.wasm [--workspace DIR] [--recover-owner]\nReads JSON-line commands on stdin and writes ordered JSON events on stdout."
+       else "42"))
+    ($assert (== ($str/trim answer) expected) $"unexpected result from ${artifact}"))
   (let bytes ($fs/read_bytes component))
   (let manifest {^nim nim_version ^sdk sdk_version ^clang clang_version ^wasm_tools tools_version ^wasmtime host_version
     ^adapter_sha256 digest ^size_bytes ($binary/size bytes) ^sha256 ($crypto/sha256 bytes)})

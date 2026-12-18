@@ -20,7 +20,7 @@
 (fn first_sentence [text : Str] : Str
   # The prefix before the first '.', '!' or '?' followed by whitespace or the
   # end of the text, the same partition `$regex/split` performed.
-  (let characters ($chars text))
+  (let characters ($graphemes text))
   (let output [])
   (var index 0)
   (while (< index ($size characters))
@@ -36,7 +36,7 @@
   ($str/join output ""))
 
 (fn without_markdown_images [text : Str] : Str
-  (let characters ($chars text))
+  (let characters ($graphemes text))
   (let count ($size characters))
   (let output [])
   (var index 0)

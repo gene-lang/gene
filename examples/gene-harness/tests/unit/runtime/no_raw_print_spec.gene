@@ -1,7 +1,7 @@
 # Rule 1 of the logging design: all Harness output is a log record. The only
 # raw prints are the console writer, the CLI result presenter, the browser-link
 # presenter, the launcher's terminal/CLI presenters, and the standalone audio
-# build tool.
+# build tool. src/wasi/main.gene is the WASI line-protocol presenter.
 (import $test/[describe it])
 
 (const allowed
@@ -12,6 +12,7 @@
    "src/website/export.gene"
    "src/web/startup.gene"
    "src/runtime/supervisor.gene"
+   "src/wasi/main.gene"
    "src/audio/build_mac.gene"])
 
 (let tokens [(quote $println) (quote $print) (quote $eprintln)])

@@ -61,23 +61,71 @@
 (const repeated_error_limit 3)
 (const consecutive_error_limit 6)
 
+(fn leading_digits [text : Str] : Int
+  # Count of ASCII digits at the start of `text`.
+  (var count 0)
+  (for character in ($graphemes text)
+    (if_not ($str/contains? "0123456789" ($to_str character)) (break))
+    (set count (+ count 1)))
+  count)
+
+(fn all_digits? [text : Str] : Bool
+  (&& (> ($size ($graphemes text)) 0) (== (leading_digits text) ($size ($graphemes text)))))
+
+(fn digits_replaced [token : Str, replacement : Str] : Str
+  # `12,` becomes `N,`; a token that does not start with a digit is returned as is.
+  (let count (leading_digits token))
+  (if (== count 0) (return token))
+  (let characters ($graphemes token))
+  (let rest [])
+  (var index count)
+  (while (< index ($size characters))
+    (rest .push ($to_str characters/%index))
+    (set index (+ index 1)))
+  ($to_str replacement ($str/join rest "")))
+
+(fn location_token? [token : Str] : Bool
+  # `[path:]<line>:<col>`, optionally followed by punctuation.
+  (let segments ($str/split token ":"))
+  (&& (>= ($size segments) 2)
+      (> (leading_digits (segments .get (- ($size segments) 2))) 0)
+      (> (leading_digits (segments .get (- ($size segments) 1))) 0)))
+
 (fn error_signature [error] : Str
-  # The first line of an error with a leading `response:<line>[:<col>]:` source
-  # position removed, so the same mistake on another line counts as the same
-  # error. Names and numbers that distinguish one failure from another stay:
-  # `undefined symbol: read1` is not `read2`.
+  # The first line of an error with its source position removed, so the same
+  # mistake on another line counts as the same error: a leading
+  # `response:<line>[:<col>]:`, `opened at <path>:<line>:<col>` and `line <n>`.
+  # Names and numbers that distinguish one failure from another stay:
+  # `undefined symbol: read1` is not `read2`. Written without regular
+  # expressions because the stock WASI Guest has no regex engine.
   (var first ($str/trim (?? (($str/split ($to_str (?? error "")) "\n") .get 0) "")))
   (if ($str/starts_with? first "response:")
     (let parts ($str/split first ":"))
-    (if (>= ($size parts) 3)
-      (if ($present? ($parse/parse_int parts/1))
-        (let rest [])
-        (var index 2)
-        (while (< index ($size parts))
-          (rest .push parts/%index)
-          (set index (+ index 1)))
-        (set first ($str/trim ($str/join rest ":"))))))
-  first)
+    (if (&& (>= ($size parts) 3) (all_digits? parts/1))
+      (var start 2)
+      (if (&& (> ($size parts) 3) (all_digits? parts/2))
+        (set start 3))
+      (let rest [])
+      (var cursor start)
+      (while (< cursor ($size parts))
+        (rest .push parts/%cursor)
+        (set cursor (+ cursor 1)))
+      (set first ($str/trim ($str/join rest ":")))))
+  (let tokens ($str/split first " "))
+  (let output [])
+  (var index 0)
+  (while (< index ($size tokens))
+    (let token ($to_str tokens/%index))
+    (let previous (if (> index 0) ($to_str (tokens .get (- index 1))) else ""))
+    (let before (if (> index 1) ($to_str (tokens .get (- index 2))) else ""))
+    (if (&& (== previous "line") (> (leading_digits token) 0))
+      (output .push (digits_replaced token "N"))
+      elif (&& (== before "opened") (== previous "at") (location_token? token))
+        (output .push "LOC")
+      else
+        (output .push token))
+    (set index (+ index 1)))
+  ($str/join output " "))
 
 (fn recall_model_context [runtime, session : Str, id : Str]
   (recall_session runtime (current_snapshot runtime/h/snapshots) session id))

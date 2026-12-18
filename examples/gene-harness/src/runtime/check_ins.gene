@@ -53,9 +53,17 @@
 # Values the code produced for the next request. Patch, error and the model's own
 # Outcome prompt have their own fields or are prose, so they are excluded.
 (fn result_item_id? [id : Str] : Bool
-  (let hash ($str/index_of id "#"))
+  # `<base>.patch|.error|.result`, optionally followed by `#<digits>`.
   (var base id)
-  (if ($present? hash) (set base ($str/slice_bytes id 0 hash)))
+  (let hashes ($str/split id "#"))
+  (if (> ($size hashes) 1)
+    (let suffix ($to_str (hashes .get (- ($size hashes) 1))))
+    (let digits ($graphemes suffix))
+    (var numeric (> ($size digits) 0))
+    (for digit in digits
+      (if_not ($str/contains? "0123456789" digit) (set numeric false)))
+    (if numeric
+      (set base ($str/slice_bytes id 0 (- ($str/byte_size id) ($str/byte_size suffix) 1)))))
   (|| ($str/ends_with? base ".patch") ($str/ends_with? base ".error")
       ($str/ends_with? base ".result")))
 
