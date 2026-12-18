@@ -75,6 +75,19 @@ const builtinSendLoop = """(fn f [rows]
     {^active true ^group "b" ^amount 3}
     {^active false ^group "a" ^amount 4}])"""
 
+const groupedRowsLoop = """(fn f [rows]
+  (let sums {^x nil})
+  (for row in rows
+    (if row/active
+      (sums .set row/group (+ (?? (sums .get row/group) 5) row/amount))))
+  [sums/x sums/y])
+(f [{^active true ^group "x" ^amount 3}
+    {^active false ^group "x" ^amount 100}
+    {^group "x" ^amount 100}
+    {^active 0 ^group "x" ^amount -2}
+    {^active "" ^group "y" ^amount 1}
+    {^active true ^group "y" ^amount 3}])"""
+
 const nestedSendLoop = """(fn f [lines]
   (let counts {})
   (var total 0)
@@ -424,6 +437,15 @@ const fastLoopPrograms = [
   selectedClosureLoop,
   closureBodyLoop,
   builtinSendLoop,
+  groupedRowsLoop,
+  # A different read key must not be replaced by the write key.
+  """(fn f [rows] (let m {^a 10 ^b 100})
+       (for r in rows (m .put r/to (+ (?? (m .get r/from) 0) r/value))) m)
+     (f [{^from "a" ^to "b" ^value 2} {^from "b" ^to "a" ^value 3}])""",
+  # The first hit is a small Int, then overflow and a float need full arithmetic.
+  """(fn f [rows] (let m {^a 140737488355325 ^b 2})
+       (for r in rows (m .put r/k (+ (?? (m .get r/k) 0) r/v))) m)
+     (f [{^k "a" ^v 1} {^k "a" ^v 2} {^k "b" ^v 0.5}])""",
   nestedSendLoop,
   countWordsLoop,
   adjustFieldsLoop,
@@ -692,6 +714,11 @@ suite "fastLoop":
       check fastLoopNativeCalls >= before + 8
 
     when not (compileOption("threads") and defined(gcAtomicArc)):
+      test "grouped field updates fuse only for existing integer totals":
+        let counts = fusedMapCounts
+        check fastLoopOutcome(groupedRowsLoop, true) == "[6 9]"
+        check fusedMapCounts == counts + 2
+
       test "cached count and field arithmetic hit their guarded paths":
         let counts = fusedMapCounts
         check fastLoopOutcome(countWordsLoop, true) == "[4 11 2 1]"

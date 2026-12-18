@@ -2811,6 +2811,30 @@ suite "vm — arithmetic":
     expect GeneError: discard runStr("(+ 1 \"x\")")
 
 suite "vm — comparison and logic":
+  test "dense integer field sort is stable, returns a new list and keeps row identity":
+    when defined(geneFastLoopTests):
+      let before = denseFieldSorts
+    ck """(let rows [])
+      (repeat i in 64 (rows .push {^id i ^k (- (// i 4) 2)}))
+      (let sorted ($order/sort_by rows /k))
+      (set sorted/1/id 99)
+      [sorted/0/id sorted/2/id sorted/16/id sorted/63/id rows/1/id rows/4/id]""",
+      "[0 8 1 63 1 99]"
+    when defined(geneFastLoopTests): check denseFieldSorts == before + 1
+
+  test "sparse keys, callbacks and comparators retain ordinary sort behavior":
+    when defined(geneFastLoopTests):
+      let before = denseFieldSorts
+    ck """(let rows [])
+      (repeat i in 40 (rows .push {^id i ^k (// i 2)}))
+      (let descending ($order/sort_by rows /k ^compare (fn [a b] (- b a))))
+      (var calls 0)
+      (let by_fn ($order/sort_by rows (fn [row] (set calls (+ calls 1)) row/k)))
+      (set rows/39/k -140737488355328)
+      (let sparse ($order/sort_by rows /k))
+      [descending/0/id by_fn/1/id calls sparse/0/id]""", "[1 2 40 39]"
+    when defined(geneFastLoopTests): check denseFieldSorts == before
+
   test "ordering is chained":
     ck "(< 1 2 3)", "true"
     ck "(< 9223372036854775808 9223372036854775809)", "true"
