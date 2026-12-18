@@ -158,7 +158,7 @@ every value the previous segment produced.
 ```
 segment value
  ├── text "?" or "!" .......................... guard
- ├── a Predicate .............................. guard          (read-only)
+ ├── a Predicate .............................. guard            (read-only)
  ├── text "*", $path/children, $path/props .... selector, plural (read-only)
  ├── $path/descendants ........................ selector, plural (read-only)
  ├── Int, other text, ($path/as_key x) ........ selector, singular
@@ -195,10 +195,10 @@ A guard sits on a branch like a gate:
 
 ```
  value ──▶ [ ? ] ──▶ present: continue        value ──▶ [ ! ] ──▶ present: continue
-              └────▶ nil/miss: branch ends              └────▶ nil/miss: raise PathMissing
+             └────▶ nil/miss: branch ends                 └────▶ nil/miss: raise PathMissing
 
  value ──▶ [ Predicate ] ──▶ callback true:  same value continues
-                     └─────▶ callback false: branch ends
+                  └─────▶ callback false: branch ends
 ```
 
 ### 3.5 Locations and writes
@@ -1532,9 +1532,12 @@ the design as agreed; this appendix wins where it disagrees with them.
   `$assoc_in`, `$update_in`, `$dissoc_in` onto them. These keep today's
   behavior, including the node-anatomy special case (Appendix A, defect 3)
   and the List-element refusal (defect 4).
-- **The web transpiler** does not know the new segment kinds or `$range`
-  flags yet; a Path with `*`, `?`, `!`, a Range, a Regex, or a Predicate is
-  for the VM.
+- **Web profile limits**: custom VM traversal witnesses, structural Path
+  equality, and PCRE-specific patterns are not portable. The web backend
+  supports guards, messages, dynamic keys, lazy first/all traversal, Lists,
+  Ranges with endpoint flags, JavaScript Regexes, predicates and in-place
+  writes. Its generator-based walker is in `src/gene/web_path_runtime.js`;
+  `tests/test_web_paths.nim` checks generated modules against Node and the VM.
 - **Build-time specialization** of known segment kinds (§5.9) and the web
   checker's `T?` result types (§14 step 3).
 - **Retiring** Map `.put`, `$key`, and the global `$chars`, `$graphemes`,

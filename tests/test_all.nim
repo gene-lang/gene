@@ -39,6 +39,7 @@ include test_c_sdk
 include test_build
 include test_execution_provenance
 include test_web_modules
+include test_web_paths
 include test_match
 include test_errors
 include test_error_handling

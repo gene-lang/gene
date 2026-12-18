@@ -79,7 +79,7 @@ type
     wekBinary, wekDo,
     wekBind, wekSet, wekSetPath, wekWhile, wekLoop, wekRepeat, wekFor,
     wekBreak, wekContinue, wekReturn, wekMatch, wekTry, wekFail,
-    wekPath, wekSelector, wekSend, wekNew, wekEnum, wekDomRender,
+    wekPath, wekSelector, wekPathOp, wekSend, wekNew, wekEnum, wekDomRender,
     wekDomListener, wekLambda, wekAwait,
     wekSpawn, wekScope, wekYield, wekMessage, wekCallableCall, wekMissing
 
@@ -97,7 +97,7 @@ type
     mutable*: bool
     propCount*: int
     keys*: seq[string]
-    indexKeys*: seq[bool]      # wekSelector: which static keys are Int segments
+    startExcluded: bool       # Range: ^!include_start
     patterns*: seq[Value]
     patternScopes: seq[WebPatternScope]
     params*: seq[WebParam]     # wekLambda: the inline callback's parameters
@@ -402,6 +402,7 @@ type
     currentLoc: SourceLoc
     callSites: seq[WebCallSite]
     functionValueRefs: seq[WebFunctionValueRef]
+    pathImports: Table[string, string]
     nextPipelineTemp: int
     ## Set for a module the host embeds from its own standard library. Such a
     ## module is written once for the VM and the browser, so it keeps its
@@ -853,7 +854,7 @@ proc escapeHostGlobal(name: string): string =
 
 type WebBuiltinError = tuple[name, js, parent: string, fault: bool, fields: string]
 
-const WebBuiltinErrors: array[17, WebBuiltinError] = [
+const WebBuiltinErrors: array[18, WebBuiltinError] = [
   ## Built-in Throwable types the web runtime defines as classes, which user
   ## code can construct and subtype as on the VM. Fields beyond `_msg` and
   ## `_cause` follow the VM's declarations. MessageFault and CallKindFault are
@@ -869,6 +870,7 @@ const WebBuiltinErrors: array[17, WebBuiltinError] = [
   ("MatchFault", "$gene_match_fault", "Fault", true, ""),
   ("PathMissing", "$gene_path_missing", "Error", false,
    "{^path Any? ^at Any? ^found Any? ^segment Any?}"),
+  ("PathExists", "$gene_path_exists", "Error", false, "{^path Any ^key Any}"),
   ("EndOfStream", "$gene_end_of_stream", "Error", false, ""),
   ("AdHocError", "$gene_ad_hoc_error", "Error", false, ""),
   ("AssertionFault", "$gene_assertion_fault", "Fault", true,
@@ -1637,6 +1639,8 @@ proc webErrorRow(analysis: WebAnalysis, form: Value, loc: SourceLoc): seq[WebTyp
 
 proc parseWebImport(form: Value, loc: SourceLoc,
                     importerPath: string): WebImport =
+  if form.body.len == 1 and form.body[0].kind == vkList and not form.props.hasKey("from"):
+    raise webError(loc, "web imports must use a namespace before a group, e.g. $path/[Predicate]")
   let spec =
     try: parseImportSpec(form, loc)
     except GeneError as error: raise webError(loc, error.msg)
@@ -2753,6 +2757,8 @@ proc analyzeCallableInvocation(analysis: WebAnalysis, value: Value,
   result.children.add analysis.analyzeDatum(value, loc)
   return
 
+include ./web_paths
+
 proc analyzeCall(analysis: WebAnalysis, value: Value,
                  bindings: var Table[string, WebBinding], expected: WebType): WebExpr =
   let loc = analysis.locFor(value)
@@ -2784,14 +2790,21 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     if result.kind == wekSend:
       result.eagerArguments = true
     return
-  if value.head.kind == vkNode and value.head.head.isSym("Path"):
+  let tool = analysis.pathToolName(value.head)
+  if tool.len > 0 and not (value.head.kind == vkSymbol and bindings.hasKey(value.head.symVal)):
+    return analysis.analyzePathTool(tool, value, bindings, loc)
+  if value.head.kind == vkNode and value.head.head.isSym("path") and
+      value.head.body.len == 2 and value.head.body[0].isSym("gene") and
+      value.head.body[1].isSym("range"):
+    return analysis.analyzePathRange(value, bindings, loc)
+  let dotSend = value.body.len >= 2 and (value.body[0].isSym("~") or value.body[0].isSym("?~"))
+  if not dotSend and ((value.head.kind == vkNode and value.head.head.isSym("Path")) or
+      (value.head.kind == vkSymbol and bindings.hasKey(value.head.symVal) and
+       bindings[value.head.symVal].typ.isWebPath)):
     if value.props.len != 0 or value.body.len != 1:
       raise webError(loc, "web Path call expects one receiver and no named arguments")
-    let callee = analysis.analyzeExpr(value.head, bindings)
-    result = analysis.analyzeCallableInvocation(value, callee, bindings, loc)
-    if expected != nil:
-      result.typ = expected
-    return
+    return pathOp("method:first", loc, expected, @[analysis.analyzeExpr(value.head, bindings),
+      analysis.analyzeExpr(value.body[0], bindings)])
   if not structuralPath and value.head.kind == vkSymbol and
       bindings.hasKey(value.head.symVal) and
       bindings[value.head.symVal].typ.kind == wtkCallable:
@@ -2861,6 +2874,9 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
             "Error is a type, not a protocol; send the message bare: (receiver .message)")
     else:
       raise webError(loc, "web send requires a statically known message")
+    if receiver.typ.isWebPath and protocolMessage == nil:
+      return analysis.analyzePathMethod(receiver, messageName, value.body[2 .. ^1],
+                                        bindings, expected, loc)
     validateWebMessageName(messageName, loc)
     let optionalSend = value.body[0].isSym("?~")
     var presentType = receiver.typ
@@ -4157,6 +4173,11 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
   if name == "msg":
     if value.body.len == 2 and value.body[0].isSym("Self") and
         value.body[1].kind == vkSymbol:
+      if expected == nil and analysis.currentTypeName.len > 0:
+        let hint = WebType(kind: wtkCallback, name: "message",
+          params: @[WebType(kind: wtkNominal, name: analysis.currentTypeName)],
+          returnType: webType(wtkAny))
+        return analysis.analyzeCall(value, bindings, hint)
       if expected == nil or expected.kind notin {wtkCallable, wtkCallback} or
           expected.params.len == 0 or expected.restType != nil or
           expected.namedKeys.len > 0:
@@ -4208,20 +4229,12 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       raise webError(loc, "web quasiquote expects one template")
     return analysis.analyzeTemplate(value.body[0], bindings, loc)
   if name == "range":
-    if value.body.len notin [2, 3]:
-      raise webError(loc, "web range expects start, stop, and optional step")
-    let start = analysis.analyzeExpr(value.body[0], bindings, webType(wtkInt))
-    let stop = analysis.analyzeExpr(value.body[1], bindings, webType(wtkInt))
-    let step = if value.body.len == 3:
-      analysis.analyzeExpr(value.body[2], bindings, webType(wtkInt))
-    else: WebExpr(kind: wekInt, typ: webType(wtkInt), loc: loc, text: "1")
-    return WebExpr(kind: wekRange, typ: webType(wtkRange), loc: loc,
-      boolValue: value.props.hasKey("inclusive") and
-        value.props["inclusive"].kind == vkBool and value.props["inclusive"].boolVal,
-      children: @[start, stop, step])
+    return analysis.analyzePathRange(value, bindings, loc)
   if name == "path":
     if value.body.len < 2:
       raise webError(loc, "web path requires a base and member")
+    let marker = analysis.pathToolName(value)
+    if marker in webPathMarkers: return pathOp("marker:" & marker, loc)
     if value.body[0].isSym("gene") and value.body[1].isSym("ns"):
       if analysis.currentNamespaceBinding.len == 0:
         raise webError(loc, "$ns is not available here")
@@ -4263,6 +4276,10 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     # spellings are one code path from this point down: same typing, same
     # method lookup, same diagnostics. Without it every segment reads as a
     # property key and `buf/.len` types as a member that does not exist.
+    if needsPathWalk(value, bindings):
+      let receiver = analysis.analyzeExpr(value.body[0], bindings)
+      let selector = analysis.analyzeSelector(slashParts(value), bindings, loc)
+      return pathOp("read", loc, expected, @[receiver, selector])
     let last = value.body[^1]
     if last.kind == vkSymbol and
         ((last.symVal.len > 1 and last.symVal.startsWith("~")) or
@@ -4346,40 +4363,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       result.typ = webType(wtkAny)
     return
   if name == "Path":
-    let selectorType = WebType(kind: wtkCallback, name: "Path",
-      params: @[webType(wtkAny)], returnType: webType(wtkAny))
-    if expected != nil and expected.kind in {wtkCallback, wtkCallable}:
-      selectorType.params = expected.params
-      selectorType.returnType = expected.returnType
-    result = WebExpr(kind: wekSelector, typ: selectorType, loc: loc)
-    if value.props.hasKey("strict"):
-      if value.props["strict"].kind != vkBool:
-        raise webError(loc, "web Path ^strict must be Bool")
-      result.boolValue = value.props["strict"].boolVal
-    if value.props.hasKey("default"):
-      result.propCount = 1
-      result.children.add analysis.analyzeExpr(value.props["default"], bindings)
-    for segment in value.body:
-      if segment.kind == vkString:
-        if segment.strVal.startsWith(".") or segment.strVal.startsWith("?."):
-          raise webError(loc,
-            "portable web Path does not provide message segments")
-        result.keys.add segment.strVal
-        result.indexKeys.add false
-      elif segment.kind == vkInt:
-        result.keys.add segment.intToString
-        result.indexKeys.add true
-      elif segment.kind == vkSymbol:
-        result.keys.add ""
-        result.indexKeys.add false
-        result.children.add analysis.analyzeExpr(segment, bindings)
-      elif segment.kind == vkNode and segment.head.isSym("unquote") and
-          segment.body.len == 1:
-        result.keys.add ""
-        result.indexKeys.add false
-        result.children.add analysis.analyzeExpr(segment.body[0], bindings)
-      else: raise webError(loc, "unsupported web Path segment")
-    return
+    return analysis.analyzeSelector(value.body, bindings, loc, value, expected)
   if name == "new":
     if value.body.len < 1 or value.body[0].kind != vkSymbol or
         not analysis.typeDecls.hasKey(value.body[0].symVal):
@@ -4642,10 +4626,22 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
   if name == "set":
     if value.body.len == 2 and value.body[0].kind == vkNode and
         value.body[0].head.isSym("path"):
-      var pathExpr = analysis.analyzeCall(value.body[0], bindings, nil)
-      let assigned = analysis.analyzeExpr(value.body[1], bindings, pathExpr.typ)
-      return WebExpr(kind: wekSetPath, typ: assigned.typ, loc: loc,
-        keys: pathExpr.keys, children: pathExpr.children & @[assigned])
+      let target = value.body[0]
+      if target.body.len < 2: raise webError(loc, "set requires a nonempty Path")
+      let parts = slashParts(target)
+      for part in parts:
+        if part.kind == vkString and (part.strVal.startsWith(".") or part.strVal.startsWith("?.")):
+          raise webError(loc, "set cannot assign through a message segment")
+      let base = analysis.analyzeExpr(target.body[0], bindings)
+      let selector = analysis.analyzeSelector(parts, bindings, loc)
+      var hint: WebType
+      if parts.len == 1 and not needsPathWalk(target, bindings):
+        if base.typ.kind == wtkList: hint = base.typ.item
+        elif base.typ.kind in {wtkNominal, wtkUnion} and parts[0].kind == vkString:
+          hint = analysis.pathFieldType(base.typ, parts[0].strVal)
+      let assigned = analysis.analyzeExpr(value.body[1], bindings, hint)
+      return WebExpr(kind: wekSetPath, typ: (if expected != nil: expected else: assigned.typ),
+                     loc: loc, children: @[base, selector, assigned])
     if value.body.len != 2 or value.body[0].kind != vkSymbol:
       raise webError(loc, "web set expects a bare binding or slash path and value")
     let bindingName = value.body[0].symVal
@@ -5174,6 +5170,9 @@ proc analyzeExpr(analysis: WebAnalysis, value: Value,
   of vkString:
     result = WebExpr(kind: wekStr, typ: webType(wtkStr), loc: loc,
                      text: value.strVal)
+  of vkRegex:
+    result = pathOp("regex", loc)
+    result.keys = @[value.regexPattern, value.regexFlags]
   of vkFloat:
     result = WebExpr(kind: wekF64, typ: webType(wtkF64), loc: loc,
                      text: $value.floatVal)
@@ -5189,6 +5188,8 @@ proc analyzeExpr(analysis: WebAnalysis, value: Value,
         return analysis.analyzeExpr(desugarPath(value.symVal),
                                     bindings, expected)
 
+    if not bindings.hasKey(value.symVal) and analysis.pathToolName(value) in webPathMarkers:
+      return pathOp("marker:" & analysis.pathToolName(value), loc)
     if bindings.hasKey(value.symVal):
       requireWebBinding(value.symVal, bindings[value.symVal], loc)
       result = WebExpr(kind: wekBinding, typ: bindings[value.symVal].typ, loc: loc,
@@ -5845,6 +5846,9 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
     if form.head.kind != vkSymbol:
       raise webError(loc, "top-level form is outside the web profile")
     if form.head.symVal == "import":
+      if form.isPathImport:
+        analysis.registerPathImport(form, loc)
+        continue
       if result.embedded:
         # A relative path here would name a second file a human has to write
         # and keep in sync, which is exactly the product this form exists to
@@ -6490,6 +6494,8 @@ proc emitMessageResult(emitter: var WebEmitter, body: WebExpr,
     emitter.emitCheckedReturn(returnType, value, label)
   emitter.currentReturnType = previousReturn
 
+include ./web_path_emit
+
 proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
   case expr.kind
   of wekNil: "null"
@@ -6562,7 +6568,8 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
     "new GeneRange(" & emitter.emitExpr(expr.children[0]) & ", " &
       emitter.emitExpr(expr.children[1]) & ", " &
       emitter.emitExpr(expr.children[2]) & ", " &
-      (if expr.boolValue: "true" else: "false") & ")"
+      (if expr.boolValue: "true" else: "false") & ", " &
+      (if expr.startExcluded: "true" else: "false") & ")"
   of wekCall:
     var arguments: seq[string]
     if expr.argumentOrder.len > 0:
@@ -7272,40 +7279,8 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
       for segment in segments:
         current = "$gene_get(" & current & ", " & segment & ")"
       current
-  of wekSelector:
-    let receiver = emitter.temp()
-    let current = emitter.temp()
-    var defaultName = ""
-    if expr.propCount == 1:
-      defaultName = emitter.temp()
-      emitter.line("const " & defaultName & " = " &
-        emitter.emitExpr(expr.children[0]) & ";")
-    var capturedSegments: seq[string]
-    var dynamicIndex = expr.propCount
-    for at, key in expr.keys:
-      if key.len > 0:
-        capturedSegments.add(
-          if at < expr.indexKeys.len and expr.indexKeys[at]: key else: jsString(key))
-      else:
-        let captured = emitter.temp()
-        emitter.line("const " & captured & " = " &
-          emitter.emitExpr(expr.children[dynamicIndex]) & ";")
-        inc dynamicIndex
-        capturedSegments.add captured
-    var statements = "let " & current & " = " & receiver & "; "
-    for segment in capturedSegments:
-      # `$gene_get_raw` answers undefined for a missing step, which is how a
-      # stored nil (a hit) is told apart from a miss for `^strict` and `^default`.
-      statements.add current & " = $gene_get_raw(" & current & ", " & segment & "); "
-      if expr.boolValue:
-        statements.add "if (" & current & " === undefined) throw $gene_path_failure(" & segment & "); "
-      elif defaultName.len > 0:
-        statements.add "if (" & current & " === undefined) return " &
-          defaultName & "; "
-      else:
-        statements.add "if (" & current & " === undefined) return null; "
-    "$gene_path_value((" & receiver & (if emitter.typescript: ": any" else: "") &
-      ") => { " & statements & "return " & current & " === undefined ? null : " & current & "; })"
+  of wekSelector, wekPathOp, wekSetPath:
+    emitter.emitPathExpr(expr)
   of wekMessage:
     if expr.children.len > 0:
       return "$gene_message_value(" & emitter.emitExpr(expr.children[0]) & ")"
@@ -7321,25 +7296,6 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
       "; if (typeof $method !== \"function\") throw new $gene_message_fault(" &
       "{ _msg: \"no applicable message implementation\" }); return $method.call(" & receiver &
       (if args.len > 0: ", " & args.join(", ") else: "") & "); }, " & $expr.typ.requiredCallbackParams & ")"
-  of wekSetPath:
-    var container = emitter.emitExpr(expr.children[0])
-    var dynamicIndex = 1
-    for i in 0 ..< expr.keys.high:
-      let key = expr.keys[i]
-      let segment = if key.len > 0: jsString(key)
-                    else:
-                      let emitted = emitter.emitExpr(expr.children[dynamicIndex])
-                      inc dynamicIndex
-                      emitted
-      container = "$gene_get(" & container & ", " & segment & ")"
-    let lastKey = expr.keys[^1]
-    let lastSegment = if lastKey.len > 0: jsString(lastKey)
-                      else:
-                        let emitted = emitter.emitExpr(expr.children[dynamicIndex])
-                        inc dynamicIndex
-                        emitted
-    "$gene_set(" & container & ", " & lastSegment & ", " &
-      emitter.emitExpr(expr.children[^1]) & ")"
   of wekSend:
     var receiver = emitter.emitExpr(expr.children[0])
     let superSend = receiver == "super"
@@ -7811,6 +7767,8 @@ proc emitFunction(emitter: var WebEmitter, fn: WebFunction) =
   emitter.endWebErrorGuard(fn.checkedErrors, fn.errorTypes, fn.sourceName)
   dec emitter.indent
   emitter.line("}")
+  if fn.generator:
+    emitter.line("Object.defineProperty(" & fn.emittedName & ", Symbol.for(\"gene.generator\"), {value: true});")
   var order, names: seq[string]
   var positional, required = 0
   for param in fn.params:
@@ -8416,7 +8374,9 @@ proc emitValidators(emitter: var WebEmitter, module: WebModule, boundOnly = fals
       dec emitter.indent
       emitter.line("}")
       emitter.line("if (!$gene_ok) $gene_type_error(where, " & jsString(typeName(typ)) & ", value);")
-    if typ.kind == wtkCallback:
+    # A Path already passed its brand check. A plain Fn wrapper would strip
+    # its operations and make the value fail the next Path boundary.
+    if typ.kind == wtkCallback and not typ.isWebPath:
       var callbackParams, checkedParams: seq[string]
       for i, param in typ.params:
         let name = "arg" & $i
@@ -8650,6 +8610,10 @@ proc emitTypeDeclaration(emitter: var WebEmitter, module: WebModule,
     dec emitter.indent
     emitter.line("}")
   for methodDecl in declaration.methods:
+    # A first-class Path carries Gene spelling, not the JS identifier. Use a
+    # cross-module symbol so sends cannot accidentally invoke host properties.
+    emitter.line("[Symbol.for(" & jsString("gene.path.method." & methodDecl.sourceName) &
+      ")]() { return this." & methodDecl.emittedName & "; }")
     var params: seq[string]
     for param in methodDecl.params:
       params.add fixedParamDeclaration(param, emitter.typescript)
@@ -8956,7 +8920,8 @@ proc emitModule(module: WebModule, typescript: bool,
   var needsAsync = false
   var needsDom = false
   var needsMap = false
-  let needsCallable = moduleUsesTypeKind(module, wtkCallable) or
+  let needsPathRuntime = moduleUsesExprKind(module, {wekSelector, wekPathOp, wekSetPath})
+  let needsCallable = needsPathRuntime or moduleUsesTypeKind(module, wtkCallable) or
     moduleExprUsesTypeKind(module, wtkCallable) or
     moduleUsesExprKind(module, {wekCallableCall, wekMessage, wekSelector}) or
     moduleUsesTypeKind(module, wtkStream) or
@@ -8996,7 +8961,7 @@ proc emitModule(module: WebModule, typescript: bool,
   # array never sees. Emitting a bare `a[i]` therefore made the same source mean
   # two different things per backend, with no error on either side.
   let needsIndex =
-    moduleUsesExprKind(module, {wekPath, wekSelector, wekSetPath}) or
+    needsPathRuntime or moduleUsesExprKind(module, {wekPath}) or
     moduleUsesBuiltin(module, ["List/get"]) or
     moduleUsesTypeKind(module, wtkBuffer) or
     moduleExprUsesTypeKind(module, wtkBuffer)
@@ -9008,9 +8973,9 @@ proc emitModule(module: WebModule, typescript: bool,
   for fn in module.functions:
     for param in fn.params:
       if param.named and not param.optional: needsNode = true
-  needsRange = moduleUsesTypeKind(module, wtkRange) or
+  needsRange = needsPathRuntime or moduleUsesTypeKind(module, wtkRange) or
     moduleUsesExprKind(module, {wekRange})
-  needsPath = moduleUsesExprKind(module, {wekPath, wekSelector, wekSetPath}) or
+  needsPath = needsPathRuntime or moduleUsesExprKind(module, {wekPath}) or
     moduleUsesBuiltin(module, ["delete"])
   needsDom = moduleUsesExprKind(module, {wekDomRender})
   let needsDomEvents = moduleUsesExprKind(module, {wekDomListener}) or
@@ -9032,7 +8997,7 @@ proc emitModule(module: WebModule, typescript: bool,
     moduleExprUsesTypeKind(module, wtkPropMap) or needsPath or
     moduleUsesBuiltin(module, ["json/parse", "map_size", "map_empty?",
       "map_map", "map_filter", "map_filter_map", "map_each"])
-  needsStream = moduleUsesTypeKind(module, wtkStream)
+  needsStream = needsPathRuntime or moduleUsesTypeKind(module, wtkStream)
   # Keyed on what the emitted code actually references, not on `fn.async`: a
   # function is async as soon as it calls one, and such a caller may never touch
   # `scope`, `spawn`, `await`, or a `Task` value of its own.
@@ -9283,9 +9248,10 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("constructor(" & rangePublic & "start" & fieldTypes & ", " &
       rangePublic & "stop" & fieldTypes & ", " & rangePublic & "step" &
       fieldTypes & " = 1n, " & rangePublic & "inclusive" &
-      (if typescript: ": boolean" else: "") & " = false) {")
+      (if typescript: ": boolean" else: "") & " = false, " & rangePublic &
+      "startExcluded" & (if typescript: ": boolean" else: "") & " = false) {")
     inc emitter.indent
-    emitter.line("this.start = start; this.stop = stop; this.step = step; this.inclusive = inclusive;")
+    emitter.line("this.start = start; this.stop = stop; this.step = step; this.inclusive = inclusive; this.startExcluded = startExcluded;")
     emitter.line("if (step === 0n) throw new $gene_runtime_range_error(\"range step must not be zero\");")
     dec emitter.indent
     emitter.line("}")
@@ -9293,7 +9259,7 @@ proc emitModule(module: WebModule, typescript: bool,
       (if typescript: ": Generator<bigint>" else: "") & " {")
     inc emitter.indent
     emitter.line("const forward = this.step > 0n;")
-    emitter.line("for (let value = this.start; forward ? (this.inclusive ? value <= this.stop : value < this.stop) : (this.inclusive ? value >= this.stop : value > this.stop); value += this.step) yield value;")
+    emitter.line("for (let value = this.startExcluded ? this.start + this.step : this.start; forward ? (this.inclusive ? value <= this.stop : value < this.stop) : (this.inclusive ? value >= this.stop : value > this.stop); value += this.step) yield value;")
     dec emitter.indent
     emitter.line("}")
     dec emitter.indent
@@ -10183,6 +10149,7 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("}")
     emitter.line()
   if needsCallable: emitter.emitCallableRuntime()
+  if needsPathRuntime: emitter.emitPathRuntime()
   for fn in module.defaultBodies:
     emitter.emitDefaultFactory(module, fn)
   for declaration in module.enums:
@@ -10336,7 +10303,7 @@ proc emitDeclarations(module: WebModule): string =
     result.add "}\n"
   if moduleUsesTypeKind(module, wtkRange):
     result.add "export declare class GeneRange implements Iterable<bigint> {\n"
-    result.add "  constructor(start: bigint, stop: bigint, step?: bigint, inclusive?: boolean);\n"
+    result.add "  constructor(start: bigint, stop: bigint, step?: bigint, inclusive?: boolean, startExcluded?: boolean);\n"
     result.add "  [Symbol.iterator](): Generator<bigint>;\n"
     result.add "}\n"
   if moduleUsesTypeKind(module, wtkStream):
@@ -10814,6 +10781,7 @@ proc loadWebGraph(sourcePath: string,
     var importSpecs: seq[WebImport]
     for i, form in unit.forms:
       if i > 0 and form.kind == vkNode and form.head.isSym("import"):
+        if form.isPathImport: continue
         let loc =
           if unit.locs.hasKey(form.bits): unit.locs[form.bits]
           else: unit.formLocs[i]

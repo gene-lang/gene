@@ -123,6 +123,25 @@ support, such as fexprs, `eval`, actors, channels, and native FFI, instead
 of running it differently. Module-level `var` is rejected too, because
 module state has no initialization order there.
 
+Web Paths support nested reads, `%` keys, guards, message segments and
+in-place writes. A plural Path returns its first complete match. Use `.all`
+to stream every match, and `.has?` to distinguish a miss from a stored `nil`:
+
+```gene
+(mod contacts ^profile web)
+(fn emails [data : Any] : (List Any)
+  (let p /users/!/*/email/?)
+  ($into (p .all data) []))
+```
+
+Here `!` requires `users` before the wildcard, and `?` skips absent emails.
+Missing write parents raise `PathMissing` with `path`, `at` and `found`.
+As on the VM, deletion requires a singular Path. See
+[Names, bindings, and paths](names.md) for the segment and write rules.
+
+Web Regex selectors use JavaScript `RegExp`; use portable patterns rather
+than PCRE-only syntax. Path callbacks run synchronously. Custom VM traversal
+implementations and structural equality of Path values are not portable.
 > **Watch out:** the web profile requires both arithmetic operands to have the
 > same type. `(+ 1 2.5)` runs on the VM, but on the web it needs an explicit
 > `($to_float 1)`.

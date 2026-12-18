@@ -367,9 +367,9 @@
       }
     },
     {
-      "id": "path.message_web_rejected",
+      "id": "path.message_web",
       "source": "(/.size [1 2])",
-      "web_source": "(mod path_message_web_rejected ^profile web) (fn run [] : Int (/.size [1 2]))",
+      "web_source": "(mod path_message_web ^profile web) (fn run [] : Int (/.size [1 2]))",
       "web_export": "run",
       "expected_value": {
         "kind": "int",
@@ -378,9 +378,7 @@
       "expected_error": null,
       "expected_stdout": "",
       "profile": {
-        "status": "rejected",
-        "reason": "Path message dispatch is VM-only",
-        "diagnostic": "portable web Path does not provide message segments"
+        "status": "eligible"
       }
     },
     {
