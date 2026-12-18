@@ -1935,6 +1935,9 @@ suite "vm — literals and self-evaluation":
     ck "(var xs #[2 3]) #[1 xs...]", "#[1 2 3]"
     ck "(var n (quote (pair 2 3))) [1 n... 4]", "[1 2 3 4]"
     ck "(var xs [[2 3]]) [1 xs/0... 4]", "[1 2 3 4]"
+    ck "(let xs [2 3]) ([1 2] => + xs... -> $into [])", "[6 7]"
+    ck "(let a {^b [2 3]}) [(+ a/b...) a/b]", "[5 [2 3]]"
+    ck "(let a {^b [2 3]}) `[1 %a/b... 4]", "[1 2 3 4]"
     ck "[1 [2 3]... 4]", "[1 2 3 4]"
     ck "(var f (fn [x ^scale, ys...] [x scale ys])) " &
        "(f ^scale 9 [1 2]... 3)",
@@ -2105,7 +2108,7 @@ suite "vm — quasiquote templates":
 
   test "nested quasiquote preserves inner splice depth":
     ck "(var xs [1 2]) `(outer `(inner %xs...))",
-       "(outer (quasiquote (inner (unquote (... xs)))))"
+       "(outer (quasiquote (inner (unquote xs...))))"
 
   test "quasiquote rejects scalar splices":
     expect GeneError: discard runStr("(var x 1) `(items %x...)")

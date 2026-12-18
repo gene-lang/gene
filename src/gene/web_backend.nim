@@ -2750,7 +2750,7 @@ proc analyzeCallableInvocation(analysis: WebAnalysis, value: Value,
     elif argument.kind == vkSymbol and argument.symVal.len > 3 and
         argument.symVal.endsWith("..."):
       spread = true
-      argument = newSym(argument.symVal[0 ..< argument.symVal.len - 3])
+      argument = argument.spreadSymbolOperand
     result.patterns.add newBool(spread)
     result.children.add analysis.analyzeExpr(argument, bindings)
     inc i

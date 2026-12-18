@@ -15,7 +15,6 @@ proc isSymbol(value: Value, name: string): bool =
 proc importSelectorPath(value: Value): seq[string] =
   if value.kind == vkSymbol:
     let name = value.symVal
-    # The reader leaves unaliased paths inside vectors as symbols.
     if '/' in name and name != "//" and not name.startsWith("/"):
       return importSelectorPath(desugarPath(name))
     if name.len > 0 and '/' notin name:

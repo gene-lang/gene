@@ -197,7 +197,14 @@ suite "reader — sugars":
                "(type Dog : Animal ^props {})")
   test "message send round-trips": check_read("(x .f a b)", "(x .f a b)")
   test "flipped standalone": check_read("(.f a b)",   "(.f a b)")
-  test "spread":             check_read("x...",         "(... x)")
+  test "paths and suffixed symbols have the same shape in every container":
+    check read("xs...").kind == vkSymbol
+    check_read("xs...", "xs...")
+    check_read("(f a/b xs...)", "(f (path a b) xs...)")
+    check_read("[a/b xs...]", "[(path a b) xs...]")
+    check_read("#[a/b xs...]", "#[(path a b) xs...]")
+    check_read("[a/b... $xs...]", "[a/b... $xs...]")
+    check_read("(quote [a/b xs...])", "(quote [(path a b) xs...])")
   test "prop and meta flags consume no values":
     check_read("(x ^^!ready @@generated nil)",
                "(x @@generated ^^\"!ready\" nil)")
@@ -266,7 +273,7 @@ suite "reader — dot message descriptors":
   test "neighboring dot syntax remains distinct":
     check_read(".5", ".5")
     check_read("foo.bar", "foo.bar")
-    check_read("x...", "(... x)")
+    check_read("x...", "x...")
   test "value pipeline syntax is preserved":
     check_read("(a -> f c)", "(a -> f c)")
     check_read("#(a -> f @trace 1)", "#(a -> f @trace 1)")
@@ -342,7 +349,7 @@ suite "reader — unquote":
       check formatSource(formatted) == formatted
 
   test "vectors preserve unquote and splice syntax":
-    check_read("[%x %xs... 9]", "[(unquote x) (unquote (... xs)) 9]")
+    check_read("[%x %xs... 9]", "[(unquote x) (unquote xs...) 9]")
     check_read("#[%x]", "#[(unquote x)]")
     check_read("(quote [% x])", "(quote [(unquote x)])")
     check_read("[%data/key]", "[(unquote (path data key))]")

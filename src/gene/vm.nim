@@ -13258,20 +13258,13 @@ proc isSymbolP(v: Value, name: string): bool =
   v.kind == vkSymbol and v.symVal == name
 
 proc isRestPattern(p: Value): bool =
-  ## `xs...` has two shapes, because the reader gives it two: inside a list
-  ## literal it stays the symbol `xs...`, and everywhere else it reads as the
-  ## spread node `(... xs)` (`reader.nim` `tkSymbol`, `inList`). A pattern must
-  ## accept both, or `(f xs...)` and `(List xs...)` silently take
-  ## `matchSequence`'s exact-arity path while `[xs...]` works — which is what
-  ## they did.
+  ## Accept both the suffixed symbol `xs...` and an explicit `(... xs)` node.
   if p.kind == vkSymbol:
     return p.symVal.len > 3 and p.symVal.endsWith("...")
   p.kind == vkNode and p.head.isSymbol("...") and p.body.len == 1 and
     p.body[0].kind == vkSymbol
 
 proc restPatternName(p: Value): string =
-  ## The name a rest pattern binds, in either spelling. The spread node already
-  ## carries the bare symbol; only the list-literal form needs the suffix cut.
   if p.kind == vkSymbol: p.symVal[0 .. ^4] else: p.body[0].symVal
 
 proc isTypedPattern(p: Value): bool =

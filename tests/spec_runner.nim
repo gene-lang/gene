@@ -286,7 +286,7 @@ suite "spec — reader surface from design":
     check_read("(import $net/http/[Request])", "(import (path gene net http) [Request])")
     check_read("xs/.size", "xs/.size")
     check_read("(fn f [^server : Http/Server] nil)",
-               "(fn f [^ server : Http/Server] nil)")
+               "(fn f [^ server : (path Http Server)] nil)")
     check_read("(.f a)", "(.f a)")
     check_read("(x; $parse; (|| _ default))",
                "(((x) (path gene parse)) (|| _ default))")
@@ -297,7 +297,7 @@ suite "spec — reader surface from design":
     check_read("%$\"$${self/price}\"", "(unquote ((path gene to_str) \"$\" (path self price)))")
     check_read("`(td %$\"$${self/price}\")",
                "(quasiquote (td (unquote ((path gene to_str) \"$\" (path self price)))))")
-    check_read("`(div %children...)", "(quasiquote (div (unquote (... children))))")
+    check_read("`(div %children...)", "(quasiquote (div (unquote children...)))")
 
   test "datum comments are spacing, not values":
     check readAll("#_ (discarded) (kept)").len == 1
@@ -4293,7 +4293,7 @@ int main(void) {
     check chunk.ffiStructs[0].align == 8
     check chunk.ffiStructs[0].fields.len == 2
     check chunk.ffiStructs[0].fields[0].name == "tv_sec"
-    check chunk.ffiStructs[0].fields[0].typeExpr.print() == "C/Long"
+    check chunk.ffiStructs[0].fields[0].typeExpr.print() == "(path C Long)"
     check chunk.ffiStructs[0].fields[0].hasOffset
     check chunk.ffiStructs[0].fields[0].offset == 0
     check "ffi-structs:" in chunk.disassemble()
@@ -4341,7 +4341,7 @@ int main(void) {
     check chunk.ffiUnions[0].align == 8
     check chunk.ffiUnions[0].fields.len == 2
     check chunk.ffiUnions[0].fields[0].name == "i"
-    check chunk.ffiUnions[0].fields[0].typeExpr.print() == "C/Int"
+    check chunk.ffiUnions[0].fields[0].typeExpr.print() == "(path C Int)"
     check "ffi-unions:" in chunk.disassemble()
     let c = chunk.emitExperimentalC()
     check "typedef struct GeneFfiUnionInfo" in c
@@ -6424,9 +6424,6 @@ suite "spec — implicit self in message bodies from design §10":
     check_eval("[($leaf? ($cell 1)) ($leaf? [($cell 1)])]", "[true false]")
 
   test "a rest pattern binds in node-body position, not only in a list":
-    # The reader gives `xs...` two shapes: the symbol `xs...` inside a list
-    # literal, and the spread node `(... xs)` everywhere else. A pattern has to
-    # accept both, or a node-body rest silently takes the exact-arity path.
     check_eval("[(match (quote (f 1 2 3)) when (f xs...) xs else \"no\") " &
                " (match [1 2 3] when [a xs...] [a xs] else \"no\") " &
                " (match [1 2 3] when (List xs...) xs else \"no\")]",

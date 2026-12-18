@@ -1265,9 +1265,7 @@ proc patternBindsSelf(pattern: Value): bool =
     return false
 
 proc isRestPattern(pat: Value): bool =
-  ## Mirrors `vm.nim`'s: the reader spells `xs...` as the symbol `xs...` inside
-  ## a list literal and as the spread node `(... xs)` everywhere else, so a
-  ## macro-time pattern has to accept both for `(f xs...)` to bind.
+  ## Accept both `xs...` and explicit `(... xs)` patterns, as the VM does.
   if pat.kind == vkSymbol:
     return pat.symVal.len > 3 and pat.symVal.endsWith("...")
   pat.kind == vkNode and pat.head.isSymbol("...") and pat.body.len == 1 and
@@ -2042,8 +2040,8 @@ proc parseParamAdornment(c: Compiler, paramList: Value,
 
 proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
   ## Extract positional and named parameter bindings from an `[a ^name b]`
-  ## vector. The reader preserves vectors as flat tokens, so `^name` appears as
-  ## `^` followed by `name`, and rest params appear as symbols like `xs...`.
+  ## vector. `^name` appears as `^` followed by `name`, and rest parameters
+  ## appear as symbols like `xs...`.
   if paramList.kind != vkList: return
   var defaultContext: ref Compiler
   let items = paramList.listItems
@@ -6767,42 +6765,6 @@ proc ffiTypeLabel(expr: Value): string =
   else:
     $expr.kind
 
-proc ffiAggregateTypeHead(expr: Value): string =
-  case expr.kind
-  of vkSymbol:
-    expr.symVal
-  of vkNode:
-    if expr.head.kind == vkSymbol:
-      expr.head.symVal
-    elif expr.head.kind == vkNode and expr.head.head.isSymbol("path"):
-      literalName(expr.head, "FFI aggregate field type")
-    else:
-      ""
-  else:
-    ""
-
-proc ffiAggregateTypeDescription(expr: Value): string =
-  ffiTypeLabel(expr)
-
-proc validateFfiAggregateFieldType(context, fieldName: string, expr: Value) =
-  const scalarFields = [
-    "C/Int8", "C/UInt8", "C/Int16", "C/UInt16", "C/Int32", "C/UInt32",
-    "C/Int64", "C/UInt64", "C/Char", "C/UChar", "C/Short", "C/UShort",
-    "C/Int", "C/UInt", "C/Long", "C/ULong", "C/Size", "C/PtrDiff",
-    "C/Float", "C/Double", "C/Bool", "C/CStr"
-  ]
-  const pointerFields = [
-    "C/Ptr", "C/NullablePtr", "C/ConstPtr", "C/NullableConstPtr", "C/OwnedPtr"
-  ]
-  let head = ffiAggregateTypeHead(expr)
-  if expr.kind == vkSymbol and head in scalarFields:
-    return
-  if expr.kind == vkNode and head in pointerFields and expr.body.len == 1:
-    return
-  raise newException(GeneError,
-    context & " field '" & fieldName & "' type must be a scalar, C/CStr, " &
-    "or pointer-like ABI type, got " & ffiAggregateTypeDescription(expr))
-
 proc isFfiScalarOrCStrLabel(label: string): bool =
   label in [
     "C/Int8", "C/UInt8", "C/Int16", "C/UInt16", "C/Int32", "C/UInt32",
@@ -6823,6 +6785,14 @@ proc isFfiPointerType(expr: Value): bool =
       "C/Ptr", "C/NullablePtr", "C/ConstPtr", "C/NullableConstPtr",
       "C/OwnedPtr"
     ]
+
+proc validateFfiAggregateFieldType(context, fieldName: string, expr: Value) =
+  let label = ffiTypeLabel(expr)
+  if isFfiScalarOrCStrLabel(label) or isFfiPointerType(expr):
+    return
+  raise newException(GeneError,
+    context & " field '" & fieldName & "' type must be a scalar, C/CStr, " &
+    "or pointer-like ABI type, got " & label)
 
 proc isFfiBufferArgType(expr: Value): bool =
   expr.kind == vkNode and expr.body.len == 1 and
@@ -7519,6 +7489,8 @@ proc quasiSpliceExpr(value: Value, depth: int): tuple[splice: bool, expr: Value]
   if value.body.len != 1:
     raise newException(GeneError, "unquote requires one expression")
   let inner = value.body[0]
+  let operand = inner.spreadSymbolOperand
+  if operand.kind != vkNil: return (true, operand)
   if inner.kind == vkNode and inner.head.isSymbol("..."):
     if inner.body.len != 1:
       raise newException(GeneError, "splice requires one expression")
@@ -8058,8 +8030,8 @@ proc compileMessageValue(c: var Compiler, node: Value) =
 proc valueSpreadExpr(value: Value): tuple[spread: bool, expr: Value] =
   case value.kind
   of vkSymbol:
-    if value.symVal.len > 3 and value.symVal.endsWith("..."):
-      return (true, desugarPath(value.symVal[0..^4]))
+    let operand = value.spreadSymbolOperand
+    if operand.kind != vkNil: return (true, operand)
   of vkNode:
     if value.head.isSymbol("..."):
       if value.props.len != 0 or value.meta.len != 0 or value.body.len != 1:
@@ -8072,28 +8044,15 @@ proc valueSpreadExpr(value: Value): tuple[spread: bool, expr: Value] =
 proc isStandaloneSpreadMarker(value: Value): bool =
   value.kind == vkSymbol and value.symVal == "..."
 
-proc compileEvaluatedListItem(c: var Compiler, item: Value) =
-  if item.kind == vkSymbol and item.symVal != "/" and '/' in item.symVal:
-    compileExpr(c, desugarPath(item.symVal))
-  else:
-    compileExpr(c, item)
-
-proc compileSpreadPart(c: var Compiler, item: Value, forList: bool) =
-  if forList:
-    compileEvaluatedListItem(c, item)
-  else:
-    compileExpr(c, item)
-
 proc compileSpreadValues(c: var Compiler, values: openArray[Value], start: int,
-                         forList: bool, splices: var seq[bool],
-                         hasSplice: var bool) =
+                         splices: var seq[bool], hasSplice: var bool) =
   var i = start
   while i < values.len:
     let item = values[i]
     if item.isStandaloneSpreadMarker:
       raise newException(GeneError, "spread marker requires a preceding value")
     if i + 1 < values.len and values[i + 1].isStandaloneSpreadMarker:
-      compileSpreadPart(c, item, forList)
+      compileExpr(c, item)
       splices.add true
       hasSplice = true
       i += 2
@@ -8104,7 +8063,7 @@ proc compileSpreadValues(c: var Compiler, values: openArray[Value], start: int,
       splices.add true
       hasSplice = true
     else:
-      compileSpreadPart(c, item, forList)
+      compileExpr(c, item)
       splices.add false
     inc i
 
@@ -8132,7 +8091,7 @@ proc compileListValue(c: var Compiler, value: Value) =
   let items = listLiteralItems(value)
   var splices: seq[bool]
   var hasSplice = false
-  compileSpreadValues(c, items, 0, forList = true, splices, hasSplice)
+  compileSpreadValues(c, items, 0, splices, hasSplice)
   if hasSplice:
     let idx = c.chunk.addListBuild(ListBuildProto(splices: splices,
                                                   immutable: value.listImmutable))
@@ -8274,8 +8233,7 @@ proc compileSend(c: var Compiler, node: Value, receiver: Value,
     discard c.emit(opPlaceSendReceiver, names.len)
   var splices = @[false]
   var hasSplice = false
-  compileSpreadValues(c, node.body, argsStart, forList = false, splices,
-                      hasSplice)
+  compileSpreadValues(c, node.body, argsStart, splices, hasSplice)
   if hasSplice:
     let idx = c.chunk.addListBuild(ListBuildProto(splices: splices))
     c.chunk.callSites[c.emit(opCallSplice, idx, names = names,
@@ -8481,7 +8439,7 @@ proc compileCall(c: var Compiler, node: Value, allowSyntax = true,
     compileExpr(c, value)
   var splices: seq[bool]
   var hasSplice = false
-  compileSpreadValues(c, node.body, 0, forList = false, splices, hasSplice)
+  compileSpreadValues(c, node.body, 0, splices, hasSplice)
   if hasSplice:
     let idx = c.chunk.addListBuild(ListBuildProto(splices: splices))
     c.chunk.callSites[c.emit(opCallSplice, idx, names = names,
@@ -8507,7 +8465,7 @@ proc compileNew(c: var Compiler, node: Value) =
     compileExpr(c, value)
   var splices: seq[bool]
   var hasSplice = false
-  compileSpreadValues(c, node.body, 1, forList = false, splices, hasSplice)
+  compileSpreadValues(c, node.body, 1, splices, hasSplice)
   let instruction =
     if hasSplice:
       let listIndex = c.chunk.addListBuild(ListBuildProto(splices: splices))
@@ -9844,7 +9802,7 @@ proc compileType(c: var Compiler, node: Value) =
     for protocolExpr in required.listItems:
       # List items keep glued slash paths as symbols (p/A); desugar like
       # ordinary evaluated list items so namespace-qualified protocols work.
-      compileEvaluatedListItem(c, protocolExpr)
+      compileExpr(c, protocolExpr)
       inc requiredImplCount
   var deriveProtocolCount = 0
   var deriveRequests: seq[Value]
@@ -9856,7 +9814,7 @@ proc compileType(c: var Compiler, node: Value) =
       let protocolExpr = deriveProtocolExpr(request)
       if protocolExpr.kind == vkNil:
         raise newException(GeneError, "type ^derive entries must name protocols")
-      compileEvaluatedListItem(c, protocolExpr)
+      compileExpr(c, protocolExpr)
       deriveRequests.add request
       inc deriveProtocolCount
   if parentExpr.kind != vkNil:
@@ -10191,7 +10149,7 @@ proc compileProtocol(c: var Compiler, node: Value) =
     for parentExpr in parents.listItems:
       # List items keep glued slash paths as symbols (p/A); desugar like
       # ordinary evaluated list items so namespace-qualified parents work.
-      compileEvaluatedListItem(c, parentExpr)
+      compileExpr(c, parentExpr)
       inc parentCount
   # Message names are deliberately not bound in the enclosing scope
   # (archive/docs/spec/protocols.md, OQ-I): messages are reached via their `Protocol:name`
@@ -11036,8 +10994,7 @@ proc compilePreparedPipelineCall(c: var Compiler, stage: PipelineStage,
       plan.bodySplices.add false
     else:
       var hasSplice = false
-      compileSpreadValues(c, @[value], 0, forList = false,
-                          plan.bodySplices, hasSplice)
+      compileSpreadValues(c, @[value], 0, plan.bodySplices, hasSplice)
 
   var callback = c.childCompiler()
   callback.inFunction = true

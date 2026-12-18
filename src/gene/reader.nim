@@ -1255,7 +1255,7 @@ proc next(r: var Reader): Token =
       r.tokens = r.tokens[r.tokIdx - 1 .. ^1]
       r.tokIdx = 1
 
-proc parseForm(r: var Reader, inList = false): Value
+proc parseForm(r: var Reader): Value
 
 proc pushReadContext(r: var Reader, tok: Token) =
   let frame = ReadContextEntry(kind: tok.kind, line: tok.line, col: tok.col)
@@ -1398,7 +1398,7 @@ proc parseList(r: var Reader, closing: TokenKind, immutable = false): Value =
     r.skipDatumComments()
     let k = r.peekKind()
     if k == closing or k == tkEof: break
-    items.add r.parseForm(inList = true)
+    items.add r.parseForm()
   if r.peekKind() == tkEof:
     r.raiseReadIncomplete("unexpected EOF: unclosed '['")
   discard r.next() # consume closing
@@ -1688,6 +1688,16 @@ proc materializeIterateStage*(stage: PipelineStage, receiver: Value,
   let callback = materializeIterateCallback(stage, itemName, immutable)
   materializeIterateDriver(receiver, callback)
 
+proc spreadSymbolOperand*(value: Value): Value =
+  ## Only expression contexts interpret a suffixed symbol as a spread.
+  if value.kind != vkSymbol or value.symVal.len <= 3 or
+      not value.symVal.endsWith("..."):
+    return NIL
+  let name = value.symVal[0 .. ^4]
+  if name.len > 1 and name[0] == '$':
+    return desugarPath("gene/" & name[1 .. ^1])
+  desugarPath(name)
+
 proc isSpreadNode(value: Value): bool =
   value.kind == vkNode and value.head.kind == vkSymbol and
     value.head.symVal == "..." and value.body.len == 1 and
@@ -1709,6 +1719,9 @@ proc hoistIterateStage*(stage: PipelineStage, freshName: proc(): string,
   var lifted: seq[(string, Value)]
 
   proc lift(value: Value): Value =
+    let operand = value.spreadSymbolOperand
+    if operand.kind != vkNil:
+      return newNode(newSym("..."), body = @[lift(operand)])
     if value.isSpreadNode:
       # The spread itself is call syntax, so only its operand is lifted.
       let inner = lift(value.body[0])
@@ -2040,11 +2053,9 @@ proc parseWrapOperand(r: var Reader, marker: Token, label: string): Value =
       tkAt, tkAtAt, tkAtBang, tkColon, tkSemi, tkArrow, tkFatArrow, tkDotDotDot}:
     r.raiseReadErrorAt(r.peek(), "#@ requires " & label &
       "; use parentheses for multiple arguments or named properties")
-  # A wrapper is an ordinary node even inside a flat parameter/list vector.
-  # Its operands use expression parsing, including paths and nested prefixes.
-  r.parseForm(inList = false)
+  r.parseForm()
 
-proc parseForm(r: var Reader, inList = false): Value =
+proc parseForm(r: var Reader): Value =
   r.skipDatumComments()
   let tok = r.next()
   if r.options.maxDepth > 0 and r.parseDepth > r.options.maxDepth:
@@ -2133,19 +2144,13 @@ proc parseForm(r: var Reader, inList = false): Value =
           r.raiseReadErrorAt(following,
             "a value cannot be glued into a path after '/'; bind it and " &
             "splice it (a/%x), or build the path with (Path ...)")
-      if not inList:
-        if lex.endsWith("..."):
-          finish newNode(newSym("..."),
-                         body = @[desugarPath(lex[0..^4], r.sourceName,
-                                              tok.line, tok.col)])
-        finish desugarPath(lex, r.sourceName, tok.line, tok.col)
-      else: finish newSym(lex)
+      # A rest binding, spread, or template splice shares the same spelling.
+      if lex.endsWith("..."): finish newSym(lex)
+      finish desugarPath(lex, r.sourceName, tok.line, tok.col)
   of tkGeneMember:
     # `$x` / `$str/join` select from the `gene` root, which cannot be shadowed.
     if tok.lexeme.endsWith("..."):
-      finish newNode(newSym("..."),
-                     body = @[desugarPath("gene/" & tok.lexeme[0..^4],
-                                          r.sourceName, tok.line, tok.col)])
+      finish newSym("$" & tok.lexeme)
     finish desugarPath("gene/" & tok.lexeme, r.sourceName, tok.line, tok.col)
   of tkWrap:
     let head = r.parseWrapOperand(tok, "a head and an argument")
@@ -2171,7 +2176,7 @@ proc parseForm(r: var Reader, inList = false): Value =
         tok.lexeme & " name must be a simple snake_case symbol")
     let name = newSym(nameTok.lexeme)
     if tok.kind == tkRef:
-      let value = r.parseForm(inList = inList)
+      let value = r.parseForm()
       finish newNode(newSym("#Ref"), body = @[name, value])
     finish newNode(newSym("#Deref"), body = @[name])
   of tkLParen:
@@ -2196,13 +2201,10 @@ proc parseForm(r: var Reader, inList = false): Value =
     r.pushReadContext(tok)
     finish r.parseMap(tkRBrace, immutable = true)
   of tkBacktick:
-    let inner = r.parseForm(inList)
+    let inner = r.parseForm()
     finish newNode(newSym("quasiquote"), body = @[inner])
   of tkPercent:
-    # Unquote has the same syntax shape in templates and pinned patterns,
-    # including inside vectors. Parse its operand outside the flat parameter
-    # token stream so `%xs...` contains the ordinary spread node.
-    let inner = r.parseForm(inList = false)
+    let inner = r.parseForm()
     finish newNode(newSym("unquote"), body = @[inner])
   of tkCaret: finish newSym("^")
   of tkCaretCaret: finish newSym("^^")
@@ -2243,7 +2245,7 @@ proc read*(src: string, sourceName = "",
   r.tokenize()
   r.skipDatumComments()
   if r.peekKind() == tkEof: return NIL
-  return r.parseForm(inList = false)
+  return r.parseForm()
 
 proc readAllWithLocs*(src: string, sourceName = "",
                       options: ReadOptions = ReadOptions()): SourceUnit =
@@ -2254,7 +2256,7 @@ proc readAllWithLocs*(src: string, sourceName = "",
     r.skipDatumComments()
     if r.peekKind() == tkEof: break
     let before = r.peek()
-    let form = r.parseForm(inList = false)
+    let form = r.parseForm()
     result.forms.add form
     result.formLocs.add before.sourceLoc(sourceName)
   result.sourceName = sourceName
