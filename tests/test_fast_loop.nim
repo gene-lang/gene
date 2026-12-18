@@ -44,6 +44,16 @@ const inlineCallLoop = """(fn make [k] (fn [x] (+ x k)))
   total)
 (f 0)"""
 
+const selectedClosureLoop = """(fn make [k]
+  (fn [x] (- (* x (+ k 1)) (+ k (// x 3)))))
+(fn f [handlers]
+  (var sum 0)
+  (for i in [0 1 -1 0 1]
+    (let selected handlers/%i)
+    (set sum (+ sum (selected 5))))
+  sum)
+(f [(make 1) (make 4) (make 7)])"""
+
 const closureBodyLoop = """(fn f []
   (var total 0)
   (for x in [1 2 3]
@@ -411,6 +421,7 @@ const fastLoopPrograms = [
   indexLoop,
   managedForLoop,
   inlineCallLoop,
+  selectedClosureLoop,
   closureBodyLoop,
   builtinSendLoop,
   nestedSendLoop,
@@ -484,6 +495,24 @@ const inlineForPrograms = [
 ]
 
 suite "fastLoop":
+  test "selected closures use the current capture and preserve arithmetic exits":
+    let saved = smallIntClosuresEnabled
+    try:
+      for source in [selectedClosureLoop,
+          """(fn make [k] (fn [x] (* (+ x k) k)))
+             (fn f [hs] (let results [])
+               (for i in [0 1 2 0] (let h hs/%i) (results .push (h 2))) results)
+             (f [(make 3) (make 140737488355327) (make 0.5)])""",
+          """(fn make [k] (fn [x] (// x k)))
+             (fn f [hs] (for i in [0 1] (let h hs/%i) (h 5)))
+             (f [(make 3) (make 0)])"""]:
+        smallIntClosuresEnabled = false
+        let baseline = fastLoopOutcome(source, false)
+        smallIntClosuresEnabled = true
+        check fastLoopOutcome(source, true) == baseline
+    finally:
+      smallIntClosuresEnabled = saved
+
   test "temporary lists can be snapshots but mutable aliases still copy":
     let xs = newList(@[newInt(1)])
     check xs.listIsPrivateSnapshot
@@ -607,6 +636,9 @@ suite "fastLoop":
       let attempts = smallIntClosureAttempts
       check fastLoopOutcome(closure, true) == "300"
       check smallIntClosureAttempts >= attempts + 100
+      let selectedAttempts = smallIntClosureAttempts
+      check fastLoopOutcome(selectedClosureLoop, true) == "83"
+      check smallIntClosureAttempts == selectedAttempts + 5
       # `bump` branches and returns early, so no scopeless body: the first
       # entry misses, and the loop is not entered again.
       let miss = """(fn bump [x] (if (> x 3) (return 10)) (+ x 1))

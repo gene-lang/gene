@@ -9349,10 +9349,13 @@ proc functionForScopeStorage*(v: Value, owner: Scope, binding = false): Value =
     # can carry a scope edge, and each of them has one of these four tags.
     return v
   if v.kind == vkFunction:
-    let capture = v.fnScope
-    if not v.fnHasWeakScope and capture == owner:
+    # The source keeps the capture alive until any clone has acquired it.
+    # Avoid an ORC retain/release for every selected closure binding.
+    let capture {.cursor.} = cast[Scope](v.fnScopeAddr)
+    let weak = v.fnHasWeakScope
+    if not weak and capture == owner:
       return cloneFunctionCapture(v, owner, weak = true, weakable = binding)
-    if v.fnHasWeakScope and capture != owner:
+    if weak and capture != owner:
       # A weak binding is borrowed from its exact owner. Passing/storing that
       # function in a different scope must keep the original capture alive.
       return cloneFunctionCapture(v, capture, weak = false,

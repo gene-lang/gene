@@ -19688,33 +19688,39 @@ proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value
   if not smallIntClosuresEnabled: return NIL
   when defined(geneFastLoopTests): inc smallIntClosureAttempts
   let body {.cursor.} = proto.chunk
-  var values: array[MaxSmallIntLeafInstructions, int64]
-  var top = 0
+  # Keep the current operand in a register. The verifier proves every pop
+  # has a matching push, so the spill stack needs no per-call zero fill.
+  var saved {.noinit.}: array[MaxSmallIntLeafInstructions, int64]
+  var depth = 0
+  var current = 0'i64
+  template load(operand: int64) =
+    saved[depth] = current
+    inc depth
+    current = operand
   for ip in 0 ..< body.instructions.len:
     let inst = addr body.instructions[ip]
     case inst.op
     of opLoadLocal:
-      values[top] = arg.smallIntVal
-      inc top
+      load(arg.smallIntVal)
     of opLoadOuterLocal:
       let slot = inst.intArg
       if slot >= lexical.slots.len or
           not lexical.slotDefined(slot) or not lexical.slots[slot].isSmallInt:
         return NIL
-      values[top] = lexical.slots[slot].smallIntVal
-      inc top
+      load(lexical.slots[slot].smallIntVal)
     of opNativeFast2, opNativeFastConst:
       var rhs: int64
       if inst.op == opNativeFastConst:
         rhs = body.constants[inst.depth].smallIntVal
       else:
-        dec top
-        rhs = values[top]
-      let lhs = values[top - 1]
+        dec depth
+        rhs = current
+        current = saved[depth]
+      let lhs = current
       var val: int64
       case inst.intArg
-      of ord(nfkAdd): val = lhs + rhs
-      of ord(nfkSub): val = lhs - rhs
+      of ord(nfkAdd): val = lhs +% rhs  # 48-bit operands fit in int64
+      of ord(nfkSub): val = lhs -% rhs
       of ord(nfkMul):
         if not checkedMul64(lhs, rhs, val): return NIL
       of ord(nfkRem):
@@ -19722,9 +19728,9 @@ proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value
         val = lhs mod rhs
       else: return NIL
       if not fitsSmallInt(val): return NIL
-      values[top - 1] = val
+      current = val
     of opReturn:
-      return smallIntOf(values[0])
+      return smallIntOf(current)
     else: return NIL
   return NIL
 
@@ -20878,14 +20884,17 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         covMiss(erSelector)
       if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0:
         covMiss(erSelector)
-      let found = readIndexedValue(stack[argsStart], stack[argsStart + 1])
-      let value = materializedModuleRefValue(scope,
-        if found.isMissing: NIL else: found)
-      dec sp
-      discard move stack[sp]
-      dec sp
-      discard move stack[sp]
-      push value
+      # Take ownership once, before dropping the List. No pending module
+      # reference needs materialization under the guard above.
+      if stack[argsStart + 1].isSmallInt:
+        let bits = listIndexBits(stack[argsStart], stack[argsStart + 1])
+        stack[argsStart] = ownedValueFromBits(if bits == MISSING.bits: NIL.bits else: bits)
+        dec sp  # the discarded small Int owns nothing
+      else:
+        let found = readIndexedValue(stack[argsStart], stack[argsStart + 1])
+        stack[argsStart] = if found.isMissing: NIL else: found
+        dec sp
+        discard move stack[sp]
       ip += 2
     of opApplySelectorTop:
       # Reached only by a jump into the middle of a fused read. runLoop runs
@@ -21024,11 +21033,21 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           (value.kind == vkNode and value.head.kind == vkSymbol and
            value.head.symVal == "Path"):
         covMiss(erBindingState)
-      var stored = value
+      # A statement binding consumes its result. Transfer it to the slot
+      # rather than copying it just to pop it, preserving scope conversion
+      # for callables and the original stack value for expression bindings.
+      let drop = ip + 1 < count and chunk.instructions[ip + 1].op == opPop
       if value.kind in {vkFunction, vkProtocolMessage, vkCallableView}:
-        stored = functionForScopeStorage(value, scope, binding = true)
-      scope.slots[slot] = move stored
+        scope.slots[slot] = functionForScopeStorage(value, scope, binding = true)
+      elif drop:
+        scope.slots[slot] = move stack[sp - 1]
+      else:
+        scope.slots[slot] = value
       scope.markSlotDefined(slot)
+      if drop:
+        dec sp
+        discard move stack[sp]
+        inc ip
       inc ip
     of opNativeFast2, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
        opIntLe2, opIntGe2:
