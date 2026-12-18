@@ -13597,10 +13597,11 @@ proc inlineForSnapshot(coll: Value, mapFamily = false): Value {.noinline.} =
   ## opForInlineBegin's item snapshot. Kept out of the dispatch function so the
   ## allocation and its failure paths do not change its code for other loops.
   ##
-  ## An immutable List cannot change under the loop, so it is its own
-  ## snapshot. A mutable one still needs the copy: another task, or an
-  ## equality or index witness run by the body, may change it between items.
-  if not mapFamily and coll.kind == vkList and coll.listImmutable:
+  ## An immutable List or a private temporary (e.g. str/split) can serve as
+  ## its own snapshot. An aliased mutable List still needs the copy: another
+  ## task or the body may change it between items.
+  if not mapFamily and coll.kind == vkList and
+      (coll.listImmutable or coll.listIsPrivateSnapshot):
     return coll
   newList(forItems(coll, mapFamily))
 
@@ -19756,6 +19757,7 @@ when defined(geneFastLoopTests):
     ## Matching stores to a typed scalar slot completed within `fastLoop`.
   var fastLoopIterations*: int
     ## Completed loop iterations (back-edge jumps to the loop head).
+  var fusedMapCounts*, fusedMapFieldUpdates*: int
   var fastLoopNativeCalls*: int
     ## Allowlisted builtin sends `fastLoop` ran without a frame.
 
@@ -19823,6 +19825,115 @@ proc fastSendCall(kind: FastSendKind,
     (true, biMapPutBang(args))
   of fskNone:
     (false, NIL)
+
+when dispatchCacheEnabled:
+  proc tryMapCount(chunk: Chunk, scope: Scope, first: int, receiver: Value,
+                   updated: var Value): bool =
+    ## After resolving builtin Map.put/set, recognize a local key followed by
+    ## (+ (?? (m .get key) default) constant). Only an existing Int can hit,
+    ## so the default arm never runs. The inner get needs its own cache hit.
+    template code(i: int): untyped = chunk.instructions[first + i]
+    if first + 8 >= chunk.instructions.len or
+        code(0).op notin {opLoadLocal, opLoadLocalFast} or
+        code(1).op notin {opSendLocal, opLoadLocal, opLoadLocalFast} or
+        code(2).op != opSend or code(2).intArg != 0 or
+        code(3).op notin {opLoadLocal, opLoadLocalFast} or
+        code(3).intArg != code(0).intArg or
+        code(4).op != opCall2 or code(4).tail or
+        code(5).op != opJumpIfPresentOrPop or code(5).intArg != first + 7 or
+        code(6).op != opPushConst or code(7).op != opNativeFastConst or
+        code(7).intArg notin [ord(nfkAdd), ord(nfkSub)] or
+        code(8).op != opCall or code(8).intArg != 3 or
+        code(8).names.len != 0 or code(8).tail:
+      return false
+    let keySlot = code(0).intArg
+    let mapSlot = code(1).intArg
+    let operand = code(7).depth
+    if keySlot < 0 or keySlot >= scope.slots.len or not scope.slotDefined(keySlot) or
+        mapSlot < 0 or mapSlot >= scope.slots.len or not scope.slotDefined(mapSlot) or
+        scope.slots[mapSlot].bits != receiver.bits or receiver.kind != vkMap or
+        operand < 0 or operand >= chunk.constants.len:
+      return false
+    let get = dispatchCacheLookup(chunk, first + 2, gScalarTypes[vkMap],
+                                  0'u64, scope.scopeDispatchEpoch())
+    if fastSendKind(get) != fskMapGet: return false
+    let key {.cursor.} = scope.slots[keySlot]
+    if key.kind notin {vkString, vkSymbol}: return false
+    receiver.tryAdjustMapInt(keySegmentLookupId("Map/get", key),
+      chunk.constants[operand], code(7).intArg == ord(nfkSub), updated)
+
+  proc tryMapFieldUpdate(chunk: Chunk, scope: Scope, first: int,
+                         receiver: Value, updated: var Value): int =
+    ## (m .set "k" (+ m/k delta)), with +/- and a constant or plain Map
+    ## field as delta. Return the next instruction, or zero without a store.
+    ## Both field owners stay in slots; read the delta before writing even
+    ## when the two owners or keys alias. No general selector or call runs.
+    template code(i: int): untyped = chunk.instructions[first + i]
+    template fieldKey(i: int): int32 =
+      block:
+        if code(i).op != opLoadLocalField or
+            not chunk.instructions.fusedSequenceFollows(first + i, opLoadLocalField):
+          return 0
+        let path = code(i + 1).intArg
+        if path < 0 or path >= chunk.constants.len: return 0
+        plainPathKeyId(chunk.constants[path])
+    template validSlot(s: int): bool =
+      s >= 0 and s < scope.slots.len and scope.slotDefined(s)
+    if first + 5 >= chunk.instructions.len or code(0).op != opPushConst or
+        code(0).intArg < 0 or code(0).intArg >= chunk.constants.len or
+        (scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0):
+      return 0
+    let key {.cursor.} = chunk.constants[code(0).intArg]
+    let id = fieldKey(1)
+    let slot = code(1).intArg
+    if id < 0 or not validSlot(slot) or scope.slots[slot].bits != receiver.bits or
+        key.kind notin {vkString, vkSymbol} or keySegmentLookupId("Map/put", key) != id:
+      return 0
+    var delta: Value
+    var arithmetic = 4
+    case code(4).op
+    of opNativeFastConst:
+      let index = code(4).depth
+      if index < 0 or index >= chunk.constants.len: return 0
+      delta = chunk.constants[index]
+    of opLoadLocalField:
+      if first + 8 >= chunk.instructions.len or code(7).op != opNativeFast2: return 0
+      let otherId = fieldKey(4)
+      let otherSlot = code(4).intArg
+      if otherId < 0 or not validSlot(otherSlot): return 0
+      let other {.cursor.} = scope.slots[otherSlot]
+      if not other.isPropMap: return 0
+      delta = other.mapEntries.getOrDefaultById(otherId, NIL)
+      arithmetic = 7
+    else: return 0
+    let call = arithmetic + 1
+    if code(arithmetic).intArg notin [ord(nfkAdd), ord(nfkSub)] or
+        code(call).op != opCall or code(call).intArg != 3 or
+        code(call).names.len != 0 or code(call).tail: return 0
+    if receiver.tryAdjustMapInt(id, delta, code(arithmetic).intArg == ord(nfkSub), updated):
+      return first + call + 1
+
+  proc tryBorrowedMapSend(native, receiver: Value, args: openArray[uint64],
+                          value: var Value): bool =
+    ## A get cannot invalidate a borrowed field. For put only borrow an
+    ## immediate integer payload: replacing the entry might release the
+    ## source field. Resolve the key before any mutation.
+    if args.len notin {1, 2}: return false
+    let key {.cursor.} = cast[ptr Value](unsafeAddr args[0])[]
+    if key.kind notin {vkString, vkSymbol}: return false
+    case fastSendKind(native)
+    of fskMapGet:
+      if args.len != 1: return false
+      let id = keySegmentLookupId("Map/get", key)
+      value = if id < 0: NIL else: receiver.mapEntries.getOrDefaultById(id, NIL)
+    of fskMapPut:
+      if args.len != 2 or receiver.mapImmutable: return false
+      let item {.cursor.} = cast[ptr Value](unsafeAddr args[1])[]
+      if not item.isSmallInt: return false
+      receiver.putMapEntryById(keySegmentId("Map/put", key), item)
+      value = item
+    else: return false
+    true
 
 const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
   opJump, opJumpIfFalse, opJumpIfFalseOrPop, opJumpIfTrueOrPop,
@@ -20585,6 +20696,24 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       let sendKind = fastSendKind(callee)
       if sendKind != fskNone and
           (scope.moduleRefs == nil or scope.moduleRefs.pendingStructural == 0):
+        when dispatchCacheEnabled and calls:
+          if sendKind == fskMapPut and op == opResolveMessage and fastLoopCallsEnabled:
+            var updated: Value
+            if tryMapCount(chunk, scope, ip + 1, receiver, updated):
+              stack[sp - 1] = updated
+              callsRun += 2
+              when defined(geneFastLoopTests):
+                inc fusedMapCounts
+                fastLoopNativeCalls += 2
+              when defined(geneVmCoverage):
+                if coverageCallsOn():
+                  for at in [ip + 5, ip + 9]:
+                    let site = coverageSiteFor(chunk, at)
+                    if site != nil:
+                      inc site.callAttempts
+                      inc site.callNative
+              ip += 10
+              continue
         let callAt = fusedSendCall(chunk.instructions, ip)
         if callAt > ip and callAt < count and
             not chunk.instructions[callAt].tail:
@@ -24519,6 +24648,17 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   entry.epoch != scope.scopeDispatchEpoch() or
                   contractPending:
                 break cachedBuiltinSend
+              if op == opResolveMessage and receiverKind == vkMap and
+                  inst[].intArg == 0 and instructionBudget <= 0 and evalBudget == nil:
+                let target {.cursor.} = cast[ptr Value](addr entry.calleeBits)[]
+                if fastSendKind(target) == fskMapPut:
+                  var updated: Value
+                  let next = tryMapFieldUpdate(chunk, scope, ip, receiver, updated)
+                  if next != 0:
+                    when defined(geneFastLoopTests): inc fusedMapFieldUpdates
+                    ip = next
+                    spush updated
+                    continue
               if op == opSend:
                 block fusedSend:
                   # The argument loads and the plain call this send was fused
@@ -24596,6 +24736,12 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   let first = ip
                   advanceInPlace(first, tailAt + 1 - first)
                   ip = tailAt + 1
+                  if receiverKind == vkMap and count > 0:
+                    var resultValue: Value
+                    if tryBorrowedMapSend(native, receiver,
+                        args.toOpenArray(0, count - 1), resultValue):
+                      spush resultValue
+                      continue
                   let base = sp
                   spush move(receiver)
                   for i in 0 ..< count:

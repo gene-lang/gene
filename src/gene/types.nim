@@ -5804,6 +5804,13 @@ proc listImmutable*(v: Value): bool =
     raise newException(FieldDefect, "value is not a List")
   cast[ptr GeneList](v.bits and PAYLOAD_MASK).immutable
 
+proc listIsPrivateSnapshot*(v: Value): bool {.inline.} =
+  ## The VM stack owns the only reference to an unpublished List, as for
+  ## a freshly returned split. No alias can mutate it during iteration.
+  if v.tagOf != LIST_TAG: return false
+  let p = cast[ptr GeneList](v.bits and PAYLOAD_MASK)
+  not isSharedFlag(p.shared) and p.refCount == 1
+
 proc mapEntries*(v: Value): lent PropTable =
   if v.tagOf != MAP_TAG:
     raise newException(FieldDefect, "value is not a Map")
@@ -8597,6 +8604,26 @@ proc smallIntSub*(a, b: Value, outValue: var Value): bool {.inline.} =
   if not (a.isSmallInt and b.isSmallInt):
     return false
   smallIntSubKnown(a, b, outValue)
+
+proc tryAdjustMapInt*(v: Value, keyId: int32, delta: Value,
+                      subtract: bool, updated: var Value): bool =
+  ## A read-modify-write of an existing small Int, with one table probe.
+  ## Nothing changes on a miss, including overflow and stored nil: the VM
+  ## can still run the original read, default, arithmetic and write.
+  if v.tagOf != MAP_TAG or keyId < 0 or not delta.isSmallInt: return false
+  let p = cast[ptr GeneMap](v.bits and PAYLOAD_MASK)
+  if p.immutable: return false
+  let i = p.entries.findId(keyId)
+  if i < 0: return false
+  let current {.cursor.} = p.entries.data[i].val
+  if not current.isSmallInt: return false
+  if subtract:
+    if not smallIntSubKnown(current, delta, updated): return false
+  elif not smallIntAddKnown(current, delta, updated): return false
+  noteInertStore(p.inertEpoch, updated)
+  noteTypeProofStore(p)
+  p.entries.data[i].val = updated
+  true
 
 proc intCompare*(a, b: Value): int {.inline.} =
   if a.isSmallInt and b.isSmallInt:

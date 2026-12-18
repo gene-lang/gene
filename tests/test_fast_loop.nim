@@ -75,6 +75,23 @@ const nestedSendLoop = """(fn f [lines]
   total)
 (f ["a b" "a c"])"""
 
+const countWordsLoop = """(fn f [lines]
+  (let counts {^a nil ^b 9})
+  (for line in lines
+    (for word in ($str/split line " ")
+      (counts .set word (+ (?? (counts .get word) 0) 1))))
+  [counts/a counts/b counts/c (counts .get "")])
+(f ["a b c" "a  b c" "a a"])"""
+
+const adjustFieldsLoop = """(fn f [events]
+  (let account {^value 10 ^revision 0})
+  (let alias account)
+  (for event in events
+    (account .put "value" (- alias/value event/amount))
+    (account .set "revision" (+ account/revision 1)))
+  [account/value alias/revision])
+(f [{^amount 2} {^amount 3} {^amount -1}])"""
+
 const mapLiteralLoop = """(fn f [xs]
   (let ms [])
   (for x in xs (ms .push {^v x}))
@@ -397,6 +414,14 @@ const fastLoopPrograms = [
   closureBodyLoop,
   builtinSendLoop,
   nestedSendLoop,
+  countWordsLoop,
+  adjustFieldsLoop,
+  """(fn f [m] (for k in ["a" "a" "b"]
+       (m .put k (+ (?? (m .get k) 0) 1))) m)
+     (f {^a 140737488355326 ^b false})""",
+  """(fn f [m] (for k in ["a" "b" "c"]
+       (m .put k (+ (?? (m .get "a") 0) 1))) m)
+     (f {^a 1 ^b 10 ^c 20})""",
   mapLiteralLoop,
   absentCallLoop,
   partialContinueLoop,
@@ -459,6 +484,40 @@ const inlineForPrograms = [
 ]
 
 suite "fastLoop":
+  test "temporary lists can be snapshots but mutable aliases still copy":
+    let xs = newList(@[newInt(1)])
+    check xs.listIsPrivateSnapshot
+    let owner = newList(@[xs])
+    check not xs.listIsPrivateSnapshot
+    check owner.listItems.len == 1
+    let source = """(fn f [xs] (let alias xs) (let seen [])
+      (for x in xs (seen .push x) (set alias/1 99)) [seen xs]) (f [1 2])"""
+    check fastLoopOutcome(source, true) == "[[1 2] [1 99]]"
+
+  test "integer map adjustments preserve proofs on a miss and retire them on a hit":
+    let m = newMap()
+    let key = propKeyId("count")
+    m.putMapEntryById(key, newInt(140737488355327'i64))
+    m.stampTypeProof(1)
+    var updated: Value
+    check not m.tryAdjustMapInt(key, newInt(1), false, updated)
+    check m.typeProofHit(1)
+    check m.tryAdjustMapInt(key, newInt(1), true, updated)
+    check not m.typeProofHit(1)
+    check updated.intVal == 140737488355326'i64
+    check m.mapEntries.getById(key).intVal == updated.intVal
+    check not newMap(immutable = true).tryAdjustMapInt(key, newInt(1), false, updated)
+
+  test "field arithmetic falls back on mismatched keys, overflow and floats":
+    let source = """(fn f [m]
+      (repeat i in 3
+        (m .put "x" (+ m/y 1))
+        (m .put "y" (+ m/y 1))
+        (m .put "z" (+ m/z 1)))
+      [m/x m/y m/z])
+    (f {^x 0 ^y 140737488355326 ^z 0.5})"""
+    check fastLoopOutcome(source, false) == "[140737488355329 140737488355329 3.5]"
+
   test "every program gives the same result with fastLoop on and off":
     for source in fastLoopPrograms:
       checkpoint source
@@ -599,6 +658,15 @@ suite "fastLoop":
       check fastLoopOutcome(nestedSendLoop, true) ==
         fastLoopOutcome(nestedSendLoop, false)
       check fastLoopNativeCalls >= before + 8
+
+    when not (compileOption("threads") and defined(gcAtomicArc)):
+      test "cached count and field arithmetic hit their guarded paths":
+        let counts = fusedMapCounts
+        check fastLoopOutcome(countWordsLoop, true) == "[4 11 2 1]"
+        check fusedMapCounts > counts
+        let updates = fusedMapFieldUpdates
+        check fastLoopOutcome(adjustFieldsLoop, false) == "[6 3]"
+        check fusedMapFieldUpdates == updates + 4
 
     test "ineligible sends and immutable stores keep runLoop's errors":
       for source in [
