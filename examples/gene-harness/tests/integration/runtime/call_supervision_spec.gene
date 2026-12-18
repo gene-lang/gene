@@ -3,12 +3,37 @@
 (import isolated run_spec test_service ^from "../../support")
 (import close_session_service list_sessions ^from "../../../src/web/session_service")
 (import create_session ^from "../../../src/runtime/sessions")
+(import supervised_call ^from "../../../src/runtime/call_supervision")
 (import cancel_round round_receipt submit_round ^from "../../../src/runtime/round_controller")
 (import row ^from "../../../src/kernel")
 (fn trigger_fn [runtime, name : Str] (/fn (row runtime/h "functions" name)))
 (import contribute ^from "../../../src/kernel")
 (import $net/http/[json listen serve stop])
 (import $net/http_client/request)
+
+(describe "Supervised callback lifetime"
+  (it "releases temporary arguments after successful and failed calls" []
+    (let limits {^timeout_ms 5000 ^max_memory_mb 128})
+    (fn evaluate [rows, reject]
+      (if reject (fail (Error ^_msg "expected failure")))
+      rows/0/value)
+    (fn exercise [reject]
+      (let rows [])
+      (repeat i in 64 (rows .push {^value i}))
+      (let outcome (supervised_call evaluate [rows reject] limits))
+      (match outcome
+        when (TaskOutcome/ok value) ($assert (&& (! reject) (== value 0)))
+        when (TaskOutcome/error error) ($assert (&& reject (== error/.message "expected failure")))
+        else ($assert false ($to_str outcome))))
+    (exercise false)
+    (exercise true)
+    # Only a geneRcStats host reports live objects. Allow incidental maps,
+    # but not even one extra 64-row request retained by a bound call.
+    (let before (/managed_classes ($runtime/gc_stats)))
+    (if ($present? before)
+      (repeat i in 8 (exercise (== (// i 2) 0)))
+      (let after (/managed_classes ($runtime/gc_stats)))
+      ($assert (< (- after/map before/map) 64)))))
 
 (describe "Harness responsiveness"
   (it "serves HTTP and cancels CPU, native callback and process work within the latency bounds" []

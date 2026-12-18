@@ -27,8 +27,10 @@
   (var forwarded ($thaw #[]))
   (for arg in call/.body (forwarded .push arg))
   (if (&& record/inject_context (> forwarded/.size 0)) (forwarded .set 0 record/host_context))
-  (let invoke ($runtime/bind_call ^named call/named record/callable forwarded))
-  (invoke_effect_owner record/scope PluginCallKind/operation invoke []))
+  # Pass the binding directly: keeping it in the scope it captures can
+  # retain the entire forwarded request after the invocation settles.
+  (invoke_effect_owner record/scope PluginCallKind/operation
+    ($runtime/bind_call ^named call/named record/callable forwarded) []))
 
 (fn retain_callback [owner, label : Str, callable,
                      ^host_context host_context = nil, ^inject_context inject_context : Bool = false]

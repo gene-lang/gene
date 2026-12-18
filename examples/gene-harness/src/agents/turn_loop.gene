@@ -474,20 +474,20 @@
             (set stage "history/compact")
             summary_call/text)))
       (set stage "context")
-      (let messages (provider_context runtime session instructions))
-      (let budget {^limit limit ^used count ^remaining (- limit count)})
-      (set stage "participants/request_admitted")
-      (run_turn_phase transaction "request_admitted")
-      (set stage "model/call")
+      # Later response callbacks can keep this turn's scope alive. Drop its
+      # copy of the full conversation as soon as the model call settles.
+      (var messages (provider_context runtime session instructions))
       (let completion
-        (call_model ^selected selected runtime
-          {
-            ^session session
-            ^round round/id
-            ^turn number
-            ^budget budget
-            ^config config
-            ^messages messages}))
+        (try
+          (let budget {^limit limit ^used count ^remaining (- limit count)})
+          (set stage "participants/request_admitted")
+          (run_turn_phase transaction "request_admitted")
+          (set stage "model/call")
+          (call_model ^selected selected runtime
+            {^session session ^round round/id ^turn number
+             ^budget budget ^config config ^messages messages})
+        ensure
+          (set messages nil)))
       (let text completion/text)
       (set stage "response/evaluate")
       (let elided

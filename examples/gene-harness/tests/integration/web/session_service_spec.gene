@@ -238,6 +238,11 @@
             (transcript service/runtime session/id
               {^type "reply" ^round "tail" ^turn number ^text ($to_str number) ^^final}))
           (let latest (snapshot service session/id))
+          ($assert (== (latest/rounds .size) 2))
+          ($assert (== latest/rounds/0/id latest/session/first_request_round))
+          ($assert (== latest/rounds/1/id latest/round/id))
+          (set latest/rounds/0/state "edited")
+          ($assert (== (/state (receipt service session/id round_id)) "done"))
           ($assert latest/has_older)
           ($assert (== latest/records/.size 200))
           ($assert (== latest/session/first_request prompt))

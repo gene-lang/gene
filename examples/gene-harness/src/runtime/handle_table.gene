@@ -12,7 +12,10 @@
     nil)))
 
 (fn lookup_handle [table, token]
-  (find_handle table (fn [record] (same? record/token token))))
+  # Token lookups need no predicate closure over the caller's scope.
+  (table/gate (fn []
+    (for record in table/rows/.get (if (same? record/token token) (return record)))
+    nil)))
 
 (fn intern_handle [table, record, matches]
   (table/gate (fn []

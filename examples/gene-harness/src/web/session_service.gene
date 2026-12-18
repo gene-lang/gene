@@ -207,7 +207,7 @@
   (let state (contribution/value/set_default selection expected))
   {^^ok ^revision state/id ^digest state/digest ^default state/default})
 
-(fn public_session [service, record]
+(fn public_session [service, record, ^rounds rounds = nil]
   (let copy ($thaw ($freeze record)))
   (copy .put "slack_available" (&& ($present? service/runtime/services/values/channels) (sharing_available? service/runtime)))
   (copy .put "revision" ($to_str (?? record/revision 0)))
@@ -216,7 +216,8 @@
     $"round-${($str/slice_bytes ($crypto/sha256 record/id) 0 16)}-1")
   (let loaded (load_session service/runtime/sessions record/id))
   (copy .put "first_request_speaker" "Request")
-  (for round in (/receipts (round_state service/runtime/services/values/controller record/id))
+  (let state (?? rounds (round_state service/runtime/services/values/controller record/id)))
+  (for round in state/receipts
     (if (== round/id copy/first_request_round)
       (copy .put "first_request_speaker" (initiating_label round {}))))
   (let shown (public_round service record/id loaded/round/.get))
@@ -943,16 +944,21 @@
     (set i (+ i 1)))
   (let browser (if console {^records page ^has_older (> start 0)}
     else (conversation_page (project_conversation ordered rounds/receipts) after before history_page_limit)))
+  # Render the same receipt snapshot as the session header. A callback
+  # tail-calling public_round would walk the service graph for every row.
+  (let shown_rounds [])
+  (for round in rounds/receipts
+    (shown_rounds .push (public_round service id round)))
   {
     ^protocol protocol_version
-    ^session (public_session service metadata)
+    ^session (public_session service metadata ^rounds rounds)
     ^records browser/records
     ^reply_cards (reply_card_views service/runtime id browser/records)
     ^before_cursor (?? browser/before_cursor (if page/.empty? "" else (/seq ($first page))))
     ^cursor ($to_str cursor)
     ^preview []
     ^has_older browser/has_older
-    ^rounds ($map rounds/receipts (fn [round] (public_round service id round)))
+    ^rounds shown_rounds
     ^next_command_seq ($to_str commands/next_id)
     ^next_submission_seq ($to_str rounds/next_seq)
     ^round (public_round service id loaded/round/.get)
