@@ -2,11 +2,13 @@
 
 This package currently contains **Milestone 0b** of the Gene formal verification design (`tmp/verification.md`, v0.5 draft — not yet tracked in git; `tmp/` is ignored): pinning actual Gene runtime and reader semantics before extending the Math kernel (Milestone 0a) or formalizing Gene Core (Milestone 1).
 
+[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the restricted kernel extension implemented in the separate Math checkout and the library work still required for Milestones 1 and 2.
+
 See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, including:
 
-- every `Int` arithmetic and comparison path audited in `src/gene/`,
-- the one bounded integer path found (`$range` requires `int64` bounds),
-- the real-Gene scoping divergences from the Core `Block` assumptions (`do`, `if`, `while`, and `repeat` bodies do not create lexical blocks; `while` and `repeat` overwrite outer bindings of the same name),
+- the default-profile `Int` arithmetic and comparison audit,
+- `$range` stays unchanged; verification of range-based loops must prove that both bounds fit signed `int64`,
+- the current Gene scoping rules: `do` shares its enclosing scope, while conditional arms and loop iterations own their local bindings,
 - proposed concrete encodings, the initial operator list, and §18 open-decision status.
 
 ## Running the fixtures

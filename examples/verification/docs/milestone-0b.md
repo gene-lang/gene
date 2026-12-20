@@ -20,35 +20,26 @@ Fixtures live in:
 - [tests/int_arithmetic_spec.gene](../tests/int_arithmetic_spec.gene)
 - [tests/fixtures/int_vectors.gene](../tests/fixtures/int_vectors.gene) (one-time Python 3 oracle vectors per §13.3)
 
-### Major divergences from Core assumptions that the elaborator must enforce
+### Current control-flow scoping
 
-1. **`do` and `if` branches do not create lexical blocks in Gene.**
-   - `(fn [] (do (let x 99)) x)` evaluates to `99`.
-   - `(fn [] (if true (let x 7) else (let x 8)) x)` evaluates to `7`, and `(if true (let x 7) else 0) x` also evaluates to `7`.
-   - `(let x 1) (do (let x 2))` and `(let x 1) (if true (let x 2) else (let x 3))` are compile-time `duplicate binding: x` errors.
-   - `(if false (let x 7) else (let y 8)) x` is a compile-time `undefined symbol: x` error.
-   - **Implication:** Core's `Block` wrapper for `do` and `if` branches is sound only if the elaborator keeps branch-local bindings out of outer scopes (its own lexical scoping already enforces that) and rejects duplicate names that collide with an enclosing binding (which Gene itself rejects here anyway).
+The branch includes `1fda5684`, which changed control-flow scoping after the original audit. The fixtures now check the merged behavior:
 
-2. **`while` and `repeat` bodies do not create lexical blocks in Gene—and they overwrite outer bindings.**
-   - `(fn [] (var i : Int 0) (while (< i 2) (let x (+ i 10)) (set i (+ i 1))) x)` evaluates to `11`.
-   - `(fn [] (let x 100) (var i : Int 0) (while (< i 2) (let x (+ i 1)) (set i (+ i 1))) x)` evaluates to **`2`**, silently overwriting the outer `let x 100`.
-   - `(fn [] (let x 100) (var i : Int 0) (while (< i 2) (var x : Int (+ i 1)) (set i (+ i 1))) x)` also evaluates to **`2`**, and the same holds for `repeat` body bindings (`(fn [] (let x 100) (repeat i in 2 (let x (+ i 1))) x)` evaluates to **`2`**).
-   - `(while (< i 3) (var y : Int 0) (set y (+ y 1)) ...)` resets `y` to `0` on each iteration and leaves `y = 1` visible after the loop.
-   - By contrast, `for` body bindings and `match` arm bindings **are** block-scoped (referencing them after the form is `undefined symbol`), and the loop variable `i` in both `for` and `repeat` is block-scoped and preserves any outer `i`.
-   - **Implication for Milestone 1 / Milestone 3 (soundness requirement):** elaborating `while` or `repeat` bodies as Core `Block`s with fresh `BindingId`s would disagree with actual Gene if a body declares a name already bound outside the loop. Until Gene changes `while`/`repeat` scoping, the elaborator **must reject** any `let` or `var` inside a `while` or `repeat` body that shadows an enclosing binding. (For `for` and `repeat`, the loop index `i` itself is already safe.)
+1. **`do` groups forms without introducing a scope.** `(fn [] (do (let x 99)) x)` returns `99`. Redeclaring an existing name inside `do` is a duplicate binding, just as at the enclosing level. Elaborate statement-position `do` as `Seq`, not `Block`.
+2. **`if` and `match` arms and `while`, `for`, and `repeat` iterations own their bindings.** Locals can shadow an outer name without overwriting it, and are not visible afterward. Each iteration starts with fresh local bindings. A `set` targeting an outer mutable variable still persists. This matches the Core `Block` wrappers; there is no need for an extra loop-body shadowing restriction.
+3. **Loop bounds and indices.** The `for` and `repeat` fixtures check that bounds are evaluated once. Sibling loops can reuse an index name, and a loop index does not overwrite an outer binding of the same name.
+
+### Integer range limit and other differences
 
 3. **`($range a b)` is bounded to signed 64-bit `int64`, not arbitrary-precision `Int`.**
    - `biRange` (`src/gene/vm.nim:5867-5871`) calls `requireInt64` on `start`, `stop`, and `step`, and `Range` stores `int64` (`src/gene/types.nim:5664-5670`).
    - Passing a `BigInt` bound raises `range start/stop expects an Int in int64 range`.
    - `int64` edges (`min64 = -9223372036854775808`, `max64 = 9223372036854775807`) work safely without overflow, including `($range max64 max64)` and `($range max64 min64)` (0 iterations).
-   - `repeat` does **not** use `Range`; it compiles to counter arithmetic with `<`/`>`/`+`/`-` (`src/gene/compiler.nim:8711-8784`) and accepts `BigInt` counts cleanly (verified with `(- min64 1)` running 0 iterations).
-   - **Implication for §13.2:** `for i in ($range a b)` is **not** fault-free over unbounded `MathInt`! Either:
-     - restrict `for` over `$range` with range obligations `-2^63 ≤ a, b ≤ 2^63 - 1` (plus fault behavior if violated), or
-     - keep `for` over `$range` inside an `int64`-bounded sub-fragment (or add a separate loop form / big-int range support in Gene).
+   - `repeat` does **not** use `Range`; `compileRepeatLoop` uses Gene integer comparison and arithmetic. The fixtures check a negative `BigInt` count running zero iterations.
+   - **Decision: leave `$range` unchanged.** Before claiming source-level correctness, prove that both evaluated bounds fit signed `int64` at every reachable range construction. The unbounded Core rewrite alone does not cover out-of-range inputs. For `sum_to`, `n = 2^63 - 1` would fault at construction because its stop is `n + 1`; the specification therefore excludes that input.
 
-4. **Differences the elaborator already rejects (pinned for completeness):**
+4. **Differences excluded by the proposed Core subset:**
    - `set` on a function parameter is allowed in Gene (`(fn [p : Int] (set p (+ p 1)) p)` returns `2`), whereas Core forbids it.
-   - `set` on a loop variable `i` is allowed in Gene: in `for` it does **not** alter the `Range` iterator (though `i` changes for the remainder of that iteration), whereas in `repeat` it **mutates the actual loop counter** (`sr` became `0` instead of `6`). Core forbids assigning `i` in both.
+   - `set` on a visible `for` or `repeat` index changes the binding for the rest of that iteration, not the internal counter or trip count. Core still forbids assignments to either index.
    - `&&` and `||` return an operand rather than coercing to `Bool` (`(&& 1 2)` is `2`, `(|| 1 2)` is `1`). Core requires `Bool` operands.
    - Comparisons chain (`(< 1 2 3)` is `true`, `(!= 5 5 6)` is `true`). Core rejects n-ary comparisons.
    - `if` without `else` returns `nil` when false. Core requires `else`.
@@ -60,13 +51,13 @@ Fixtures live in:
    - `@invariant []` parses as `{^invariant []}` and `@invariant [(<= 0 i) (<= i n)]` parses as a list of unevaluated nodes.
    - Repeated `@` keys keep the last value in the default reader; `$parse/read_all` rejects repeats with `^^reject_duplicate_props`.
    - `$parse/read_all` with `^^locs` writes `source`, `line`, and `col` into `value.meta` and cannot be combined with `^^reject_duplicate_props` or `^max_depth` (`src/gene/stdlib.nim:7140-7145`, `src/gene/vm.nim:5664-5667`). Under design v0.5's "read the four reserved keys, ignore everything else" policy, no reader change is needed.
-   - `@@key` and `@!key` (`src/gene/reader.nim:1839-1842`) parse to the exact same `true` / `false` metadata values as `@key true` / `@key false`, so a spec elaborator inspecting `($meta form)` cannot tell them apart from explicit boolean literals.
+   - `@@key` and `@!key` parse to the same metadata values as `@key true` and `@key false`. Check the parsed value against the annotation's expected type: booleans are valid preconditions and postconditions but are not invariant lists or integer variants.
 
 ---
 
 ## 2. Arbitrary-precision `Int` audit (§13.2)
 
-**Verdict:** For the default (non-web) profile, **all Phase 1 arithmetic and comparison operators (`+`, `-`, `*`, unary `-`, `==`, `!=`, `<`, `<=`, `>`, `>=`) are arbitrary-precision with no silent overflow** across every VM and compiler path audited. The **only** bounded integer path in Phase 1 is **`$range`**, noted above.
+**Verdict:** The audited default-profile VM and compiler paths and boundary fixtures support arbitrary-precision behavior for the Phase 1 `Int` arithmetic and comparison operators. This is an implementation audit, not a proof of overflow freedom. `$range` has the bounded path noted above.
 
 ### Representation (`src/gene/types.nim`)
 
@@ -121,10 +112,10 @@ Recommended concrete encodings for Milestone 1 (to confirm in the Milestone 0a p
 
 | Decision | Milestone 0b status |
 | --- | --- |
-| Annotation key conventions | Pinned: default reader keeps last value; `^^locs` adds `@source`/`@line`/`@col`; `@@key`/`@!key` collapse to `true`/`false`. Still open in §18: `@decreases` / `@modifies`, and whether to reject bare booleans on `@requires`/`@ensures`. |
-| Unknown annotation keys | Resolved in design v0.5 (read 4 reserved keys, ignore all others). Note: §18 should move this row from Open to Decided. |
-| Arbitrary-precision confirmation | **Done.** `+`, `-`, `*`, unary `-`, comparisons, and equality promote cleanly with no overflow. **New gap found:** `$range` bounds are `int64` only; update §2.1 / §13.2 before Milestone 1. |
-| Scoping divergence in `while`/`repeat` | **New gap found.** `while` and `repeat` bodies leak and overwrite outer bindings in Gene; update §4.2 / §13.1 so the elaborator rejects shadowing inside `while`/`repeat` bodies (or update Gene). |
+| Annotation key conventions | The reader uses last-value-wins and adds location metadata with `^^locs`. Validate parsed values, not the spelling of `@@key` / `@!key`. `@decreases` / `@modifies` remain open. |
+| Unknown annotation keys | Resolved in design v0.5: read the four specification keys on the applicable forms and ignore all other metadata. Verifier extraction and spec-hash tests belong to Milestone 3. |
+| Arbitrary-precision confirmation | The audited default-profile arithmetic paths and fixtures support promotion. `$range` stays `int64`-bounded; source-level verification must prove both evaluated bounds fit. |
+| Control-flow scoping | The merged compiler scopes arms and loop iterations. Keep their Core `Block` wrappers; elaborate `do` as `Seq` in the surrounding scope. |
 | Extensionality and axiom policy | Recommended: no extensionality (inductive state + lookup equivalence + `Block` rule over `domain(S)`). Confirm in Milestone 0a. |
 | Semantics encoding | Recommended: rank-indexed `Invoke`. Confirm in Milestone 0a / 1. |
 | Spec language richness | Still open for Milestone 3 (Phase 1 currently uses §2.2 vocabulary plus `result`). |

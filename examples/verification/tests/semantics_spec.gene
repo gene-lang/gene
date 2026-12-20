@@ -55,78 +55,44 @@
     ($assert (== (mutate_param 1) 2)))
 
   (it "shows real-Gene scoping for do, if, match, while, for, and repeat" []
-    # do and if branches do NOT create lexical blocks in Gene:
+    # do groups forms without introducing a scope.
     ($assert (== ((fn [] (do (let x 99)) x)) 99))
-    ($assert (== ((fn [] (if true (let x 7) else (let x 8)) x)) 7))
-    ($assert (== ((fn [] (if false (let x 7) else (let x 8)) x)) 8))
-    ($assert (== ((fn [] (if true (let x 7) else 0) x)) 7))
-
-    # Duplicate binding with an outer let in do or if is a compile error:
     (assert_raises
       (fn [] (eval (quote ((fn [] (let x 1) (do (let x 2)) x))) ^in (env)))
       RuntimeFault)
+
+    # if arms and loop bodies may shadow outer names but do not export declarations.
+    (fn if_shadow [flag : Bool]
+      (let x 100)
+      [(if flag (let x 7) x else (let x 8) x) x])
+    ($assert (== (if_shadow true) [7 100]))
+    ($assert (== (if_shadow false) [8 100]))
     (assert_raises
-      (fn [] (eval (quote ((fn [] (let x 1) (if true (let x 2) else (let x 3)) x))) ^in (env)))
+      (fn [] (eval (quote ((fn [] (if true (let x 7) else (let x 8)) x))) ^in (env)))
+      RuntimeFault)
+    (assert_raises
+      (fn [] (eval (quote ((fn [] (var i : Int 0) (while (< i 2) (let x i) (set i (+ i 1))) x))) ^in (env)))
+      RuntimeFault)
+    (assert_raises
+      (fn [] (eval (quote ((fn [] (repeat i in 2 (let x i)) x))) ^in (env)))
       RuntimeFault)
 
-    # Verify while and repeat leak AND overwrite outer bindings:
-    (let while_leak
-      (fn [] : Int
-        (var i : Int 0)
-        (while (< i 2)
-          (let x (+ i 10))
-          (set i (+ i 1)))
-        x))
-    ($assert (== (while_leak) 11))
+    (fn loop_shadow []
+      (let x 100)
+      (var i : Int 0)
+      (var total : Int 0)
+      (while (< i 3)
+        (var x : Int 0)
+        (set x (+ x 1))
+        (set total (+ total x))
+        (set i (+ i 1)))
+      (repeat i in 2
+        (let x (+ i 1))
+        (set total (+ total x)))
+      [x i total])
+    ($assert (== (loop_shadow) [100 3 6]))
 
-    (let while_overwrite_let
-      (fn [] : Int
-        (let x 100)
-        (var i : Int 0)
-        (while (< i 2)
-          (let x (+ i 1))
-          (set i (+ i 1)))
-        x))
-    ($assert (== (while_overwrite_let) 2))
-
-    (let while_overwrite_var
-      (fn [] : Int
-        (var x : Int 100)
-        (var i : Int 0)
-        (while (< i 2)
-          (let x (+ i 1))
-          (set i (+ i 1)))
-        x))
-    ($assert (== (while_overwrite_var) 2))
-
-    (let while_var_reset
-      (fn [] : (List Int)
-        (var i : Int 0)
-        (var total : Int 0)
-        (while (< i 3)
-          (var y : Int 0)
-          (set y (+ y 1))
-          (set total (+ total y))
-          (set i (+ i 1)))
-        [total y]))
-    ($assert (== (while_var_reset) [3 1]))
-
-    (let repeat_leak
-      (fn [] : Int
-        (repeat i in 2
-          (let x (+ i 10)))
-        x))
-    ($assert (== (repeat_leak) 11))
-
-    (let repeat_overwrite_let
-      (fn [] : Int
-        (let x 100)
-        (repeat i in 2
-          (let x (+ i 1)))
-        x))
-    ($assert (== (repeat_overwrite_let) 2))
-
-    # for and match DO scope body bindings; for/repeat loop vars preserve outer i:
+    # for and match also scope body bindings; for/repeat indices preserve outer i:
     (let for_i_shadow
       (fn [] : Int
         (let i 100)
@@ -205,7 +171,7 @@
     (repeat -5 (set zero (+ zero 1)))
     ($assert (== zero 0))
 
-    # Assigning to loop variable i differs between for and repeat (Core forbids both):
+    # Assigning the visible index does not alter either iterator (Core forbids both writes):
     (var sf : Int 0)
     (var last_f : Int -1)
     (for i in ($range 0 4)
@@ -216,10 +182,13 @@
     ($assert (== last_f 100))
 
     (var sr : Int 0)
+    (var last_r : Int -1)
     (repeat i in 4
       (set sr (+ sr i))
-      (set i 100))
-    ($assert (== sr 0)))
+      (set i 100)
+      (set last_r i))
+    ($assert (== sr 6))
+    ($assert (== last_r 100)))
 
   (it "pins if without else, value-position if, and match behavior" []
     ($assert (== (if true 1) 1))

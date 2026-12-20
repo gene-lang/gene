@@ -23,11 +23,13 @@
     (let r1 (quote (repeat @invariant [(<= 0 i)] i in n (set s (+ s i)))))
     (let r2 (quote (repeat i in n @invariant [(<= 0 i)] (set s (+ s i)))))
     ($assert (== r1 r2))
+    ($assert (== ($meta r1) ($meta r2)))
     ($assert (== ($meta r1) {^invariant [(quote (<= 0 i))]}))
 
     (let g1 (quote (for @invariant [(<= 0 i)] i in ($range 0 n) (set s (+ s i)))))
     (let g2 (quote (for i in ($range 0 n) @invariant [(<= 0 i)] (set s (+ s i)))))
     ($assert (== g1 g2))
+    ($assert (== ($meta g1) ($meta g2)))
     ($assert (== ($meta g1) {^invariant [(quote (<= 0 i))]})))
 
   (it "ignores metadata under == and returns annotations as a map via $meta" []
