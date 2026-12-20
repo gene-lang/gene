@@ -5261,8 +5261,7 @@ suite "spec — bulk buffer moves":
 
 suite "spec — loop body scoping from design (§9)":
   test "a var in a loop body is one declaration run many times":
-    # `for` always worked; `while`, `loop`, and `repeat` share one scope on the
-    # VM and would report the second iteration as a duplicate binding.
+    # Each iteration starts fresh, even when the compiler reuses a slot.
     check_eval("(var i 0) (var acc []) " &
                "(while (< i 3) (var x (* i 2)) (acc .push x) (set i (+ i 1))) " &
                "acc",
@@ -5273,7 +5272,7 @@ suite "spec — loop body scoping from design (§9)":
                "[0 2 4]")
     check_eval("(var acc []) (for i in [0 1 2] (var x (* i 2)) (acc .push x)) acc",
                "[0 2 4]")
-  test "try and ensure bodies retain enclosing loop declarations":
+  test "try and ensure see the current iteration":
     let body = "(var i 0) (var acc []) (var cleaned []) " &
                "(while (< i 3) " &
                "  (try (var x (* i 2)) (acc .push x) " &
@@ -5300,9 +5299,9 @@ suite "spec — loop body scoping from design (§9)":
     check_runtime_error("(fn f [] (var x 1) (var x 2) x) (f)", "duplicate binding")
     check_runtime_error("(var y 1) (var y 2) y", "duplicate binding")
   test "branch shadowing and nested functions keep the strict rule":
-    # Two `var` forms in mutually exclusive branches are not a redeclaration.
-    check_eval("(fn f [c] (if c (var x 1) else (var x 2)) x) [(f true) (f false)]",
-               "[1 2]")
+    # Sibling arms can reuse a local without exporting it or hiding the outer one afterward.
+    check_eval("(fn f [c] (let x 3) [(if c (var x 1) x else (var x 2) x) x]) " &
+               "[(f true) (f false)]", "[[1 3] [2 3]]")
     # A function defined inside a loop starts at loop depth zero, so its own
     # body still rejects a real duplicate.
     check_runtime_error("(var i 0) " &
@@ -7801,20 +7800,20 @@ suite "spec — if_present tests a value and binds it":
                "(if_present x z/b \"p\" else \"a\")]", "[\"p\" \"p\"]")
     check_eval("(var n 0) (fn next [] (set n (+ n 1)) n) [(if_present x (next) x) n]",
                "[1 1]")
-  test "the name belongs to the body; other declarations keep the enclosing scope":
+  test "the binder and other declarations belong to their arm":
     let m = "(let m {^a 1}) "
     check_eval_error(m & "(if_present x m/a x) x", "undefined symbol: x")
     check_eval(m & "(let x \"outer\") [(if_present x m/a x) x]", "[1 \"outer\"]")
     check_eval_error(m & "(if_present x m/zz 1 else x)", "undefined symbol: x")
-    check_eval(m & "(if_present x m/a (let y 5)) y", "5")
-    check_eval(m & "(if_present x m/zz 1 else (let e 7)) e", "7")
+    check_eval_error(m & "(if_present x m/a (let y 5)) y", "undefined symbol: y")
+    check_eval_error(m & "(if_present x m/zz 1 else (let e 7)) e", "undefined symbol: e")
     # The same holds when the body reaches names at run time.
     check_eval("(fn f [m] (if_present x m/a (let z (try (+ x 1) catch Fault 0))) " &
-               "[z (try x catch Fault \"gone\")]) (f {^a 1})", "[2 \"gone\"]")
-    check_eval("(fn f [m] (var t 0) (if_present x m/a " &
-               "(match x when 1 (set t 10) else nil) (let u (+ t x))) [t u]) (f {^a 1})",
+               "[(try z catch Fault nil) (try x catch Fault nil)]) (f {^a 1})", "[nil nil]")
+    check_eval("(fn f [m] (var t 0) (let result (if_present x m/a " &
+               "(match x when 1 (set t 10) else nil) (let u (+ t x)) u)) [t result]) (f {^a 1})",
                "[10 11]")
-    check_eval("(fn f [m] (if_present x m/a (let g (fn [] (+ x 100)))) (g)) (f {^a 1})",
+    check_eval("(fn f [m] (let g (if_present x m/a (fn [] (+ x 100)))) (g)) (f {^a 1})",
                "101")
     check_eval(m & "(if_present a m/a (if_present b m/a (+ a b)))", "2")
     check_eval(m & "(if_present x m/a (if_present x (+ x 1) x))", "2")

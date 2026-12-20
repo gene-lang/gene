@@ -17,7 +17,8 @@ import ./[gir, printer, reader, types]
 # so the strict object decoder needs the format to say so.
 # Static path reads and writes carry a Path constant instead of stack segments.
 # Explicit Path splices now preserve text as keys, including in opMakeSelector.
-const GirArtifactFormat* = 49
+# A named opBlockScope now consumes a binder from the operand stack.
+const GirArtifactFormat* = 50
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.

@@ -1587,12 +1587,13 @@
       "id": "macro.branch_binding_read_profile_limit",
       "source": "(macro choose [] `(do (if true (let x 1)) x)) (let x 9) [(choose) x]",
       "web_source": "(mod macro_branch_binding_read_profile_limit ^profile web) (macro choose [] `(do (if true (let x 1)) x)) (fn run [] : (List Int) (let x 9) [(choose) x])",
+      "web_export": "run",
       "expected_value": {
         "kind": "list",
         "items": [
           {
             "kind": "int",
-            "value": "1"
+            "value": "9"
           },
           {
             "kind": "int",
@@ -1603,9 +1604,7 @@
       "expected_error": null,
       "expected_stdout": "",
       "profile": {
-        "status": "rejected",
-        "reason": "web branch-local storage cannot serve a later enclosing-sequence read",
-        "diagnostic": "only available inside its declaring branch"
+        "status": "eligible"
       }
     },
     {

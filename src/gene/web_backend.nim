@@ -100,6 +100,7 @@ type
     startExcluded: bool       # Range: ^!include_start
     patterns*: seq[Value]
     patternScopes: seq[WebPatternScope]
+    protectedNames: seq[string] # wekTry: locals shared with handlers and cleanup
     params*: seq[WebParam]     # wekLambda: the inline callback's parameters
     defaultFactory*: string
     argumentOrder*: seq[int]  # named-call evaluation order, before slot reordering
@@ -348,7 +349,7 @@ type
     mutable: bool
     scopeId: int
     emittedName: string
-    branchOnly: int # conditional region whose declarations have no outer JS storage
+    branchOnly: bool # short-circuit operand with no enclosing JS storage
 
   WebCallSite = object
     ## One statically resolved call, recorded during the single analysis pass so
@@ -380,8 +381,6 @@ type
     scopeDepth: int
     bindingScopeId: int
     nextBindingScopeId: int
-    branchGroup: int
-    nextBranchGroup: int
     typeDecls: Table[string, WebTypeDecl]
     enumDecls: Table[string, WebEnumDecl]
     protocolDecls: Table[string, WebProtocolDecl]
@@ -418,6 +417,7 @@ type
     typescript: bool
     currentLoc: SourceLoc
     scopeStack: seq[string]
+    protectedNames: HashSet[string] # emitted names already declared outside JS try
     nominalTypes: HashSet[string] # decides node-vs-class patterns
     errorTypes: HashSet[string]   # nominal types implementing Error
     # Enclosing function's declared return type, so `wekReturn` can yield the
@@ -2315,21 +2315,17 @@ proc emittedBinding(name: string, binding: WebBinding): string =
   if binding.emittedName.len > 0: binding.emittedName else: mangleWebName(name)
 
 proc requireWebBinding(name: string, binding: WebBinding, loc: SourceLoc) =
-  if binding.branchOnly != 0:
+  if binding.branchOnly:
     raise webError(loc, "web binding '" & name &
       "' is only available inside its declaring branch")
 
-proc retainBranchNames(bindings: var Table[string, WebBinding],
-                       branch: Table[string, WebBinding], group: int,
-                       ownerScope = -1) =
-  for name, binding in branch:
-    if not bindings.hasKey(name) or
-        binding.scopeId != bindings[name].scopeId or
-        binding.emittedName != bindings[name].emittedName:
-      var hidden = binding
-      hidden.branchOnly = group
-      if ownerScope >= 0: hidden.scopeId = ownerScope
-      bindings[name] = hidden
+template enterBindingScope(analysis: WebAnalysis) =
+  # Distinct JS names keep an initializer (or an earlier closure) looking at
+  # the outer binding, even when the JS declarations share a block.
+  let previous = analysis.bindingScopeId
+  inc analysis.nextBindingScopeId
+  analysis.bindingScopeId = analysis.nextBindingScopeId
+  defer: analysis.bindingScopeId = previous
 
 proc webBindingNames(bindings: Table[string, WebBinding]): Table[string, string] =
   for name, binding in bindings:
@@ -2338,8 +2334,7 @@ proc webBindingNames(bindings: Table[string, WebBinding]): Table[string, string]
 proc declareWebBinding(analysis: WebAnalysis, bindings: var Table[string, WebBinding],
                        name: string, typ: WebType, mutable: bool,
                        loc = SourceLoc()) =
-  if bindings.hasKey(name) and bindings[name].scopeId == analysis.bindingScopeId and
-      not (bindings[name].branchOnly != 0 and bindings[name].branchOnly == analysis.branchGroup):
+  if bindings.hasKey(name) and bindings[name].scopeId == analysis.bindingScopeId:
     raise webError(loc, "duplicate web binding: " & name)
   let base = escapeHostGlobal(mangleWebName(name))
   let emitted = if analysis.bindingScopeId == 0: base
@@ -2367,6 +2362,19 @@ proc analyzeSequence(analysis: WebAnalysis, forms: openArray[Value],
     let itemExpected = if i == forms.high: expected else: nil
     result.children.add analysis.analyzeExpr(form, bindings, itemExpected)
   result.typ = result.children[^1].typ
+
+proc analyzeBlock(analysis: WebAnalysis, forms: openArray[Value],
+                  bindings: Table[string, WebBinding], expected: WebType,
+                  loc: SourceLoc): WebExpr =
+  analysis.enterBindingScope()
+  var inner = copyBindings(bindings)
+  analysis.analyzeSequence(forms, inner, expected, loc)
+
+proc analyzeHeader(analysis: WebAnalysis, form: Value,
+                   bindings: Table[string, WebBinding], expected: WebType = nil): WebExpr =
+  analysis.enterBindingScope()
+  var inner = copyBindings(bindings)
+  analysis.analyzeExpr(form, inner, expected)
 
 proc bindPattern(analysis: WebAnalysis, pattern: Value, targetType: WebType,
                  bindings: var Table[string, WebBinding],
@@ -2415,7 +2423,12 @@ proc bindPattern(analysis: WebAnalysis, pattern: Value, targetType: WebType,
     for i, item in pattern.body:
       let itemType = if i < payloadTypes.len: payloadTypes[i]
                      else: webType(wtkAny)
-      bindPattern(analysis, item, itemType, bindings, mutable)
+      # A node's body uses the same rest binders as a list pattern.
+      if pattern.head.kind == vkSymbol and item.kind == vkSymbol and item.symVal.endsWith("..."):
+        bindPattern(analysis, newSym(item.symVal[0 .. ^4]), webType(wtkList, itemType),
+                    bindings, mutable)
+      else:
+        bindPattern(analysis, item, itemType, bindings, mutable)
     for key, item in pattern.props:
       var fieldType = webType(wtkAny)
       # A symbolic head also matches raw Gene nodes. Only a validated nominal
@@ -4408,12 +4421,21 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       inc i
     if tryForms.len == 0:
       raise webError(loc, "web try requires a body")
+    analysis.enterBindingScope()
     var tryBindings = copyBindings(bindings)
     let tryBody = analysis.analyzeSequence(tryForms, tryBindings, expected, loc)
-    inc analysis.nextBranchGroup
-    retainBranchNames(bindings, tryBindings, analysis.nextBranchGroup)
     result = WebExpr(kind: wekTry, typ: tryBody.typ, loc: loc,
                      children: @[tryBody])
+    # Only the protected body's own declarations are visible to *all* clauses.
+    # Keep the original binding types and mutability; storage starts at nil
+    # in case control leaves before the initializer completes.
+    for _, binding in tryBindings.mpairs:
+      if binding.scopeId == analysis.bindingScopeId and not binding.branchOnly:
+        result.protectedNames.add binding.emittedName
+        # A non-returning initializer leaves a readable nil, not a Never
+        # expression (which would suppress a handler's return entirely).
+        if binding.typ.kind == wtkNever: binding.typ = webType(wtkNil)
+    result.protectedNames.sort()
     while i < value.body.len and value.body[i].isSym("catch"):
       inc i
       if i >= value.body.len:
@@ -4435,7 +4457,8 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
                                         value.body[i].isSym("ensure")):
         catchForms.add value.body[i]
         inc i
-      var catchBindings = copyBindings(bindings)
+      analysis.enterBindingScope()
+      var catchBindings = copyBindings(tryBindings)
       catchBindings[WebCatchErrorBindingName] =
         WebBinding(typ: webType(wtkAny))
       let catchBody = analysis.analyzeSequence(catchForms, catchBindings,
@@ -4452,11 +4475,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
                                         value.body[i].isSym("catch")):
         unwindForms.add value.body[i]
         inc i
-      var unwindBindings = copyBindings(bindings)
-      result.children.add analysis.analyzeSequence(unwindForms,
-        unwindBindings, nil, loc)
-      inc analysis.nextBranchGroup
-      retainBranchNames(bindings, unwindBindings, analysis.nextBranchGroup)
+      result.children.add analysis.analyzeBlock(unwindForms, tryBindings, nil, loc)
       result.keys.add "unwind"
     if i < value.body.len:
       if not value.body[i].isSym("ensure"):
@@ -4473,11 +4492,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
             value.body[i].print())
         ensureForms.add value.body[i]
         inc i
-      var ensureBindings = copyBindings(bindings)
-      result.children.add analysis.analyzeSequence(ensureForms,
-        ensureBindings, nil, loc)
-      inc analysis.nextBranchGroup
-      retainBranchNames(bindings, ensureBindings, analysis.nextBranchGroup)
+      result.children.add analysis.analyzeBlock(ensureForms, tryBindings, nil, loc)
       result.keys.add "ensure"
     return
   if name == "yield":
@@ -4543,10 +4558,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     # Copied, not shared: the body may shadow and rebind freely, and those
     # bindings must not escape into the enclosing scope.
     var inner = copyBindings(bindings)
-    let savedBindingScope = analysis.bindingScopeId
-    inc analysis.nextBindingScopeId
-    analysis.bindingScopeId = analysis.nextBindingScopeId
-    defer: analysis.bindingScopeId = savedBindingScope
+    analysis.enterBindingScope()
     analysis.analyzeParameterBindings(params, inner)
     let savedReturn = analysis.currentReturn
     let savedGeneratorDepth = analysis.generatorDepth
@@ -4586,16 +4598,9 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
   if name == "do":
     let marker = value.props.getOrDefault("macro_result", FALSE)
     if marker.kind == vkBool and marker.boolVal:
-      var inner = copyBindings(bindings)
-      let previous = analysis.bindingScopeId
-      inc analysis.nextBindingScopeId
-      analysis.bindingScopeId = analysis.nextBindingScopeId
-      try:
-        result = analysis.analyzeSequence(value.body, inner, expected, loc)
-        result.boolValue = macroResultNeedsScope(value)
-        return
-      finally:
-        analysis.bindingScopeId = previous
+      result = analysis.analyzeBlock(value.body, bindings, expected, loc)
+      result.boolValue = macroResultNeedsScope(value)
+      return
     return analysis.analyzeSequence(value.body, bindings, expected, loc)
   if name in ["let", "var"]:
     if value.body.len notin [2, 4]:
@@ -4671,43 +4676,20 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
         binder.symVal.endsWith("..."):
       raise webError(loc, "if_present binding must be a plain local name, got " &
         binder.print())
-    let tested = analysis.analyzeExpr(clauses.tested, bindings)
-    let previousBranchGroup = analysis.branchGroup
-    defer: analysis.branchGroup = previousBranchGroup
-    let previousBindingScope = analysis.bindingScopeId
-    defer: analysis.bindingScopeId = previousBindingScope
-    proc analyzeBlock(analysis: WebAnalysis, forms: openArray[Value],
-                      bindings: var Table[string, WebBinding], expected: WebType,
-                      binderName: string, binderType: WebType, loc: SourceLoc):
-                      tuple[expr: WebExpr, emitted: string] =
-      inc analysis.nextBranchGroup
-      let group = analysis.nextBranchGroup
-      analysis.branchGroup = group
-      var blockBindings = copyBindings(bindings)
-      inc analysis.nextBindingScopeId
-      analysis.bindingScopeId = analysis.nextBindingScopeId
-      if binderName.len > 0:
-        analysis.declareWebBinding(blockBindings, binderName, binderType, true, loc)
-        result.emitted = emittedBinding(binderName, blockBindings[binderName])
-      result.expr = analysis.analyzeSequence(forms, blockBindings, expected, loc)
-      if binderName.len > 0:
-        # The binder is the block's own: restore what the name meant outside.
-        if bindings.hasKey(binderName):
-          blockBindings[binderName] = bindings[binderName]
-        else:
-          blockBindings.del(binderName)
-      retainBranchNames(bindings, blockBindings, group)
-    let present = analysis.analyzeBlock(clauses.body, bindings, expected,
-      binder.symVal, withoutAbsent(tested.typ), loc)
-    analysis.bindingScopeId = previousBindingScope
+    let tested = analysis.analyzeHeader(clauses.tested, bindings)
+    analysis.enterBindingScope()
+    var presentBindings = copyBindings(bindings)
+    analysis.declareWebBinding(presentBindings, binder.symVal,
+      withoutAbsent(tested.typ), true, loc)
+    let present = analysis.analyzeSequence(clauses.body, presentBindings, expected, loc)
     let absent =
       if clauses.hasElse:
-        analysis.analyzeBlock(clauses.elseBody, bindings, expected, "", nil, loc).expr
+        analysis.analyzeBlock(clauses.elseBody, bindings, expected, loc)
       else:
         WebExpr(kind: wekNil, typ: webType(wtkNil), loc: loc)
-    return WebExpr(kind: wekIfPresent, typ: unionType(present.expr.typ, absent.typ),
-      loc: loc, text: present.emitted,
-      children: @[tested, present.expr, absent])
+    return WebExpr(kind: wekIfPresent, typ: unionType(present.typ, absent.typ),
+      loc: loc, text: presentBindings[binder.symVal].emittedName,
+      children: @[tested, present, absent])
   if name == "if_yes":
     raise webError(loc,
       "if_yes was removed; use if, which runs every expression of the " &
@@ -4715,46 +4697,26 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
   if name == "if_not":
     if value.body.len < 2:
       raise webError(loc, "web if_not expects a condition and body")
-    let condition = analysis.analyzeExpr(value.body[0], bindings)
-    var branchBindings = copyBindings(bindings)
-    let branch = analysis.analyzeSequence(value.body.toOpenArray(1,
-      value.body.high), branchBindings, expected, loc)
-    inc analysis.nextBranchGroup
-    retainBranchNames(bindings, branchBindings, analysis.nextBranchGroup)
+    let condition = analysis.analyzeHeader(value.body[0], bindings)
+    let branch = analysis.analyzeBlock(value.body.toOpenArray(1,
+      value.body.high), bindings, expected, loc)
     let nilExpr = WebExpr(kind: wekNil, typ: webType(wtkNil), loc: loc)
     return WebExpr(kind: wekIf, typ: unionType(branch.typ, nilExpr.typ),
       loc: loc, children: @[condition, nilExpr, branch])
   if name == "while":
     if value.body.len < 1:
       raise webError(loc, "web while expects a condition")
-    let condition = analysis.analyzeExpr(value.body[0], bindings)
+    let condition = analysis.analyzeHeader(value.body[0], bindings)
     inc analysis.loopDepth
-    var loopBindings = copyBindings(bindings)
-    # A loop body is its own binding scope, as it is for `repeat` and `for`:
-    # the VM lets two loops of one function declare the same name.
-    let previousBindingScope = analysis.bindingScopeId
-    inc analysis.nextBindingScopeId
-    analysis.bindingScopeId = analysis.nextBindingScopeId
-    defer: analysis.bindingScopeId = previousBindingScope
-    var bodyForms: seq[Value]
-    for i in 1 ..< value.body.len: bodyForms.add value.body[i]
-    let body = analysis.analyzeSequence(bodyForms, loopBindings, nil, loc)
+    let body = analysis.analyzeBlock(value.body.toOpenArray(1, value.body.high),
+                                     bindings, nil, loc)
     dec analysis.loopDepth
-    inc analysis.nextBranchGroup
-    retainBranchNames(bindings, loopBindings, analysis.nextBranchGroup, previousBindingScope)
     return WebExpr(kind: wekWhile, typ: webType(wtkNil), loc: loc,
       children: @[condition, body])
   if name == "loop":
     inc analysis.loopDepth
-    var loopBindings = copyBindings(bindings)
-    let previousBindingScope = analysis.bindingScopeId
-    inc analysis.nextBindingScopeId
-    analysis.bindingScopeId = analysis.nextBindingScopeId
-    defer: analysis.bindingScopeId = previousBindingScope
-    let body = analysis.analyzeSequence(value.body, loopBindings, nil, loc)
+    let body = analysis.analyzeBlock(value.body, bindings, nil, loc)
     dec analysis.loopDepth
-    inc analysis.nextBranchGroup
-    retainBranchNames(bindings, loopBindings, analysis.nextBranchGroup, previousBindingScope)
     return WebExpr(kind: wekLoop, typ: webType(wtkNil), loc: loc,
       children: @[body])
   if name == "repeat":
@@ -4766,14 +4728,10 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
         value.body[1].isSym("in"):
       indexName = value.body[0].symVal
       countIndex = 2
-    let count = analysis.analyzeExpr(value.body[countIndex], bindings,
-                                     webType(wtkInt))
+    let count = analysis.analyzeHeader(value.body[countIndex], bindings, webType(wtkInt))
     inc analysis.loopDepth
     var loopBindings = copyBindings(bindings)
-    let previousBindingScope = analysis.bindingScopeId
-    inc analysis.nextBindingScopeId
-    analysis.bindingScopeId = analysis.nextBindingScopeId
-    defer: analysis.bindingScopeId = previousBindingScope
+    analysis.enterBindingScope()
     if indexName.len > 0:
       analysis.declareWebBinding(loopBindings, indexName, webType(wtkInt), false, loc)
     let bodyStart = countIndex + 1
@@ -4781,25 +4739,14 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     for i in bodyStart ..< value.body.len: bodyForms.add value.body[i]
     let body = analysis.analyzeSequence(bodyForms, loopBindings, nil, loc)
     dec analysis.loopDepth
-    inc analysis.nextBranchGroup
-    # The repeat index shadows within the loop only. Capture its emitted name
-    # for the loop header, then restore the enclosing binding (or remove the
-    # introduced name) before retaining body-local diagnostics.
-    var loopIndexEmitted = ""
-    if indexName.len > 0:
-      loopIndexEmitted = emittedBinding(indexName, loopBindings[indexName])
-      if bindings.hasKey(indexName):
-        loopBindings[indexName] = bindings[indexName]
-      else:
-        loopBindings.del(indexName)
-    retainBranchNames(bindings, loopBindings, analysis.nextBranchGroup, previousBindingScope)
+    let loopIndexEmitted = if indexName.len > 0: loopBindings[indexName].emittedName else: ""
     return WebExpr(kind: wekRepeat, typ: webType(wtkNil), loc: loc,
       text: loopIndexEmitted, children: @[count, body])
   if name in ["for", "map_for"]:
     let mapFamily = name == "map_for"
     if value.body.len < 3 or not value.body[1].isSym("in"):
       raise webError(loc, "web " & name & " requires `" & name & " pattern in iterable`")
-    let iterable = analysis.analyzeExpr(value.body[2], bindings)
+    let iterable = analysis.analyzeHeader(value.body[2], bindings)
     if mapFamily:
       if iterable.typ.kind notin {wtkPropMap, wtkMap, wtkNil}:
         raise webError(loc, "web map_for expects a Map or nil, got " &
@@ -4820,10 +4767,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     else: raise webError(loc, "web " & name & " cannot iterate " & typeName(iterable.typ))
     inc analysis.loopDepth
     var loopBindings = copyBindings(bindings)
-    let previousBindingScope = analysis.bindingScopeId
-    inc analysis.nextBindingScopeId
-    analysis.bindingScopeId = analysis.nextBindingScopeId
-    defer: analysis.bindingScopeId = previousBindingScope
+    analysis.enterBindingScope()
     var patternBindings = initTable[string, WebBinding]()
     let pattern = value.body[0]
     var pairParts: seq[Value]
@@ -4850,7 +4794,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     dec analysis.loopDepth
     return WebExpr(kind: wekFor, typ: webType(wtkNil), loc: loc,
       boolValue: mapFamily,
-      text: if value.body[0].kind == vkSymbol:
+      text: if value.body[0].kind == vkSymbol and not value.body[0].isSym("_"):
               emittedBinding(value.body[0].symVal, patternBindings[value.body[0].symVal])
             else: "",
       patterns: @[value.body[0]], children: @[iterable, body],
@@ -4875,15 +4819,13 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     if not split.valid:
       raise webError(loc, "web match " & split.reason)
     let clauses = split.clauses
-    let matched = analysis.analyzeExpr(clauses.value, bindings)
+    let matched = analysis.analyzeHeader(clauses.value, bindings)
     result = WebExpr(kind: wekMatch, loc: loc, children: @[matched])
     var resultType: WebType = nil
     var hasCatchAll = false
     for arm in clauses.arms:
       var armBindings = copyBindings(bindings)
-      let previousBindingScope = analysis.bindingScopeId
-      inc analysis.nextBindingScopeId
-      analysis.bindingScopeId = analysis.nextBindingScopeId
+      analysis.enterBindingScope()
       if arm.header.kind == vkSymbol:
         hasCatchAll = true
       result.patterns.add analysis.normalizeWebPattern(arm.header)
@@ -4893,22 +4835,14 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
                                                expected, loc)
       result.patternScopes.add WebPatternScope(bindings: webBindingNames(armBindings),
         pins: webBindingNames(bindings))
-      analysis.bindingScopeId = previousBindingScope
       result.children.add analyzed
       resultType = if resultType == nil: analyzed.typ
                    else: unionType(resultType, analyzed.typ)
     if clauses.hasElse:
-      var armBindings = copyBindings(bindings)
-      let previousBindingScope = analysis.bindingScopeId
-      inc analysis.nextBindingScopeId
-      analysis.bindingScopeId = analysis.nextBindingScopeId
       result.patterns.add Value()
       result.keys.add "else"
-      let analyzed = analysis.analyzeSequence(clauses.elseBody, armBindings,
-                                               expected, loc)
-      result.patternScopes.add WebPatternScope(bindings: webBindingNames(armBindings),
-        pins: webBindingNames(bindings))
-      analysis.bindingScopeId = previousBindingScope
+      let analyzed = analysis.analyzeBlock(clauses.elseBody, bindings, expected, loc)
+      result.patternScopes.add nil
       result.children.add analyzed
       resultType = if resultType == nil: analyzed.typ
                    else: unionType(resultType, analyzed.typ)
@@ -4947,37 +4881,25 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     if not split.valid:
       raise webError(loc, "web if " & split.reason)
     let clauses = split.clauses
-    let previousBranchGroup = analysis.branchGroup
-    inc analysis.nextBranchGroup
-    let group = analysis.nextBranchGroup
-    analysis.branchGroup = group
-    defer: analysis.branchGroup = previousBranchGroup
     let nilExpr = WebExpr(kind: wekNil, typ: webType(wtkNil), loc: loc)
-    let condition = analysis.analyzeExpr(clauses.condition, bindings)
+    let condition = analysis.analyzeHeader(clauses.condition, bindings)
     if clauses.arms.len == 0:
       if not clauses.hasElse:
         # `(if cond)` only evaluates the condition and yields nil.
         return WebExpr(kind: wekIf, typ: webType(wtkNil), loc: loc,
                        children: @[condition, nilExpr, nilExpr])
-      var elseBindings = copyBindings(bindings)
-      let absent = analysis.analyzeSequence(clauses.elseBody, elseBindings,
-                                            expected, loc)
-      retainBranchNames(bindings, elseBindings, group)
+      let absent = analysis.analyzeBlock(clauses.elseBody, bindings, expected, loc)
       return WebExpr(kind: wekIf, typ: unionType(nilExpr.typ, absent.typ),
                      loc: loc, children: @[condition, nilExpr, absent])
     var no = nilExpr
     if clauses.hasElse:
-      var elseBindings = copyBindings(bindings)
-      no = analysis.analyzeSequence(clauses.elseBody, elseBindings, expected, loc)
-      retainBranchNames(bindings, elseBindings, group)
+      no = analysis.analyzeBlock(clauses.elseBody, bindings, expected, loc)
     for i in countdown(clauses.arms.high, 0):
       let arm = clauses.arms[i]
-      var armBindings = copyBindings(bindings)
       let armCondition =
         if i == 0: condition
-        else: analysis.analyzeExpr(arm.header, armBindings)
-      let yes = analysis.analyzeSequence(arm.body, armBindings, expected, loc)
-      retainBranchNames(bindings, armBindings, group)
+        else: analysis.analyzeHeader(arm.header, bindings)
+      let yes = analysis.analyzeBlock(arm.body, bindings, expected, loc)
       no = WebExpr(kind: wekIf, typ: unionType(yes.typ, no.typ), loc: loc,
                    children: @[armCondition, yes, no])
     return no
@@ -5000,8 +4922,10 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     for i in 1 ..< value.body.len:
       var rightBindings = copyBindings(bindings)
       let right = analysis.analyzeExpr(value.body[i], rightBindings)
-      inc analysis.nextBranchGroup
-      retainBranchNames(bindings, rightBindings, analysis.nextBranchGroup)
+      for name, binding in rightBindings:
+        if not bindings.hasKey(name):
+          bindings[name] = binding
+          bindings[name].branchOnly = true
       let joined = if kind == wekCoalesce:
                      unionType(withoutAbsent(result.typ), right.typ)
                    else: unionType(result.typ, right.typ)
@@ -6230,10 +6154,17 @@ proc directRead(emitter: WebEmitter, expr: WebExpr, base: string,
   of wtkInt: return "$gene_at(" & base & ", Number(" & segments[0] & "))"
   else: return ""
 
+proc bindingTarget(emitter: WebEmitter, name: string, mutable: bool,
+                   typ: WebType = nil): string =
+  if name in emitter.protectedNames: return name
+  result = (if mutable: "let " else: "const ") & name
+  if emitter.typescript and typ != nil: result.add ": " & tsType(typ)
+
 proc emitPattern(emitter: var WebEmitter, pattern: Value, target: string,
-                 declarations: var seq[string], scope: WebPatternScope = nil): string =
+                 declarations: var seq[string], scope: WebPatternScope = nil,
+                 mutable = false): string =
   template recur(p, t, d: untyped): untyped =
-    emitter.emitPattern(p, t, d, scope)
+    emitter.emitPattern(p, t, d, scope, mutable)
   template boundName(name: string): string =
     (if scope != nil and scope.bindings.hasKey(name): scope.bindings[name]
      else: mangleWebName(name))
@@ -6250,8 +6181,8 @@ proc emitPattern(emitter: var WebEmitter, pattern: Value, target: string,
     if pattern.symVal == "_":
       "true"
     else:
-      declarations.add "const " & boundName(pattern.symVal) & " = " &
-        target & ";"
+      declarations.add emitter.bindingTarget(boundName(pattern.symVal), mutable) &
+        " = " & target & ";"
       "true"
   of vkList:
     var tests = @["Array.isArray(" & target & ")"]
@@ -6278,7 +6209,7 @@ proc emitPattern(emitter: var WebEmitter, pattern: Value, target: string,
                                       declarations)
       let restName = items[restIndex].symVal[0 .. ^4]
       if restName != "_":
-        declarations.add "const " & boundName(restName) & " = " &
+        declarations.add emitter.bindingTarget(boundName(restName), mutable) & " = " &
           target & ".slice(" & $restIndex & ", " & target & ".length - " &
           $suffixCount & ");"
       for i in (restIndex + 1) ..< items.len:
@@ -7145,20 +7076,17 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
   of wekBind:
     let value = emitter.emitExpr(expr.children[0])
     if expr.patterns.len == 0:
-      emitter.line((if expr.mutable: "let " else: "const ") & expr.text &
-        (if emitter.typescript: ": " & tsType(expr.typ) else: "") &
-        " = " & value & ";")
+      emitter.line(emitter.bindingTarget(expr.text, expr.mutable, expr.typ) & " = " & value & ";")
       expr.text
     else:
       let target = emitter.temp()
       emitter.line("const " & target & " = " & value & ";")
       var declarations: seq[string]
       let patternScope = if expr.patternScopes.len > 0: expr.patternScopes[0] else: nil
-      let condition = emitter.emitPattern(expr.patterns[0], target, declarations, patternScope)
+      let condition = emitter.emitPattern(expr.patterns[0], target, declarations,
+                                          patternScope, expr.mutable)
       emitter.line("if (!(" & condition & ")) throw $gene_match_failure(" & target & ");")
-      for declaration in declarations:
-        emitter.line(if expr.mutable: "let " & declaration[6 .. ^1]
-                     else: declaration)
+      for declaration in declarations: emitter.line(declaration)
       target
   of wekSet:
     let value = emitter.emitExpr(expr.children[0])
@@ -7185,10 +7113,12 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
   of wekRepeat:
     let count = emitter.temp()
     emitter.line("const " & count & " = " & emitter.emitExpr(expr.children[0]) & ";")
-    let index = if expr.text.len > 0: expr.text else: emitter.temp()
+    let index = emitter.temp()
     emitter.line("for (let " & index & " = 0n; " & index & " < " & count &
       "; " & index & "++) {")
     inc emitter.indent
+    # The web profile's immutable index belongs to this iteration alone.
+    if expr.text.len > 0: emitter.line("const " & expr.text & " = " & index & ";")
     let body = emitter.emitExpr(expr.children[1])
     if expr.children[1].typ.kind != wtkNever: emitter.line("void " & body & ";")
     dec emitter.indent
@@ -7547,6 +7477,11 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
     let hasCleanup = hasEnsure or hasUnwind
     let failed = if hasCleanup: emitter.temp() else: ""
     emitter.line("let " & target & ";")
+    # JS catch/finally cannot see declarations inside try. Allocate the
+    # shared slots here and assign only after each initializer succeeds.
+    for name in expr.protectedNames:
+      emitter.protectedNames.incl name
+      emitter.line("let " & name & (if emitter.typescript: ": any" else: "") & " = null;")
     if hasCleanup:
       emitter.line("let " & failed & " = false;")
       emitter.line("try {")
@@ -7555,6 +7490,7 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
       emitter.line("try {")
       inc emitter.indent
     emitter.line(target & " = " & emitter.emitExpr(expr.children[0]) & ";")
+    for name in expr.protectedNames: emitter.protectedNames.excl name
     if expr.patterns.len > 0:
       dec emitter.indent
       emitter.line("}")

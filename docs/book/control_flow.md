@@ -16,6 +16,8 @@ Most forms that take a body, such as a function or an `if` arm, already
 accept several expressions, so `do` is needed only where exactly one form is
 expected.
 
+`do` groups forms without introducing a scope of its own.
+
 ## if
 
 `if` takes a condition and an arm, and the arm's last value is the result.
@@ -39,6 +41,20 @@ expected.
 - With no `else`, a false condition gives `nil`.
 - Only `false` and `nil` count as false ([Booleans and
   truthiness](values.md#booleans-and-truthiness)).
+
+Declarations in an arm stay in that arm, including in `if_not` and
+`if_present`. The condition has its own scope, too. To keep a result,
+bind the value of the whole `if` or `set` an outer `var`:
+
+```gene runnable
+(let price 10)
+(var total 0)
+(if true
+  (let price (+ price 2))
+  (set total price))
+[price total]
+# [10 12]
+```
 
 Prefer an `elif` chain to an `if` nested in the `else` arm: the chain stays
 at one indentation and reads top to bottom.
@@ -99,6 +115,9 @@ final `else` handles the rest:
 [(number_label 2) (number_label 9)]
 # ["two" "other"]
 ```
+
+Each arm owns its pattern names and the declarations in its body. Neither
+is visible in another arm or after the `match`.
 
 Prefer `match` to a chain of `==` tests on the same value.
 
@@ -192,8 +211,21 @@ squares
 # [0 1 4 9]
 ```
 
-A loop's variable belongs to the loop. It shadows an outer binding of the
-same name only inside the loop, and a later loop may use the name again.
+Each iteration has fresh bindings, including the loop variable and any
+names declared in the body. They shadow outer names only inside the body.
+A function made in one iteration keeps that iteration's bindings:
+
+```gene runnable
+(var readers [])
+(repeat i in 2 (readers .push (fn [] i)))
+[(readers/0) (readers/1)]
+# [0 1]
+```
+
+Declare a `var` before the loop for state shared across iterations.
+On the VM, changing a `repeat` index inside the body does not change the
+trip count. The web profile treats the index as immutable.
+
 A loop is a statement, so its value is `nil`. To build a result, collect it
 in a binding as above, or transform the collection instead
 ([Collections and streams](collections.md)).

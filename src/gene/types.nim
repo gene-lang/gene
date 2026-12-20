@@ -564,7 +564,6 @@ type
     slotTypes*: seq[TypeBinding]
     slotDefinedOverflow*: seq[bool]
     privateSlots*: seq[int] # inline lexical locals are unavailable to name lookup
-    forwardBinder*: string  # ... except this one, the block's own binder
     typeBoundaryToken*: TypeBoundaryToken
     varTypes*: Table[string, TypeBinding]
     impls*: seq[ProtocolImpl]
@@ -608,7 +607,7 @@ type
     annotationSelfType*: Value # lexical type context of the current method body
     extras: ref ScopeExtras # owned only by this scope, allocated on demand
     slotMirror*: bool
-    forwardDefines*: bool   # an if_present block: declarations go to the parent
+    tryLocals*: bool        # an unfinished protected declaration reads as nil
     varsDirty*: bool  # mirrored slot writes pending materialization into vars
     simpleCallScope*: bool
     captureMirror*: bool    # a closure's copy of values from an activation scope
@@ -1502,7 +1501,6 @@ scopeExtraField(actorRestartWindowMs, `actorRestartWindowMs=`)
 scopeExtraField(compilerMacros, `compilerMacros=`)
 scopeExtraField(corePendingTypes, `corePendingTypes=`)
 scopeExtraField(exportExcludedNames, `exportExcludedNames=`)
-scopeExtraField(forwardBinder, `forwardBinder=`)
 scopeExtraField(implAssembly, `implAssembly=`)
 scopeExtraField(implValidationEpoch, `implValidationEpoch=`)
 scopeExtraField(impls, `impls=`)
