@@ -20,7 +20,7 @@ const
   # Every field `scopeExtraField` exposes on `Scope` (types.nim).
   accessors = ["actorFailureStrategy", "actorMaxRestarts",
                "actorRestartWindowMs", "compilerMacros", "corePendingTypes",
-               "exportExcludedNames", "forwardBinder", "implAssembly",
+               "exportExcludedNames", "implAssembly",
                "implValidationEpoch", "impls", "managedBindingPins",
                "ownedActors", "ownedCleanupTasks", "ownedTasks", "privateSlots",
                "requiredImplTypes", "runtimeMacroSlots", "slotDefinedOverflow",

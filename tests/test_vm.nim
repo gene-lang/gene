@@ -1724,6 +1724,76 @@ suite "gir — disassembly":
     ck "(fn f [m] (var n 0) (map_for kv in m (set n (+ n 1))) n) (f {^a 1 ^b 2})", "2"
     ck "(fn f [s] (var n 0) (for c in s (set n (+ n 1))) n) (f \"abc\")", "3"
 
+  test "control bodies own declarations, not writes to outer variables":
+    let source = """
+      (let x 10)
+      (var total 0)
+      (if true (let x (+ x 2)) (set total x) else (let x 3))
+      (if_not false (var x 4) (set total (+ total x)))
+      (while true (let x 5) (set total (+ total x)) (break))
+      (loop (let x 6) (set total (+ total x)) (break))
+      (repeat 2 (let x 1) (set total (+ total x)))
+      (do (let grouped 7))
+      [x total grouped (if (do (let x 20) true) x) (match [2] when [x] x else 0)]
+    """
+    for slots in [true, false]:
+      check run(compileSource(source, useLocalSlots = slots), newGlobalScope()).print() ==
+        "[10 29 7 10 2]"
+    check not compileSource("(fn f [b] (if b (let x 1) x else 0))").disassemble().contains("opBlockScope")
+    check compileSource("(fn f [b] (if b (let x 1) (fn [] x)))").disassemble().contains("opBlockScope")
+
+  test "match chooses storage independently for each arm":
+    let code = compileSource("(match [3] when 1 2 when [x] x else 0)")
+    for chunk in [code, cloneCompiledChunk(code)]:
+      let plan = chunk.matches[0]
+      check plan.clauses[0].borrowScope and plan.elseBorrowsScope
+      check not plan.clauses[1].borrowScope
+      check run(chunk, newGlobalScope()).print() == "3"
+    ck "(fn f [x] (match x when 1 2 else 3)) [(f 1) (f 2)]", "[2 3]"
+
+  test "try declarations remain visible through recovery and cleanup only":
+    ck """
+      (let x 99)
+      (var log [])
+      (try
+        (var x : Int 1)
+        (let y : Int (fail "stop"))
+        (let z 3)
+        catch Error
+          (log .push [x y z])
+          (set x 2)
+          (let z 4)
+        ensure (log .push [x y z]))
+      [log x (try y catch Fault "gone")]
+    """, "[[[1 nil nil] [2 nil nil]] 99 \"gone\"]"
+    ck """
+      (var log [])
+      (try (try (let x 4) (fail "stop") (let y 5)
+        unwind (let x 6) (log .push [x y])
+        ensure (log .push [x y])) catch Error nil)
+      log
+    """, "[[6 nil] [4 nil]]"
+    ck "(var log []) (fn f [] (try (let x 1) (return x) (let y 2) " &
+       "ensure (log .push [x y]))) [(f) log]", "[1 [[1 nil]]]"
+    expect GeneError:
+      discard compileSource("(try (let x 1) ensure (set x 2))")
+
+  test "iteration closures share a mutable local only within the same pass":
+    ck """
+      (var fs [])
+      (repeat i in 2
+        (var n i)
+        (fs .push (fn [] (set n (+ n 1)) n))
+        (fs .push (fn [] n)))
+      [(fs/0) (fs/0) (fs/1) (fs/3) (fs/2)]
+    """, "[1 2 2 1 2]"
+
+  test "a skipped declaration cannot expose the previous iteration's slot":
+    expect GeneError:
+      discard runStr("(repeat i in 2 (&& (== i 0) (let x 9)) (+ x 1))")
+    ck "(fn ^^generator f [] (for n in [1 2] (yield (fn [] n)))) " &
+       "(let stream (f)) (let a (stream .next)) (let b (stream .next)) [(a) (b)]", "[1 2]"
+
   test "a repeat index belongs to its loop, as a for variable does":
     # Two loops in a function or at the top level may reuse an index name.
     ck "(fn f [] (var xs []) (repeat i in 2 (xs .push i)) " &
@@ -1736,14 +1806,13 @@ suite "gir — disassembly":
     ck "(fn f [] (var i 5) (repeat i in 2 (set i (+ i 10))) i) (f)", "5"
     expect GeneError:
       discard compileSource("(fn f [] (let i 1) (repeat i in 2 nil) (set i 3)) (f)")
-    # The name ends with the loop; bindings the body makes keep the
-    # enclosing scope, as in `while`.
+    # The index and declarations made by the body both end with the iteration.
     ck "(fn f [] (repeat i in 2 nil) (try i catch Fault \"unbound\")) (f)",
        "\"unbound\""
-    ck "(fn f [] (repeat i in 2 (var last i)) last) (f)", "1"
-    # Closures keep the index's slot; nested loops nest.
+    ck "(fn f [] (repeat i in 2 (var last i)) (try last catch Fault nil)) (f)", "nil"
+    # A captured index belongs to its iteration.
     ck "(fn f [] (var fs []) (repeat i in 3 (fs .push (fn [] i))) " &
-       "  [((fs .get 0)) ((fs .get 2))]) (f)", "[3 3]"
+       "  [((fs .get 0)) ((fs .get 2))]) (f)", "[0 2]"
     ck "(fn f [] (var t []) (repeat i in 2 (repeat j in 2 (t .push [i j]))) t) (f)",
        "[[0 0] [0 1] [1 0] [1 1]]"
     # A body that reaches names at run time keeps the index visible by name.
@@ -1753,9 +1822,8 @@ suite "gir — disassembly":
        "[0 1]"
     ck "(fn f [] (var t []) (repeat i in 2 (t .push (eval (quote i) ^in (env)))) t) (f)",
        "[0 1]"
-    expect GeneError:
-      discard compileSource("(fn f [] (let i 9) (repeat i in 2 (try i catch Fault nil))) (f)")
-    # Name-resolved code (the REPL, eval) rebinds the index.
+    ck "(fn f [] (let i 9) (repeat i in 2 (try i catch Fault nil)) i) (f)", "9"
+    # Name-resolved code (the REPL, eval) also isolates the index.
     let scope = newGlobalScope()
     discard run(compileSource("(var xs []) (repeat i in 2 (xs .push i))",
       useLocalSlots = false), scope)
@@ -1787,7 +1855,7 @@ suite "gir — disassembly":
           check i + 1 < chunk.instructions.len
           check chunk.instructions[i + 1].op == opPop
           sawLimit = true
-      of opDefineLocal:
+        # The visible index is initialized on each iteration, not just once.
         if inst.name.endsWith(":i"):
           check i + 1 < chunk.instructions.len
           check chunk.instructions[i + 1].op == opPop
@@ -1799,7 +1867,7 @@ suite "gir — disassembly":
   test "an inlined for starts each item without the body's bindings":
     # A frame loop runs each item in a fresh scope, so a binding the body made
     # for one item is undefined for the next, after a continue, and on the
-    # loop's next run; an outer binding of the same name stays hidden.
+    # loop's next run. Outside an if arm, the outer binding wins.
     let dump = compileSource(
       "(fn f [] (var t 0) (for x in [1 2] (if (== x 1) (let y 10)) " &
       "  (set t (+ t y))) t)").disassemble()
@@ -1829,7 +1897,7 @@ suite "gir — disassembly":
        " (try (m) catch Fault $err/.message) (try (n) catch Fault $err/.message) " &
        " (try (s) catch Fault $err/.message)]",
        "[\"undefined symbol: y\" \"undefined symbol: y\" " &
-       "\"undefined symbol: y\" \"undefined symbol: y\" " &
+       "2 \"undefined symbol: y\" " &
        "\"undefined symbol: p\" \"undefined symbol: w\" " &
        "\"set of undefined symbol: y\"]"
     # A binding each item makes before using it still works on every item.
@@ -2223,10 +2291,10 @@ suite "vm — macros":
       check "defined at runtime_macro.gene:2" in error.msg
     check failed
 
-  test "runtime macros preserve loop and shared-scope binding lifetimes":
+  test "runtime macros preserve per-iteration binding lifetimes":
     ck "(var saved []) (repeat n in 3 (macro m [] n) " &
        "(saved .push (fn [] (m)))) [(saved/0) (saved/1) (saved/2)]",
-       "[3 3 3]"
+       "[0 1 2]"
     ck "(var saved []) (repeat n in 3 (do ^^macro_result (let value n) " &
        "(macro m [] value) (saved .push (fn [] (m))))) " &
        "[(saved/0) (saved/1) (saved/2)]",
@@ -2955,8 +3023,9 @@ suite "vm — special forms":
        "     ((outer)) " &
        "catch TypeFault $err/where)",
        "\"set 'x'\""
-  test "slotted conditional locals remain undefined when not executed":
-    ck "((fn [flag] (if flag (var x 1) else nil) x) true)", "1"
+  test "conditional locals never escape the selected arm":
+    expect GeneError:
+      discard runStr("((fn [flag] (if flag (var x 1) else nil) x) true)")
     expect GeneError:
       discard runStr("((fn [flag] (if flag (var x 1) else nil) x) false)")
   test "set on an undefined name raises":
@@ -2966,6 +3035,7 @@ suite "vm — special forms":
   test "duplicate bindings in one scope are rejected":
     expect GeneError: discard runStr("(var x 1) (var x 2)")
     expect GeneError: discard runStr("(fn f [] 1) (fn f [] 2)")
+    expect GeneError: discard runStr("(repeat 1 (var x 1) (var x 2))")
     ck "(var x 1) (set x 2) x", "2"
 
 suite "vm — functions and closures":
@@ -3009,21 +3079,20 @@ suite "vm — functions and closures":
        "(run)", "10"
 
   test "a pooled call scope a closure falls back on outlives its activation":
-    # `x` is bound on one branch only. A closure made while it is unbound
-    # captures the pooled call scope by reference, so that activation keeps
-    # its scope instead of recycling it for the next call.
-    let src = "(fn f [c n] (if c (var x 1) else nil) (fn [] (if c x else n))) "
+    # Short-circuiting can skip a declaration in the same lexical body.
+    # When x is unbound, the closure must retain the pooled activation.
+    let src = "(fn f [c n] (&& c (var x 1)) (fn [] (if c x else n))) "
     check compileSource(src).functions[0].poolCallScope
     ck src & "(var g (f false 5)) (f false 6) (f true 7) [(g) ((f true 8))]",
        "[5 1]"
     ck src & "(fn run [] (var g (f false 5)) (f false 6) (g)) (run)", "5"
     # A native-invoked call releases its pooled scope itself.
-    ck "(var gs ([0 5 6] .map (fn [n] (if (== n 0) (var x 1) else nil) " &
+    ck "(var gs ([0 5 6] .map (fn [n] (&& (== n 0) (var x 1)) " &
        "  (fn [] (if (== n 0) x else n))))) [(gs/0) (gs/1) (gs/2)]",
        "[1 5 6]"
     # A tail call from the activation that now holds its scope.
     ck "(var saved nil) (fn retain [f] (set saved f) 0) " &
-       "(fn f [c n] (if c (var x 1) else nil) (retain (fn [] (if c x else n)))) " &
+       "(fn f [c n] (&& c (var x 1)) (retain (fn [] (if c x else n)))) " &
        "(f false 5) (f false 6) (saved)", "6"
 
   test "capture plans copy only bindings that are never rebound":

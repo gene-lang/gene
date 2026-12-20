@@ -2305,6 +2305,9 @@ proc syncSlot(scope: Scope, name: string, v: Value) =
 proc loadSlot(scope: Scope, index: int, name: string): Value =
   scope.checkSlot(index, name)
   if not scope.slotDefined(index):
+    # Keep the defined bit clear: an interrupted initializer did not store
+    # a value or establish a type contract, even though cleanup can read it.
+    if scope.tryLocals: return NIL
     raiseUndefinedSymbol(name)
   scope.slots[index]
 
@@ -2390,6 +2393,7 @@ proc lookup*(scope: Scope, name: string): Value =
     if slot >= 0:
       if s.slotDefined(slot):
         return s.slots[slot]
+      if s.tryLocals: return NIL
       raiseUndefinedSymbol(name)
     # A table probe hashes the name before it can notice the table is empty,
     # and an activation scope between the use and its module holds neither.
@@ -2418,6 +2422,9 @@ proc lookupOptional*(scope: Scope, name: string, value: var Value): bool =
     if slot >= 0:
       if s.slotDefined(slot):
         value = s.slots[slot]
+        return true
+      if s.tryLocals:
+        value = NIL
         return true
       return false
     if s.vars.len == 0 and s.wildcardFallbacks.len == 0:
@@ -2450,7 +2457,7 @@ proc nameResolvable(scope: Scope, name: string): bool =
   while s != nil:
     let slot = s.slotIndex(name)
     if slot >= 0:
-      return s.slotDefined(slot)
+      return s.slotDefined(slot) or s.tryLocals
     if s.vars.hasKey(name):
       return true
     if s.wildcardFallbacks.hasKey(name):
@@ -2472,10 +2479,6 @@ proc addWildcardFallback(scope: Scope, name: string, value: Value,
     scope.touchNames()
 
 proc define*(scope: Scope, name: string, v: Value) =
-  if scope.forwardDefines and name != scope.forwardBinder:
-    # An if_present body keeps its bindings in the enclosing scope.
-    scope.parent.define(name, v)
-    return
   if scope.storeNamedSlot(name, v, requireExisting = false):
     return
   if scope.vars.hasKey(name):
@@ -2492,9 +2495,6 @@ proc redefine*(scope: Scope, name: string, v: Value) =
   ## compiler paths reach this, so a genuine redeclaration outside a loop still
   ## errors. The mirrored-slot case has to permit it too — a name that reached a
   ## slot is the same binding, not a second one.
-  if scope.forwardDefines and name != scope.forwardBinder:
-    scope.parent.redefine(name, v)
-    return
   if scope.storeNamedSlot(name, v, requireExisting = false,
                           permitRedefine = true):
     return
@@ -18335,8 +18335,10 @@ proc cloneSuperChunk(chunk: Chunk, owner: FunctionProto,
     var clauses: seq[MatchClause]
     for clause in match.clauses:
       clauses.add MatchClause(pattern: clause.pattern,
+        borrowScope: clause.borrowScope,
         body: cloneSuperChunk(clause.body, childOwner(clause.body), cloned))
     result.matches[i] = MatchProto(clauses: clauses, tailResult: match.tailResult,
+      elseBorrowsScope: match.elseBorrowsScope,
       elseBody: cloneSuperChunk(match.elseBody, childOwner(match.elseBody), cloned))
   for i, attempt in chunk.tries:
     var catches: seq[CatchClause]
@@ -26023,10 +26025,12 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
         of opBlockScope:
           let body = chunk.subchunks[inst[].intArg]
           let blockScope = newScope(scope)
-          if inst[].flag:
-            blockScope.forwardDefines = true
-            blockScope.forwardBinder = inst[].name
+          blockScope.tryLocals = inst[].flag
           blockScope.prepareChunkScope(body)
+          if inst[].name.len > 0:
+            # if_present and indexed repeat supply one value on entry.
+            let bound = spop()
+            blockScope.define(inst[].name, bound)
           let kind = if inst[].tail: fkTailMatchBody else: fkNormal
           pushFrame()
           enterFrame(body, blockScope, validateImplRequirements, kind)
@@ -26040,9 +26044,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           for cl in mp.clauses:
             var binds: Table[string, Value]
             if tryMatch(cl.pattern, target, scope, binds):
-              let branchScope = newScope(scope)
-              branchScope.prepareChunkScope(cl.body)
-              branchScope.bindMatchedValues(binds, replaceExisting = false)
+              let branchScope = if cl.borrowScope: scope else: newScope(scope)
+              if not cl.borrowScope:
+                branchScope.prepareChunkScope(cl.body)
+                branchScope.bindMatchedValues(binds, replaceExisting = false)
               pushFrame()
               enterFrame(cl.body, branchScope, validateImplRequirements,
                          branchKind)
@@ -26050,8 +26055,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               break
           if not handled:
             if mp.elseBody != nil:
-              let branchScope = newScope(scope)
-              branchScope.prepareChunkScope(mp.elseBody)
+              let branchScope = if mp.elseBorrowsScope: scope else: newScope(scope)
               pushFrame()
               enterFrame(mp.elseBody, branchScope, validateImplRequirements,
                          branchKind)

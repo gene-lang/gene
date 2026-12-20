@@ -83,11 +83,8 @@ type
     inGenerator: bool
     loopDepth: int
     repeatBindings: bool # shared-scope chunks reentered by an enclosing loop
-    # `repeat` indexes this scope keeps visible by name (see compileRepeat).
-    repeatIndexNames: HashSet[string]
     gensym: ref int   # shared with child compilers; see nextGensym
     useLocalSlots: bool
-    slotlessScope: bool     # runs in a runtime scope of its own without slots
     localSlots: Table[string, int]
     fastLocalLoads: Table[string, int]
     localTypes: Table[string, Value]
@@ -564,15 +561,11 @@ proc parentSlot(c: Compiler, name: string): tuple[depth: int, slot: int] =
 proc parentFrames(c: Compiler): seq[Table[string, int]] =
   if c.useLocalSlots:
     result.add c.localSlots
-  elif c.slotlessScope:
-    result.add initTable[string, int]()
   result.add c.parentSlots
 
 proc parentFunctionSigFrames(c: Compiler): seq[Table[string, KnownFunctionSig]] =
   if c.useLocalSlots:
     result.add c.localFunctionSigs
-  elif c.slotlessScope:
-    result.add initTable[string, KnownFunctionSig]()
   result.add c.parentFunctionSigs
 
 proc lexicalFunctionSig(c: Compiler, name: string):
@@ -927,13 +920,10 @@ proc emitDefineBinding(c: var Compiler, name: string, immutable = false,
   # Record the binding even when this body compiles without slots, so the
   # bare-name lint can tell a declaration from a standard-library reference.
   c.declaredNames.incl name
-  # Inside a loop body, one `var` form runs once per iteration. That is a
-  # re-execution of a single declaration, not a redeclaration, so it overwrites
-  # rather than tripping the duplicate check — which is what `for` bodies
-  # already get from their own compiler, and what the web profile already gets
-  # from JavaScript block scope. `childCompiler` does not inherit `loopDepth`,
-  # so a `fn` defined inside a loop starts fresh and keeps the strict rule.
-  let inLoop = c.loopDepth > 0 or c.repeatBindings
+  # Re-entering an inline block reuses its private slots. A second declaration
+  # in that block is still a duplicate, and real child scopes start fresh.
+  let inLoop = c.repeatBindings or (c.loopDepth > 0 and
+    c.inlineBlockPrefix.len > 0 and name notin c.inlineBlockBindings)
   if c.useLocalSlots:
     let slot = c.reserveLocal(name, allowFexprName)
     discard c.emit(if inLoop: opRedefineLocal else: opDefineLocal,
@@ -1107,56 +1097,6 @@ proc nextTemp(c: var Compiler, prefix: string): string =
     result = "__gene_" & prefix & "_" & $c.nextGensym()
     if result notin c.ownValueNames: return
 
-proc containsYield(value: Value): bool =
-  case value.kind
-  of vkPipeline:
-    if value.pipelineIsFunction: return false
-    if containsYield(value.pipelineInitial): return true
-    for stage in value.pipelineStages:
-      if containsYield(stage.head): return true
-      for _, item in stage.props:
-        if containsYield(item): return true
-      for item in stage.body:
-        if containsYield(item): return true
-      for _, item in stage.meta:
-        if containsYield(item): return true
-    false
-  of vkNode:
-    if value.head.isSymbol("yield"):
-      return true
-    if value.head.isSymbol("fn") or value.head.isSymbol("quote") or
-        value.head.isSymbol("quasiquote"):
-      return false
-    for _, item in value.props:
-      if containsYield(item):
-        return true
-    for item in value.body:
-      if containsYield(item):
-        return true
-    false
-  of vkList:
-    for item in value.listItems:
-      if containsYield(item):
-        return true
-    false
-  of vkMap:
-    for _, item in value.mapEntries:
-      if containsYield(item):
-        return true
-    false
-  of vkSet:
-    for item in value.setItems:
-      if containsYield(item):
-        return true
-    false
-  of vkHashMap:
-    for entry in value.hashMapEntries:
-      if containsYield(entry.key) or containsYield(entry.val):
-        return true
-    false
-  else:
-    false
-
 proc containsAwait(value: Value): bool =
   case value.kind
   of vkPipeline:
@@ -1206,14 +1146,6 @@ proc containsAwait(value: Value): bool =
     false
   else:
     false
-
-proc bodyContainsYield(body: openArray[Value], first: int): bool =
-  if first > body.high:
-    return false
-  for i in first .. body.high:
-    if containsYield(body[i]):
-      return true
-  false
 
 proc bodyContainsAwait(body: openArray[Value], first: int): bool =
   if first > body.high:
@@ -1449,7 +1381,7 @@ proc chunkNeedsCallScope(chunk: Chunk): bool =
        opMakeNamespace, opDefineNamespaceMember, opMakeType, opMakeEnum,
        opMakeProtocol, opMakeImpl, opImport, opImportImpl,
        opMatch, opMatchBind, opMatchBindReplace, opForEach, opTry,
-       opTaskScope, opSupervisor, opSpawn, opAwait, opYield:
+       opBlockScope, opTaskScope, opSupervisor, opSpawn, opAwait, opYield:
       return true
     of opDefineRuntimeMacro, opInvokeRuntimeMacro, opExecuteRuntimeMacro, opRuntimePipelineStage:
       return true
@@ -1872,14 +1804,11 @@ proc functionNameAndTypeParams(form: Value): FunctionNameSpec =
 
 proc compileSubBody(c: var Compiler, forms: openArray[Value],
                     pattern: Value = NIL, scoped = false,
-                    tail = false, repeatBindings = false): Chunk =
+                    tail = false, inheritControl = false): Chunk =
   var child = c.childCompiler()
-  # try/ensure chunks reuse the caller's scope, including declarations that
-  # execute again on the next loop iteration. Fresh scopes and functions
-  # keep the default depth so genuine redeclarations remain errors.
-  # This concerns bindings only: loop jump targets belong to their own chunk.
-  child.repeatBindings = repeatBindings
-  child.loopDepth = if scoped: 0 else: c.loopDepth
+  if not scoped or inheritControl:
+    child.loopDepth = c.loopDepth
+    child.inStatementFn = c.inStatementFn
   if scoped:
     child.enableLocalSlots()
     child.parentSlots = c.parentFrames()
@@ -3316,22 +3245,41 @@ proc expandMacroTree(c: var Compiler, unit: SourceUnit, value: Value,
         if local in inner.publicMacroNames and not value.declarationIsPrivate:
           c.publicMacroNames.incl qualified
       return newNode(value.head, value.props, body, value.meta, value.nodeImmutable)
-    if (value.head.isSymbol("for") or value.head.isSymbol("map_for")) and
-        value.body.len >= 3:
+    if value.body.len >= 3 and
+        (value.head.isSymbol("for") or value.head.isSymbol("map_for") or
+         (value.head.isSymbol("repeat") and value.body[1].isSymbol("in"))):
       var body = value.body
-      body[2] = c.expandMacroTree(unit, body[2], loc, locs, provenance)
+      var header = c.childCompiler()
+      body[2] = header.expandMacroTree(unit, body[2], loc, locs, provenance)
       var inner = c.childCompiler()
       for name in patternBindingNames(body[0]): discard inner.reserveLocal(name)
       for i in 3 ..< body.len:
         body[i] = inner.expandMacroTree(unit, body[i], loc, locs, provenance)
       return newNode(value.head, value.props, body, value.meta, value.nodeImmutable)
-    if value.head.isSymbol("repeat") and value.body.len >= 3 and value.body[1].isSymbol("in"):
+    if value.head.kind == vkSymbol and value.head.symVal in ["while", "repeat", "loop", "if_not"]:
       var body = value.body
-      body[2] = c.expandMacroTree(unit, body[2], loc, locs, provenance)
-      for name in patternBindingNames(body[0]): discard c.reserveLocal(name)
-      for i in 3 ..< body.len:
-        body[i] = c.expandMacroTree(unit, body[i], loc, locs, provenance)
+      var inner = c.childCompiler()
+      for i in 0 ..< body.len:
+        if i == 0 and not value.head.isSymbol("loop"):
+          var header = c.childCompiler()
+          body[i] = header.expandMacroTree(unit, body[i], loc, locs, provenance)
+        else:
+          body[i] = inner.expandMacroTree(unit, body[i], loc, locs, provenance)
       return newNode(value.head, value.props, body, value.meta, value.nodeImmutable)
+    if value.head.isSymbol("if_present"):
+      var clauses = decodeIfPresent(value)
+      var header = c.childCompiler()
+      clauses.tested = header.expandMacroTree(unit, clauses.tested, loc, locs, provenance)
+      var present = c.childCompiler()
+      if clauses.binder.kind == vkSymbol: discard present.reserveLocal(clauses.binder.symVal)
+      for item in clauses.body.mitems:
+        item = present.expandMacroTree(unit, item, loc, locs, provenance)
+      var absent = c.childCompiler()
+      for item in clauses.elseBody.mitems:
+        item = absent.expandMacroTree(unit, item, loc, locs, provenance)
+      result = rebuildIfPresent(value, clauses)
+      locs[result.bits] = loc
+      return
     if value.head.isSymbol("scope") or value.head.isSymbol("spawn") or
         value.head.isSymbol("supervisor"):
       var inner = c.childCompiler()
@@ -3347,11 +3295,10 @@ proc expandMacroTree(c: var Compiler, unit: SourceUnit, value: Value,
     if value.head.isSymbol("try"):
       var body: seq[Value]
       var i = 0
-      # The try and ensure bodies share their enclosing lexical scope. Each
-      # catch owns its bindings. Error type syntax is not an invocation.
+      var protected = c.childCompiler()
       while i < value.body.len and not value.body[i].isSymbol("catch") and
           not value.body[i].isTryCleanupMarker:
-        body.add c.expandMacroTree(unit, value.body[i], loc, locs, provenance)
+        body.add protected.expandMacroTree(unit, value.body[i], loc, locs, provenance)
         inc i
       while i < value.body.len and value.body[i].isSymbol("catch"):
         body.add value.body[i]
@@ -3359,16 +3306,18 @@ proc expandMacroTree(c: var Compiler, unit: SourceUnit, value: Value,
         if i >= value.body.len: break
         body.add value.body[i]
         inc i
-        var inner = c.childCompiler()
+        var inner = protected.childCompiler()
         discard inner.reserveLocal(CatchErrorBindingName)
         while i < value.body.len and not value.body[i].isSymbol("catch") and
             not value.body[i].isTryCleanupMarker:
           body.add inner.expandMacroTree(unit, value.body[i], loc, locs, provenance)
           inc i
-      # `unwind` and `ensure` bodies share the enclosing lexical scope.
+      var cleanup = protected.childCompiler()
       while i < value.body.len:
-        if value.body[i].isTryCleanupMarker: body.add value.body[i]
-        else: body.add c.expandMacroTree(unit, value.body[i], loc, locs, provenance)
+        if value.body[i].isTryCleanupMarker:
+          cleanup = protected.childCompiler()
+          body.add value.body[i]
+        else: body.add cleanup.expandMacroTree(unit, value.body[i], loc, locs, provenance)
         inc i
       return newNode(value.head, value.props, body, value.meta, value.nodeImmutable)
     if value.head.isSymbol("fn") or value.head.isSymbol("message") or
@@ -3405,30 +3354,33 @@ proc expandMacroTree(c: var Compiler, unit: SourceUnit, value: Value,
       return
     if value.head.isSymbol("if"):
       let clauses = decodeIf(value)
+      var header = c.childCompiler()
       var expanded = IfClauses(
-        condition: c.expandMacroTree(unit, clauses.condition, loc, locs,
-                                     provenance),
+        condition: header.expandMacroTree(unit, clauses.condition, loc, locs, provenance),
         hasElse: clauses.hasElse)
       for arm in clauses.arms:
         var body: seq[Value]
+        var inner = c.childCompiler()
+        var test = c.childCompiler()
         for item in arm.body:
-          body.add c.expandMacroTree(unit, item, loc, locs, provenance)
+          body.add inner.expandMacroTree(unit, item, loc, locs, provenance)
         expanded.arms.add ClauseArm(
           kind: arm.kind,
           header: if arm.kind == cakElif:
-                    c.expandMacroTree(unit, arm.header, loc, locs, provenance)
+                    test.expandMacroTree(unit, arm.header, loc, locs, provenance)
                   else: arm.header,
           body: body)
+      var otherwise = c.childCompiler()
       for item in clauses.elseBody:
-        expanded.elseBody.add c.expandMacroTree(unit, item, loc, locs,
-                                                provenance)
+        expanded.elseBody.add otherwise.expandMacroTree(unit, item, loc, locs, provenance)
       result = rebuildIf(value, expanded)
       locs[result.bits] = loc
       return
     if value.head.isSymbol("match"):
       let clauses = decodeMatch(value)
+      var header = c.childCompiler()
       var expanded = MatchClauses(
-        value: c.expandMacroTree(unit, clauses.value, loc, locs, provenance),
+        value: header.expandMacroTree(unit, clauses.value, loc, locs, provenance),
         hasElse: clauses.hasElse)
       for arm in clauses.arms:
         var inner = c.childCompiler()
@@ -5196,6 +5148,21 @@ proc nativeEntryMarker(node: Value, fn: FunctionProto): NativeEntryProto =
           " ^native_entry copies its result but its native Type does not " &
           "declare ^release")
 
+proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool,
+                       binder = "")
+
+proc compileBlockBody(c: var Compiler, forms: openArray[Value], tail = false) =
+  ## The lexical boundary is unconditional; only the storage is optional.
+  for form in forms:
+    if ownsResultBindings(form):
+      c.compileOwnedBlock(forms, tail)
+      return
+  c.compileBody(forms, tail)
+
+proc compileHeader(c: var Compiler, value: Value) =
+  if ownsResultBindings(value): c.compileOwnedBlock([value], false)
+  else: c.compileExpr(value)
+
 proc compileIfNot(c: var Compiler, node: Value, tail = false) =
   ## (if_not cond body...) — everything after the condition is the else
   ## branch (implicit do); the whole form is nil when the condition is truthy.
@@ -5203,12 +5170,12 @@ proc compileIfNot(c: var Compiler, node: Value, tail = false) =
   if body.len == 0:
     c.emitConst NIL
     return
-  compileExpr(c, body[0])
+  c.compileHeader(body[0])
   let bodyJump = c.emitJump(opJumpIfFalse)
   c.emitConst NIL
   let endJump = c.emitJump(opJump)
   c.patchJump(bodyJump)
-  compileBodyFrom(c, body, 1, tail = tail)
+  c.compileBlockBody(body.toOpenArray(1, body.high), tail)
   c.patchJump(endJump)
 
 proc compileIf(c: var Compiler, node: Value, tail = false) =
@@ -5216,7 +5183,7 @@ proc compileIf(c: var Compiler, node: Value, tail = false) =
   ## whole body in order and yields its last value. `(if cond)` evaluates the
   ## condition and yields nil; `(if cond else body...)` is the else-only form.
   let clauses = decodeIf(node)
-  compileExpr(c, clauses.condition)
+  c.compileHeader(clauses.condition)
   if clauses.arms.len == 0 and not clauses.hasElse:
     discard c.emit(opPop)
     c.emitConst NIL
@@ -5227,24 +5194,24 @@ proc compileIf(c: var Compiler, node: Value, tail = false) =
     c.emitConst NIL
     let endJump = c.emitJump(opJump)
     c.patchJump(bodyJump)
-    compileBody(c, clauses.elseBody, tail = tail)
+    c.compileBlockBody(clauses.elseBody, tail)
     c.patchJump(endJump)
     return
 
   var nextJump = c.emitJump(opJumpIfFalse)
-  compileBody(c, clauses.arms[0].body, tail = tail)
+  c.compileBlockBody(clauses.arms[0].body, tail)
   var endJumps: seq[int]
   endJumps.add c.emitJump(opJump)
   c.patchJump(nextJump)
   for i in 1 ..< clauses.arms.len:
     let arm = clauses.arms[i]
-    compileExpr(c, arm.header)
+    c.compileHeader(arm.header)
     nextJump = c.emitJump(opJumpIfFalse)
-    compileBody(c, arm.body, tail = tail)
+    c.compileBlockBody(arm.body, tail)
     endJumps.add c.emitJump(opJump)
     c.patchJump(nextJump)
   if clauses.hasElse:
-    compileBody(c, clauses.elseBody, tail = tail)
+    c.compileBlockBody(clauses.elseBody, tail)
   else:
     c.emitConst NIL
   for at in endJumps:
@@ -6325,7 +6292,8 @@ proc collectDeclaredUnitNames(c: Compiler, form: Value,
       names.incl spec.alias
     for selection in spec.selections:
       names.incl selection.local
-  of "quote", "quasiquote":
+  of "quote", "quasiquote", "if", "if_not", "if_present", "match", "try",
+     "while", "loop", "for", "map_for", "repeat":
     discard
   else:
     for item in form.body:
@@ -6341,7 +6309,8 @@ proc collectRuntimeDeclaredUnitNames(c: Compiler, form: Value,
     let name = form.declaredName
     if name.len > 0:
       names.incl name
-  of "macro", "quote", "quasiquote":
+  of "macro", "quote", "quasiquote", "if", "if_not", "if_present", "match", "try",
+     "while", "loop", "for", "map_for", "repeat":
     discard
   of "import":
     let spec = parseImportSpec(form, c.sourceLocFor(form))
@@ -6632,24 +6601,8 @@ proc reserveProtocolBinding(c: var Compiler, value: Value) =
           selection.name in c.importedSyntaxFnSets[spec.importKey]
         discard c.reserveLocal(selection.local,
                                allowFexprName = importsFexpr, importing = true)
-  of "do", "if", "if_not", "&&", "||", "??", "while", "loop",
-     "repeat":
+  of "do", "&&", "||", "??":
     c.reserveProtocolBindings(value.body)
-  of "try":
-    var i = 0
-    var attempt: seq[Value]
-    while i < value.body.len and not
-        (value.body[i].isSymbol("catch") or value.body[i].isTryCleanupMarker):
-      attempt.add value.body[i]
-      inc i
-    c.reserveProtocolBindings(attempt)
-    while i < value.body.len and not value.body[i].isTryCleanupMarker:
-      inc i
-    var cleanup: seq[Value]
-    while i < value.body.len:
-      if not value.body[i].isTryCleanupMarker: cleanup.add value.body[i]
-      inc i
-    c.reserveProtocolBindings(cleanup)
   else:
     # Other compound heads (notably `match` arms) are not descended for slot
     # reservation. A protocol declared inside a `match` arm still receives a
@@ -8525,25 +8478,35 @@ proc compileLeadingSelfCall(c: var Compiler, node: Value, optional = false,
 proc compileMatch(c: var Compiler, node: Value, tail = false) =
   var requireExhaustive = true
   for key, value in node.props:
+    # Only ^exhaustive is a match option.
     if key != "exhaustive":
       raise newException(GeneError, "match only accepts ^exhaustive")
     if value.kind != vkBool:
       raise newException(GeneError, "match ^exhaustive requires a literal Bool")
     requireExhaustive = value.boolVal
+  proc canBorrow(body: Chunk): bool =
+    # A depth-relative load would address the wrong parent if we skipped
+    # this level. Keep all such arms, binders and captures on the full path.
+    if body.chunkNeedsCallScope(): return false
+    for inst in body.instructions:
+      if inst.op in {opMakeEnv, opEval, opSyntaxCall}: return false
+    true
   let clauses = decodeMatch(node)
-  compileExpr(c, clauses.value)
+  c.compileHeader(clauses.value)
   let mp = MatchProto(clauses: @[], elseBody: nil, tailResult: tail)
   var hasCatchAll = false
   for arm in clauses.arms:
     let pattern = arm.header
     if pattern.kind == vkSymbol:
       hasCatchAll = true
-    mp.clauses.add MatchClause(pattern: pattern,
-                                body: c.compileSubBody(arm.body, pattern,
-                                                       scoped = true,
-                                                       tail = tail))
+    let armBody = c.compileSubBody(arm.body, pattern, scoped = true,
+                                   inheritControl = true, tail = tail)
+    mp.clauses.add MatchClause(pattern: pattern, body: armBody,
+                               borrowScope: canBorrow(armBody))
   if clauses.hasElse:
-    mp.elseBody = c.compileSubBody(clauses.elseBody, scoped = true, tail = tail)
+    mp.elseBody = c.compileSubBody(clauses.elseBody, scoped = true,
+                                   inheritControl = true, tail = tail)
+    mp.elseBorrowsScope = canBorrow(mp.elseBody)
   if requireExhaustive and mp.elseBody == nil and not hasCatchAll:
     raise newException(GeneError,
       "match is not exhaustive; add else, a binding arm, or ^!exhaustive")
@@ -8557,9 +8520,9 @@ proc compileWhile(c: var Compiler, node: Value) =
   let start = c.chunk.instructions.len
   c.chunk.instructions[enter].depth = start
   inc c.loopDepth
-  compileExpr(c, body[0])
+  c.compileHeader(body[0])
   let exitJump = c.emitJump(opJumpIfFalse)
-  compileBodyFrom(c, body, 1)
+  c.compileBlockBody(body.toOpenArray(1, body.high))
   discard c.emit(opPop)                     # discard each iteration's body value
   discard c.emit(opJump, start)             # loop back to the condition
   c.patchJump(exitJump)
@@ -8578,7 +8541,7 @@ proc compileLoop(c: var Compiler, node: Value) =
   let start = c.chunk.instructions.len
   c.chunk.instructions[enter].depth = start
   inc c.loopDepth
-  compileBodyFrom(c, body, 0)
+  c.compileBlockBody(body)
   discard c.emit(opPop)                     # discard each iteration's body value
   discard c.emit(opJump, start)
   c.chunk.instructions[enter].intArg = c.chunk.instructions.len
@@ -8588,118 +8551,6 @@ proc compileLoop(c: var Compiler, node: Value) =
 
 proc isMacroResult(node: Value): bool
 
-# Forms that can reach a loop body's bindings by name at run time. A try or
-# ensure body shares its enclosing scope by name; eval, env, fexprs and macro
-# expansion resolve names; declarations publish them. Typed bindings resolve
-# their annotations by name.
-const repeatNameForms = ["try", "eval", "env", "caller_env", "macro", "import",
-  "import_impl", "type", "protocol", "enum", "alias", "ns", "impl", "match",
-  "scope", "supervisor"]
-
-proc repeatBodyNeedsNames(c: Compiler, value: Value): bool =
-  ## Whether a `repeat` body must keep its bindings visible by name, so the
-  ## loop runs as a block scope of its own rather than in private slots.
-  case value.kind
-  of vkNode:
-    if value.isMacroResult: return true
-    if value.head.kind == vkSymbol:
-      let head = value.head.symVal
-      if head == "quote": return false
-      if head in repeatNameForms or head.endsWith("!") or
-          (c.hasMacros and c.macros.hasKey(head)):
-        return true
-      if head in ["let", "var", "const"] and
-          (value.body.len != 2 or value.body[0].kind != vkSymbol):
-        return true
-    if c.importedMacroForHead(value.head).found: return true
-    let path = value.head.pathSymbolSegments
-    if path.len > 1 and builtinNamespaceMacros(
-        path.toOpenArray(0, path.high - 1)).hasKey(path[^1]):
-      return true
-    if c.repeatBodyNeedsNames(value.head): return true
-    for _, item in value.props:
-      if c.repeatBodyNeedsNames(item): return true
-    for item in value.body:
-      if c.repeatBodyNeedsNames(item): return true
-  of vkList:
-    for item in value.listItems:
-      if c.repeatBodyNeedsNames(item): return true
-  of vkMap:
-    for _, item in value.mapEntries:
-      if c.repeatBodyNeedsNames(item): return true
-  of vkHashMap, vkSet, vkPipeline:
-    return true
-  else: discard
-  false
-
-type LoopIndexBinding = object
-  ## What a `repeat` index's name meant before the loop, restored after it.
-  name: string
-  hadSlot, hadFast, hadType, hadSig, hadConst, hadAot: bool
-  hadOrdinary, hadGenerator, hadAlias, wasLet, wasOwnValue, wasDeclared: bool
-  slot, fast: int
-  localType, constValue, aot: Value
-  sig: KnownFunctionSig
-  ordinary, generator: bool
-  alias: StaticAliasInterface
-  macros: seq[(string, MacroDef)]
-
-proc beginLoopIndex(c: var Compiler, name: string): LoopIndexBinding =
-  ## Binds the index in a fresh block-private slot, as an inlined `for`
-  ## binds its variable. Closures made in the body keep the slot.
-  result = LoopIndexBinding(name: name, hadSlot: c.localSlots.hasKey(name),
-    hadFast: c.fastLocalLoads.hasKey(name), hadType: c.localTypes.hasKey(name),
-    hadSig: c.localFunctionSigs.hasKey(name), hadConst: c.constValues.hasKey(name),
-    hadAot: c.aotConstants.hasKey(name), hadOrdinary: c.ordinaryFnNames.hasKey(name),
-    hadGenerator: c.generatorFnNames.hasKey(name),
-    hadAlias: c.aliasInterfaces.hasKey(name), wasLet: name in c.letNames,
-    wasOwnValue: name in c.ownValueNames, wasDeclared: name in c.declaredNames)
-  if result.hadSlot: result.slot = c.localSlots[name]
-  if result.hadFast: result.fast = c.fastLocalLoads[name]
-  if result.hadType: result.localType = c.localTypes[name]
-  if result.hadSig: result.sig = c.localFunctionSigs[name]
-  if result.hadConst: result.constValue = c.constValues[name]
-  if result.hadAot: result.aot = c.aotConstants[name]
-  if result.hadOrdinary: result.ordinary = c.ordinaryFnNames[name]
-  if result.hadGenerator: result.generator = c.generatorFnNames[name]
-  if result.hadAlias: result.alias = c.aliasInterfaces[name]
-  if c.hasMacros:
-    for path, definition in c.macros:
-      if path == name or path.startsWith(name & "/"):
-        result.macros.add (path, definition)
-  let prefix = c.inlineBlockPrefix
-  let bindings = c.inlineBlockBindings
-  c.inlineBlockPrefix = BlockBindingPrefix & $c.nextGensym() & ":"
-  c.inlineBlockBindings = initHashSet[string]()
-  c.emitDefineBinding(name)
-  c.inlineBlockPrefix = prefix
-  c.inlineBlockBindings = bindings
-
-proc endLoopIndex(c: var Compiler, saved: LoopIndexBinding) =
-  let name = saved.name
-  if saved.hadSlot: c.localSlots[name] = saved.slot
-  else: c.localSlots.del(name)
-  if saved.hadFast: c.fastLocalLoads[name] = saved.fast
-  else: c.fastLocalLoads.del(name)
-  if saved.hadType: c.localTypes[name] = saved.localType
-  else: c.localTypes.del(name)
-  if saved.hadSig: c.localFunctionSigs[name] = saved.sig
-  else: c.localFunctionSigs.del(name)
-  if saved.hadConst: c.constValues[name] = saved.constValue
-  else: c.constValues.del(name)
-  if saved.hadAot: c.aotConstants[name] = saved.aot
-  else: c.aotConstants.del(name)
-  if saved.hadOrdinary: c.ordinaryFnNames[name] = saved.ordinary
-  else: c.ordinaryFnNames.del(name)
-  if saved.hadGenerator: c.generatorFnNames[name] = saved.generator
-  else: c.generatorFnNames.del(name)
-  if saved.hadAlias: c.aliasInterfaces[name] = saved.alias
-  for (path, definition) in saved.macros: c.macros[path] = definition
-  if saved.wasLet: c.letNames.incl name
-  else: c.letNames.excl name
-  if not saved.wasOwnValue: c.ownValueNames.excl name
-  if not saved.wasDeclared: c.declaredNames.excl name
-
 proc emitRebindableBinding(c: var Compiler, name: string) =
   ## A loop's own binding that a later loop in the same name-resolved scope,
   ## such as a following REPL input, defines again.
@@ -8708,25 +8559,20 @@ proc emitRebindableBinding(c: var Compiler, name: string) =
   c.emitDefineBinding(name)
   c.repeatBindings = shared
 
-proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool,
-                       privateIndex = false) =
+proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool) =
   ## The count and index are declarations, and a declaration leaves its value
   ## on the operand stack. A `repeat` is an expression, so each one is popped
   ## here: an unpopped count sits between an enclosing call's callee and its
   ## arguments (the callee slot then holds the count), and one left in a loop
   ## body accumulates once per iteration.
   if indexed:
-    let indexName = body[0].symVal
+    let indexName = c.nextTemp("repeat_index")
     let limitName = c.nextTemp("repeat_limit")
-    compileExpr(c, body[2])
+    c.compileHeader(body[2])
     c.emitRebindableBinding(limitName)
     discard c.emit(opPop)                   # discard the count binding
     c.emitConst newInt(0)
-    var saved: LoopIndexBinding
-    if privateIndex:
-      saved = c.beginLoopIndex(indexName)
-    else:
-      c.emitRebindableBinding(indexName)
+    c.emitRebindableBinding(indexName)
     discard c.emit(opPop)                   # discard the index binding
 
     let enter = c.emit(opLoopEnter)
@@ -8737,7 +8583,8 @@ proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool,
     let exitJump = c.emitJump(opJumpIfFalse)
 
     inc c.loopDepth
-    compileBodyFrom(c, body, 3)
+    c.emitLoadBinding(indexName)
+    c.compileOwnedBlock(body.toOpenArray(3, body.high), false, body[0].symVal)
     discard c.emit(opPop)                   # discard each iteration's body value
     c.chunk.instructions[enter].depth = c.chunk.instructions.len
     c.emitLoadBinding(indexName)
@@ -8750,12 +8597,11 @@ proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool,
     c.chunk.instructions[enter].intArg = c.chunk.instructions.len
     discard c.emit(opLoopLeave)
     dec c.loopDepth
-    if privateIndex: c.endLoopIndex(saved)
     c.emitConst NIL
     return
 
   let remainingName = c.nextTemp("repeat_remaining")
-  compileExpr(c, body[0])
+  c.compileHeader(body[0])
   c.emitRebindableBinding(remainingName)
   discard c.emit(opPop)                     # discard the count binding
 
@@ -8767,7 +8613,7 @@ proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool,
   let exitJump = c.emitJump(opJumpIfFalse)
 
   inc c.loopDepth
-  compileBodyFrom(c, body, 1)
+  c.compileBlockBody(body.toOpenArray(1, body.high))
   discard c.emit(opPop)                     # discard each iteration's body value
   c.chunk.instructions[enter].depth = c.chunk.instructions.len
   c.emitLoadBinding(remainingName)
@@ -8783,13 +8629,7 @@ proc compileRepeatLoop(c: var Compiler, body: openArray[Value], indexed: bool,
   c.emitConst NIL
 
 proc compileRepeat(c: var Compiler, node: Value) =
-  ## A `repeat` index belongs to its loop, as a `for` variable does: it
-  ## shadows an outer name for the loop only, and a later loop may reuse it.
-  ## It lives in a block-private slot. A body that reaches names at run time
-  ## (a try body, eval, env, fexprs, macro expansion), and name-resolved code
-  ## such as the REPL, keeps the index visible by name instead: a later loop
-  ## rebinds it, and replacing another binding of that name is an error.
-  ## Bindings the body makes keep the enclosing scope, as in `while`.
+  ## The visible index is a per-iteration binding, not the loop counter.
   let body = node.body
   if node.props.len != 0:
     raise newException(GeneError, "repeat does not accept props")
@@ -8803,20 +8643,7 @@ proc compileRepeat(c: var Compiler, node: Value) =
     raise newException(GeneError, "repeat requires an index, in, and a count")
   if body[0].kind != vkSymbol:
     raise newException(GeneError, "repeat index must be a local name")
-  var needsNames = not c.useLocalSlots
-  for i in 3 ..< body.len:
-    if needsNames: break
-    needsNames = c.repeatBodyNeedsNames(body[i])
-  if not needsNames:
-    compileRepeatLoop(c, body, true, privateIndex = true)
-    return
-  let name = body[0].symVal
-  if name notin c.repeatIndexNames and
-      (c.localSlots.hasKey(name) or name in c.letNames):
-    raise newException(GeneError,
-      "repeat index " & name & " would replace a binding of the same name, because " &
-      "this loop's body reaches names at run time; rename the index")
-  c.repeatIndexNames.incl name
+  validateBindingName(body[0].symVal)
   compileRepeatLoop(c, body, true)
 
 
@@ -8949,7 +8776,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
         return true
       if head in inlineForOperators:
         if c.hasLexicalBinding(head): return false
-      elif head in CoreSpecialFormNames or head in repeatNameForms or
+      elif head in CoreSpecialFormNames or head == "caller_env" or
           head.endsWith("!") or
           (c.hasMacros and c.macros.hasKey(head)) or
           c.importedMacroForHead(form.head).found:
@@ -9014,6 +8841,7 @@ proc compileForProto(c: var Compiler, body: openArray[Value],
   ## The loop body as its own chunk, run as one frame per item.
   var bodyCompiler = c.childCompiler()
   bodyCompiler.loopDepth = c.loopDepth + 1
+  bodyCompiler.inStatementFn = c.inStatementFn
   bodyCompiler.enableLocalSlots()
   bodyCompiler.parentSlots = c.parentFrames()
   for name in patternBindingNames(body[0]):
@@ -9110,37 +8938,9 @@ proc compileFor(c: var Compiler, node: Value, mapFamily = false) =
   if body[1].kind != vkSymbol or body[1].symVal != "in":
     raise newException(GeneError,
       label & " requires 'in' after the pattern")
-  if c.allowYield and body.bodyContainsYield(3):
-    let iterName = c.nextTemp("iter")
-    compileExpr(c, body[2])                   # iterable on the stack
-    discard c.emit(opMakeIterator, flag = mapFamily)
-    c.emitDefineBinding(iterName)
-
-    let enter = c.emit(opLoopEnter)
-    let start = c.chunk.instructions.len
-    c.chunk.instructions[enter].depth = start
-    inc c.loopDepth
-    c.emitLoadBinding(iterName)
-    discard c.emit(opIteratorHasNext)
-    let exitJump = c.emitJump(opJumpIfFalse)
-
-    c.emitLoadBinding(iterName)
-    discard c.emit(opIteratorNext)
-    discard c.emit(opMatchBindReplace, c.chunk.addConst(body[0]))
-    discard c.emit(opPop)                     # discard the matched item
-    compileBodyFrom(c, body, 3)
-    discard c.emit(opPop)                     # discard each iteration's body value
-    discard c.emit(opJump, start)
-    c.patchJump(exitJump)
-    c.chunk.instructions[enter].intArg = c.chunk.instructions.len
-    discard c.emit(opLoopLeave)
-    dec c.loopDepth
-    c.emitLoadBinding(iterName)
-    discard c.emit(opIteratorClose)
-    c.emitConst NIL
-    return
-
-  compileExpr(c, body[2])                   # iterable on the stack
+  # Generator continuations retain nested frames, including the iteration's
+  # bindings and stream owner. Use the same iteration plan across a yield.
+  c.compileHeader(body[2])
   let inlinable = inlineForEnabled and c.useLocalSlots and c.inFunction and
     inlineForName(body[0]) and body[0].symVal != "self"
   var bodyOk = inlinable
@@ -9221,7 +9021,7 @@ const FailureCleanupHead = "\x00failure_cleanup?"
   ## NUL in a symbol. It reads whether the running cleanup body was entered by
   ## an unwind rather than by normal completion or a return/break/continue.
 
-proc compileTry(c: var Compiler, node: Value) =
+proc compileAttempt(c: var Compiler, node: Value, owned: bool) =
   ## (try body... catch ErrorType recovery... [catch ...] [ensure cleanup...]) — the
   ## `catch`/`ensure` markers are bare symbols in the flat body.
   let body = node.body
@@ -9230,8 +9030,21 @@ proc compileTry(c: var Compiler, node: Value) =
   while i < body.len and not (body[i].isSymbol("catch") or body[i].isTryCleanupMarker):
     tryForms.add body[i]
     inc i
-  let tp = TryProto(body: c.compileSubBody(tryForms,
-    repeatBindings = c.loopDepth > 0 or c.repeatBindings))
+  let tp = TryProto()
+  if owned:
+    # The protected code executes in the surrounding private block. Compile
+    # into its own control chunk, retaining the binding map for the clauses.
+    let wrapper = c.chunk
+    c.chunk = newChunk(c.sourceName)
+    c.prepareStaticImports(tryForms)
+    c.reserveProtocolBindingsFor(tryForms)
+    c.compileBody(tryForms)
+    discard c.emit(opReturn)
+    tp.body = c.chunk
+    wrapper.privateLocalSlots = tp.body.privateLocalSlots
+    c.chunk = wrapper
+  else:
+    tp.body = c.compileSubBody(tryForms)
   while i < body.len and body[i].isSymbol("catch"):
     inc i
     if i >= body.len:
@@ -9255,7 +9068,7 @@ proc compileTry(c: var Compiler, node: Value) =
       inc i
     tp.catches.add CatchClause(errorType: errorType, pattern: pattern,
                                body: c.compileSubBody(recovery, pattern,
-                                                      scoped = true))
+                                                      scoped = true, inheritControl = true))
   var hasUnwind = false
   var unwindForms: seq[Value]
   if i < body.len and body[i].isSymbol("unwind"):
@@ -9287,17 +9100,40 @@ proc compileTry(c: var Compiler, node: Value) =
     let cleanupHead = newSym(FailureCleanupHead)
     let onFailure =
       if hasEnsure:
-        newNode(newSym("try"), body = @[newNode(newSym("do"), body = unwindForms),
+        newNode(newSym("try"), body = @[newNode(newSym("if"), body = @[TRUE] & unwindForms),
                                         newSym("ensure")] & ensureForms)
       else: newNode(newSym("do"), body = unwindForms & @[NIL])
     let onExit = newNode(newSym("do"), body = ensureForms & @[NIL])
     tp.ensureBody = c.compileSubBody(@[newNode(newSym("if"),
-      body = @[newNode(cleanupHead), onFailure, newSym("else"), onExit])],
-      repeatBindings = c.loopDepth > 0 or c.repeatBindings)
+      body = @[newNode(cleanupHead), onFailure, newSym("else"), onExit])])
   elif hasEnsure:
-    tp.ensureBody = c.compileSubBody(ensureForms,
-      repeatBindings = c.loopDepth > 0 or c.repeatBindings)
+    # A cleanup's own declarations are not declarations of the protected body.
+    var cleanup = c.childCompiler()
+    cleanup.loopDepth = c.loopDepth
+    cleanup.inStatementFn = c.inStatementFn
+    cleanup.compileBlockBody(ensureForms)
+    discard cleanup.emit(opReturn)
+    c.sawValueReturn = c.sawValueReturn or cleanup.sawValueReturn
+    tp.ensureBody = cleanup.chunk
   discard c.emit(opTry, c.chunk.addTry(tp))
+
+proc compileTry(c: var Compiler, node: Value) =
+  for form in node.body:
+    if form.isSymbol("catch") or form.isTryCleanupMarker: break
+    if ownsResultBindings(form):
+      var inner = c.childCompiler()
+      inner.loopDepth = c.loopDepth
+      inner.inStatementFn = c.inStatementFn
+      inner.enableLocalSlots()
+      inner.parentSlots = c.parentFrames()
+      inner.parentFunctionSigs = c.parentFunctionSigFrames()
+      inner.compileAttempt(node, true)
+      discard inner.emit(opReturn)
+      inner.chunk.localNames = inner.localNames
+      c.sawValueReturn = c.sawValueReturn or inner.sawValueReturn
+      discard c.emit(opBlockScope, c.chunk.addSubchunk(inner.chunk), flag = true)
+      return
+  c.compileAttempt(node, false)
 
 proc compileTaskScope(c: var Compiler, node: Value) =
   if node.props.len != 0:
@@ -10336,23 +10172,13 @@ proc ownsResultBindings(value: Value): bool =
         return value.body.len > 1 and
           value.body[0].kind in {vkSymbol, vkNode} and
           value.body[1].kind == vkList
-      of "for", "map_for":
-        return value.body.len > 2 and ownsResultBindings(value.body[2])
-      of "match":
-        return value.body.len > 0 and ownsResultBindings(value.body[0])
+      of "if", "if_not", "if_present", "for", "map_for", "while", "loop",
+         "repeat", "match", "try":
+        return false # headers and bodies own their declarations
       of "scope", "supervisor", "spawn":
         for _, item in value.props:
           if ownsResultBindings(item): return true
         return false
-      of "try":
-        var recovery = false
-        for item in value.body:
-          if item.isSymbol("catch"): recovery = true
-          elif item.isTryCleanupMarker: recovery = false
-          elif not recovery and ownsResultBindings(item): return true
-        return false
-      of "repeat":
-        return true # both spellings create a loop index/count binding
       else: discard
     if ownsResultBindings(value.head): return true
     for _, item in value.props:
@@ -10387,6 +10213,9 @@ proc resultCanUseFrameSlots(c: Compiler, value: Value): bool =
     if value.head.kind == vkSymbol:
       let head = value.head.symVal
       if head == "quote": return true
+      # A skipped short-circuit operand must never observe a previous
+      # iteration's slot. Use a fresh environment for conditional declarations.
+      if head in ["&&", "||", "??"] and ownsResultBindings(value): return false
       if head in ["fn", "macro", "type", "protocol", "enum", "alias", "ns",
           "impl", "import", "import_impl", "env", "eval", "try", "match",
           "for", "map_for", "scope", "supervisor", "spawn", "await", "yield"] or
@@ -10417,7 +10246,8 @@ proc resultCanUseFrameSlots(c: Compiler, value: Value): bool =
   else: discard
   true
 
-proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool) =
+proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool,
+                       binder = "") =
   ## Compile `forms` as a lexical block whose declarations stay inside it.
   ## Loop, return and tail targets of the caller survive.
   var inlineSlots = c.useLocalSlots
@@ -10435,6 +10265,9 @@ proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool) =
     inner.ownValueNames = initHashSet[string]()
     inner.staticTopLevelImpls = initHashSet[uint64]()
     let start = c.chunk.instructions.len
+    if binder.len > 0:
+      inner.emitDefineBinding(binder)
+      discard inner.emit(opPop)
     compileBody(inner, forms, tail = tail)
     c.localNames = inner.localNames
     c.sawValueReturn = c.sawValueReturn or inner.sawValueReturn
@@ -10447,9 +10280,13 @@ proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool) =
     return
   var inner = c.childCompiler()
   inner.loopDepth = c.loopDepth
-  inner.enableLocalSlots()
+  # In name-resolved code an initializer must still see an outer binding of
+  # the same name. Do not install an empty slot ahead of its declaration.
+  if c.useLocalSlots: inner.enableLocalSlots()
   inner.parentSlots = c.parentFrames()
   inner.parentFunctionSigs = c.parentFunctionSigFrames()
+  inner.inStatementFn = c.inStatementFn
+  if binder.len > 0: discard inner.reserveLocal(binder)
   inner.staticTopLevelImpls = initHashSet[uint64]()
   inner.prepareStaticImports(forms)
   inner.reserveProtocolBindingsFor(forms)
@@ -10457,71 +10294,13 @@ proc compileOwnedBlock(c: var Compiler, forms: openArray[Value], tail: bool) =
   discard inner.emit(opReturn)
   inner.chunk.localNames = inner.localNames
   c.sawValueReturn = c.sawValueReturn or inner.sawValueReturn
-  discard c.emit(opBlockScope, c.chunk.addSubchunk(inner.chunk), tail = tail)
-
-proc compileBoundBody(c: var Compiler, binder: string, forms: openArray[Value],
-                      tail: bool) =
-  ## The body of `if_present`, with the tested value on top of the stack.
-  ## `binder` is bound for the body only; everything else the body declares
-  ## keeps the enclosing scope, as in `if`.
-  var inline = c.useLocalSlots
-  for form in forms:
-    inline = inline and c.resultCanUseFrameSlots(form)
-  if inline:
-    # Nothing in the body can capture or name a slot at run time: the binder
-    # takes a block-private slot, as a `repeat` index does, and the body is
-    # compiled in place.
-    let saved = c.beginLoopIndex(binder)
-    discard c.emit(opPop)
-    compileBody(c, forms, tail = tail)
-    c.endLoopIndex(saved)
-    return
-  # The body reaches names at run time, or makes closures: it runs in a block
-  # scope that holds only the binder and forwards every other declaration to
-  # the enclosing scope. Each execution binds afresh, so a closure keeps that
-  # execution's value. A block scope starts with an empty operand stack, so
-  # the value crosses into it through a generated binding.
-  let carrier = c.nextTemp("bound")
-  c.emitRebindableBinding(carrier)
-  discard c.emit(opPop)
-  var inner = c.childCompiler()
-  inner.loopDepth = c.loopDepth
-  inner.parentSlots = c.parentFrames()
-  inner.parentFunctionSigs = c.parentFunctionSigFrames()
-  # The block scope is a runtime level with no slots of its own; scoped
-  # bodies nested in it count it when they address outer locals.
-  inner.slotlessScope = true
-  inner.staticTopLevelImpls = initHashSet[uint64]()
-  inner.prepareStaticImports(forms)
-  inner.reserveProtocolBindingsFor(forms)
-  inner.emitLoadBinding(carrier)
-  inner.emitDefineBinding(binder)
-  discard inner.emit(opPop)
-  compileBody(inner, forms, tail = tail)
-  discard inner.emit(opReturn)
-  c.sawValueReturn = c.sawValueReturn or inner.sawValueReturn
-  discard c.emit(opBlockScope, c.chunk.addSubchunk(inner.chunk), name = binder,
-                 flag = true, tail = tail)
-  if not tail:
-    # Release the carried value once the body is done with it.
-    c.emitConst NIL
-    c.emitSetBinding(carrier)
-    discard c.emit(opPop)
+  discard c.emit(opBlockScope, c.chunk.addSubchunk(inner.chunk), name = binder, tail = tail)
 
 proc compileMacroResult(c: var Compiler, node: Value, tail: bool) =
-  var needsScope = false
-  for form in node.body:
-    needsScope = needsScope or ownsResultBindings(form)
-  if not needsScope:
-    compileBody(c, node.body, tail = tail)
-  else:
-    c.compileOwnedBlock(node.body, tail)
+  c.compileBlockBody(node.body, tail)
 
 proc compileIfPresent(c: var Compiler, node: Value, tail = false) =
-  ## (if_present name expr body... [else body...]) — evaluate `expr` once; when
-  ## its value is present (not nil), bind it to `name` and run the body,
-  ## otherwise run the optional else body. `name` is visible in the body only;
-  ## other declarations keep the enclosing scope, as in `if`.
+  ## Both arms own their declarations; only the present arm binds the value.
   if node.props.len != 0:
     raise newException(GeneError, "if_present does not accept props")
   let clauses = decodeIfPresent(node)
@@ -10532,14 +10311,14 @@ proc compileIfPresent(c: var Compiler, node: Value, tail = false) =
       binder.symVal.endsWith("..."):
     raise newException(GeneError,
       "if_present binding must be a plain local name, got " & binder.print())
-  compileExpr(c, clauses.tested)
+  c.compileHeader(clauses.tested)
   let absentJump = c.emitJump(opJumpIfAbsent)
-  c.compileBoundBody(binder.symVal, clauses.body, tail)
+  c.compileOwnedBlock(clauses.body, tail, binder.symVal)
   let endJump = c.emitJump(opJump)
   c.patchJump(absentJump)
   discard c.emit(opPop)
   if clauses.hasElse:
-    compileBody(c, clauses.elseBody, tail = tail)
+    c.compileBlockBody(clauses.elseBody, tail)
   else:
     c.emitConst NIL
   c.patchJump(endJump)

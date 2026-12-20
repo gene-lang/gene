@@ -138,6 +138,25 @@ log
 # ["undo partial work" "release" "handled boom"]
 ```
 
+`catch`, `unwind`, and `ensure` can read names declared in the protected
+body. If execution never reached a declaration or its initializer failed,
+the name reads as `nil`, even if it shadows an outer name:
+
+```gene runnable
+(var log [])
+(try
+  (let first 1)
+  (let second (fail "interrupted"))
+  (let third 3)
+  catch Error (log .push second)
+  ensure (log .push [first second third]))
+log
+# [nil [1 nil nil]]
+```
+
+Each handler and cleanup clause keeps its own declarations private. None
+of these names, including those from the protected body, escape the `try`.
+
 ## Causes and messages
 
 `^_cause` keeps the error that led to this one, so a boundary can report its

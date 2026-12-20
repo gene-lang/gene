@@ -1996,6 +1996,8 @@ proc analyzeBody(analysis: ErrorAnalysis, chunk: Chunk, environment: ErrorEnviro
     of opTaskScope, opSupervisor, opBlockScope:
       let bodyEnvironment = newErrorEnvironment(environment, environment.source, environment.prefix)
       bodyEnvironment.values = state.bindings
+      if inst.op == opBlockScope and inst.name.len > 0:
+        bodyEnvironment.values[inst.name] = ErrorBinding(value: state.pop())
       var nestedState = state
       let bodyChunk = chunk.subchunks[inst.intArg]
       let body = analysis.analyzeBody(bodyChunk, bodyEnvironment, function, depth + 1, permitted)

@@ -824,11 +824,13 @@ type
   MatchClause* = object
     pattern*: Value
     body*: Chunk
+    borrowScope*: bool           # no bindings, captures, or depth-relative accesses
 
   MatchProto* = ref object
     clauses*: seq[MatchClause]
     elseBody*: Chunk             # nil when there is no else branch
     tailResult*: bool            # selected arm result is the callable's result
+    elseBorrowsScope*: bool
 
   CatchClause* = object
     errorType*: Value            # source-level type following `catch`

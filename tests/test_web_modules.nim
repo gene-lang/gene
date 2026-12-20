@@ -76,6 +76,136 @@ suite "web bindings that shadow host globals":
     checkpoint ran.output
     check ran.exitCode == 0
 
+suite "web lexical control bodies":
+  test "headers, arms and iterations shadow without changing enclosing bindings":
+    let root = createTempDir("gene-web-scopes-", "")
+    defer: removeDir(root)
+    writeFile(root / "scopes.gene", """
+      (mod scopes ^profile web)
+      (macro choose [] `(do (if true (let x 1)) x))
+      (fn arms [x : Int] : (List Int)
+        (do (var total : Int 0))
+        (if (do (let x 0) false) (let x 1)
+          elif (do (let x 1) true)
+            (let before (fn [] : Int x))
+            (let x (+ x 2))
+            (set total (+ (before) x))
+          else (let x 3))
+        (if_not false (let x (+ x 1)) (set total (+ total x)))
+        (if_present n x (let x n) (set total (+ total x)) else (let x 0))
+        (if_present x nil (let local 0) else (let local x) (set total (+ total local)))
+        (match (do (let x 0) 10)
+          when %x (let x (+ x 1)) (set total (+ total x))
+          else (let x 0))
+        (let local 7)
+        [x total local (choose)])
+      (fn loops [] : (List Int)
+        (let log : (List Int) [])
+        (let x 2)
+        (var i 0)
+        (while (do (let x 2) (< i x))
+          (let x (+ x i)) (log .push x) (set i (+ i 1)) (continue))
+        (loop (let x (+ x 2)) (log .push x) (break))
+        (repeat x (let x (+ x 3)) (log .push x))
+        (for [x] in [[x]] (let i (+ x 4)) (log .push i))
+        (map_for [key x] in {^item 7} (log .push x))
+        (log .push x)
+        log)
+      (fn captures [] : (List (Fn [] Int))
+        (let fs : (List (Fn [] Int)) [])
+        (let i 2)
+        (var shared 0)
+        (repeat i in i
+          (var local 0)
+          (fs .push (fn [] : Int (set local (+ local 1)) (set shared (+ shared 1)) i))
+          (fs .push (fn [] : Int (+ (* local 10) shared)))
+          (continue))
+        fs)
+    """)
+    discard buildWebModule(root / "scopes.gene", root / "out")
+    writeFile(root / "out" / "check.mjs", """
+      import assert from 'node:assert/strict';
+      import {arms, loops, captures} from './scopes.mjs';
+      assert.deepEqual(arms(10n), [10n, 64n, 7n, 10n]);
+      assert.deepEqual(loops(), [2n, 3n, 4n, 5n, 5n, 6n, 7n, 2n]);
+      const [a, readA, b, readB] = captures();
+      assert.deepEqual([a(), readA(), readB(), b(), a(), readA(), readB()],
+                       [0n, 11n, 1n, 1n, 0n, 23n, 13n]);
+    """)
+    let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
+    checkpoint ran.output
+    check ran.exitCode == 0
+
+  test "protected declarations start nil and only completed initializers publish values":
+    let root = createTempDir("gene-web-try-scopes-", "")
+    defer: removeDir(root)
+    writeFile(root / "protected.gene", """
+      (mod protected ^profile web)
+      (fn failed_value [] : Any
+        (try (let value (fail "bad")) catch Error value))
+      (fn run [] : (List Any)
+        (let log : (List Any) [])
+        (let x 9)
+        (try
+          (try
+            (do (var [x y] [(+ x 1) 2]))
+            (let failed : Int (fail "first"))
+            (let skipped 4)
+            catch Error
+              (log .push failed) (log .push skipped)
+              (set x (+ x y))
+              (let y 20) (log .push y)
+              (try (fail "nested") catch Error (log .push $err/.message))
+              (log .push $err/.message)
+              (fail "second")
+            unwind
+              (log .push x) (log .push failed)
+              (let y 30) (log .push y)
+            ensure
+              (log .push y) (log .push skipped)
+              (let x (+ x 1)) (log .push x))
+          catch Error (log .push $err/.message))
+        (log .push x)
+        (try (let x 1) ensure (log .push x))
+        log)
+    """)
+    discard buildWebModule(root / "protected.gene", root / "out")
+    writeFile(root / "out" / "check.mjs", """
+      import assert from 'node:assert/strict';
+      import {run, failed_value} from './protected.mjs';
+      assert.equal(failed_value(), null);
+      assert.deepEqual(run(), [null, null, 20n, 'nested', 'first', 12n, null, 30n,
+                               2n, null, 13n, 'second', 9n, 1n]);
+    """)
+    let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
+    checkpoint ran.output
+    check ran.exitCode == 0
+
+  test "the web repeat index cannot be assigned to change the trip count":
+    var message = ""
+    try:
+      discard analyzeWebModule("(mod counter ^profile web) " &
+        "(fn run [] : Nil (repeat i in 2 (set i 10)))", "counter.gene")
+    except WebProfileError as error:
+      message = error.msg
+    check "cannot set immutable web binding: i" in message
+
+  test "private names do not escape and binders conflict with same-body declarations":
+    for body in ["(if true (let x 1)) x", "(if (do (let x 1) true) x)",
+        "(if_present n 1 (let x n) else x)", "(if_not true (let x 1)) x",
+        "(while false (let x 1)) x", "(loop (let x 1) (break)) x",
+        "(repeat 0 (let x 1)) x", "(for x in [1] (let x 1))",
+        "(repeat x in 1 (let x 1))", "(match 1 when x (let x 1))",
+        "(if_present x 1 (let x 1))", "(if true (do (let x 1)) (let x 2))",
+        "(try (let x 1) ensure nil) x", "(try nil catch Error (let x 1) ensure x)",
+        "(try nil unwind (let x 1) ensure x)", "(try nil ensure (let x 1)) x",
+        "(try (if true (let x 1)) catch Error x)",
+        "(try (let x 1) catch Error (set x 2))"]:
+      checkpoint body
+      expect WebProfileError:
+        discard analyzeWebModule("(mod invalid ^profile web) (fn run [] : Any " &
+          body & ")", "invalid.gene")
+
 suite "web leaf predicate":
   test "distinguishes text and scalar leaves from structures and callables":
     let root = createTempDir("gene-web-leaf-", "")
