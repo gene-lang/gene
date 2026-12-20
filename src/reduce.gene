@@ -1,15 +1,9 @@
 # Weak-head normalization, full normalization, and definitional equality.
 #
-# The only conversion rules in v0 are (§5.5):
-#
-#   β: App (Lam A body) arg --> subst_top(arg, body)
-#   δ: Const name           --> checked reducible definition body
-#   ζ: Let A value body     --> subst_top(value, body)
-#
-# There is no eta, no proof irrelevance, no iota reduction, and no recursion.
-# Delta unfolding follows declaration order, which is acyclic by construction,
-# so reduction terminates; the shared budget is still enforced so that *work* is
-# bounded and `Inconclusive` is deterministic.
+# The conversion rules are β (applications), δ (checked reducible definitions),
+# ζ (let substitution), and restricted ι (docs/restricted-inductives.md).
+# There is no eta, proof irrelevance, or arbitrary recursion. All reduction
+# shares the judgment's budget; Inconclusive is deterministic.
 #
 # These functions are only called on terms the kernel already established to be
 # well typed. An unexpected constructor therefore indicates an internal bug, not
@@ -23,14 +17,13 @@
 (import app_term lam_term pi_term structural_equal ^from "./term")
 (import subst_top ^from "./binding")
 (import env_lookup ^from "./environment")
+(import spine apply_spine ^from "./application")
 
 # ---------------------------------------------------------------------------
 # Weak-head normalization
 # ---------------------------------------------------------------------------
 
-# Expose the outer constructor of `term`, reducing beta, delta, and zeta at the
-# head only. `Sort`, `Var`, `Lam`, `Pi`, opaque `Const`, and an `App` whose
-# function is not a lambda are already weak-head normal.
+# Expose the outer constructor of `term`, reducing only at the head.
 (fn whnf [environment : (List Any), term, budget : Budget] : Node
   (charge budget 1)
   (let tag (head_tag term))
@@ -49,12 +42,7 @@
     when "Let"
       (whnf environment (subst_top (kids .get 1) (kids .get 2) budget) budget)
     when "App"
-      (let reduced_func (whnf environment (kids .get 0) budget))
-      (if (== (head_tag reduced_func) "Lam")
-        (let func_kids ($body reduced_func))
-        (whnf environment (subst_top (kids .get 1) (func_kids .get 1) budget) budget)
-      else
-        (app_term reduced_func (kids .get 1)))
+      (whnf_app environment term budget)
     else
       (reject_internal "whnf" tag)))
 
@@ -67,11 +55,63 @@
   else
     (whnf environment entry/value budget)))
 
+(fn entry_of [environment, term] : Map?
+  (if (== (head_tag term) "Const") (env_lookup environment (($body term) .get 0)) else nil))
+
+(fn take_args [args, start : Int, count : Int, budget : Budget] : (List Any)
+  (let selected [])
+  (repeat i in count
+    (charge budget 1)
+    (selected .push (args .get (+ start i))))
+  selected)
+
+(fn whnf_app [environment, term, budget : Budget] : Node
+  (let parsed (spine term budget))
+  (let args parsed/args)
+  (let head (whnf environment parsed/head budget))
+  (let count ($size args))
+  (if (== (head_tag head) "Lam")
+    (let body (($body head) .get 1))
+    (let reduced (subst_top (args .get 0) body budget))
+    (whnf environment (apply_spine reduced (take_args args 1 (- count 1) budget) budget) budget)
+  elif (== (head_tag head) "App")
+    # Delta/zeta may expose a partially applied constant. Flatten again only
+    # when the original head reduced to an application.
+    (whnf environment (apply_spine head args budget) budget)
+  else
+    (let rec (entry_of environment head))
+    (if (&& ($present? rec) (== rec/kind "recursor") (>= count rec/arity))
+      (let result (iota environment head rec args budget))
+      (if ($present? result) (whnf environment result budget) else (apply_spine head args budget))
+    else
+      (apply_spine head args budget))))
+
+(fn iota [environment, head, rec, args, budget : Budget] : Node?
+  (let arity rec/arity)
+  (let major (whnf environment (args .get (- arity 1)) budget))
+  (let parsed (spine major budget))
+  (let ctor (entry_of environment parsed/head))
+  (if (! (&& ($present? ctor) (== ctor/kind "constructor") (== ctor/family rec/family)
+             (== ctor/arity ($size parsed/args)))) (return nil))
+  (let fields parsed/args)
+  (let branch (args .get (+ 1 ctor/position)))
+  (let applied (apply_spine branch fields budget))
+  (let common (take_args args 0 (+ 1 rec/branch_count) budget))
+  (let ihs [])
+  (for field in ctor/recursive
+    (let prefix (take_args fields 0 field/field budget))
+    # The closed templates were generated from the field's checked index
+    # expressions. Applying them delegates capture avoidance to β.
+    (let indices ($map field/templates (fn [template_term] (apply_spine template_term prefix budget))))
+    (ihs .push (apply_spine head [common... indices... (fields .get field/field)] budget)))
+  (let reduced (apply_spine applied ihs budget))
+  (apply_spine reduced (take_args args arity (- ($size args) arity) budget) budget))
+
 # ---------------------------------------------------------------------------
 # Full normalization
 # ---------------------------------------------------------------------------
 
-# Beta/delta/zeta normal form. The result is closed under further reduction.
+# Full normal form under β, δ, ζ, and ι.
 (fn normalize [environment : (List Any), term, budget : Budget] : Node
   (charge budget 1)
   (let reduced (whnf environment term budget))

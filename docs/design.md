@@ -594,6 +594,8 @@ For each milestone:
 5. Report passing/failing tests, limitations, and any deviation from this proposal.
 6. Request a design review **before** adding any axiom, unchecked native primitive, recursion rule, or new definitional equality rule.
 
+**Milestone 0a extension:** [Restricted inductive rules](restricted-inductives.md) specify the additional declaration admission and ι-conversion rules. The existing rules remain the baseline for `Decl` declarations. The pre-implementation design review accepted the first-order fragment, conditional on replay-backed judgments and matching the computation templates to the checked field telescopes.
+
 Security and correctness notes:
 
 - The prover is safe only relative to its **trusted axioms, kernel implementation, and host runtime**.

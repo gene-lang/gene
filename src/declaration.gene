@@ -24,6 +24,7 @@
 (import empty_environment env_extend env_has declaration_entry ^from "./environment")
 (import infer_sort check_type ^from "./kernel")
 (import render_data pretty_term ^from "./format")
+(import check_inductive validate_inductive_form ^from "./inductive")
 
 # ---------------------------------------------------------------------------
 # Declaration shape
@@ -41,6 +42,7 @@
 # terms. The wrapper checks are deterministic but not fuel-metered; term
 # validation, scope, and typing share the declaration's single budget.
 (fn validate_declaration_form [raw] : Map
+  (if (== (head_tag raw) "Inductive") (return (validate_inductive_form raw)))
   (if (! (is_node raw))
     (fail
       (KernelRejection ^_msg $"expected a Decl node, got ${(render_data raw)}" ^code "E_DECLARATION" ^stage "declaration" ^path [] ^expected "a (Decl ^kind ... ^name ... ^type ... ^value ...) node" ^actual (render_data raw))))
@@ -123,6 +125,7 @@
 # their scope in the empty local context; infer the declared sort (a theorem
 # must be `Prop`); check the body; extend the environment.
 (fn check_declaration [environment : (List Any), raw, limits : Limits] : (List Any)
+  (if (== (head_tag raw) "Inductive") (return (check_inductive environment raw limits)))
   (let form (validate_declaration_form raw))
   (let name form/name)
   (if (env_has environment name)

@@ -1,0 +1,141 @@
+(import $test/[describe it])
+(import check check_library is_checked is_valid is_rejected describe_result ^from "../src/api")
+(import const_ref apply elaborate ^from "../src/build")
+(import make_limits ^from "../src/errors")
+(import binary_int_library math_int_literal ^from "../src/binary_int")
+
+# Fixed-carrier equality is test-local. Its only constructor requires equal
+# indices, so checking refl against Eq actual expected exercises conversion.
+(let int_eq_decl
+  `(Inductive ^name "Test.BinaryInt.Eq" ^sort 0
+    ^indices [(Const "Foundation.MathInt") (Const "Foundation.MathInt")]
+    ^constructors [
+      (Constructor ^name "Test.BinaryInt.refl" ^type
+        (Pi (Const "Foundation.MathInt")
+          (App (App (Const "Test.BinaryInt.Eq") (Var 0)) (Var 0))))
+    ]))
+(let order_eq_decl
+  `(Inductive ^name "Test.BinaryInt.OrderEq" ^sort 0
+    ^indices [(Const "Foundation.MathInt.Ordering") (Const "Foundation.MathInt.Ordering")]
+    ^constructors [
+      (Constructor ^name "Test.BinaryInt.orderRefl" ^type
+        (Pi (Const "Foundation.MathInt.Ordering")
+          (App (App (Const "Test.BinaryInt.OrderEq") (Var 0)) (Var 0))))
+    ]))
+(let declarations (binary_int_library))
+(let library [declarations... int_eq_decl order_eq_decl])
+(let limits (make_limits ^fuel 1000000 ^max_nodes 20000 ^max_depth 180))
+(let int_eq (const_ref "Test.BinaryInt.Eq"))
+(let int_refl (const_ref "Test.BinaryInt.refl"))
+(let order_eq (const_ref "Test.BinaryInt.OrderEq"))
+(let order_refl (const_ref "Test.BinaryInt.orderRefl"))
+
+(fn int_op [name : Str] (const_ref ($to_str "Foundation.MathInt." name)))
+
+# The leading 1 is implicit. These hand-written bit vectors build only
+# constructors, independent of the arithmetic definitions under test.
+(fn magnitude [bits]
+  (var p (const_ref "Foundation.Positive.one"))
+  (for bit in bits
+    (set p (apply (const_ref (if (== bit 0) "Foundation.Positive.bit0" else "Foundation.Positive.bit1")) p)))
+  p)
+
+(fn pos [bits] (apply (int_op "pos") (magnitude bits)))
+(fn neg [bits] (apply (int_op "neg") (magnitude bits)))
+
+(let z (int_op "zero"))
+(let p1 (pos []))
+(let p2 (pos [0]))
+(let p3 (pos [1]))
+(let p4 (pos [0 0]))
+(let p5 (pos [0 1]))
+(let p6 (pos [1 0]))
+(let p7 (pos [1 1]))
+(let p8 (pos [0 0 0]))
+(let p9 (pos [0 0 1]))
+(let p30 (pos [1 1 1 0]))
+(let p127 (pos [1 1 1 1 1 1]))
+(let p128 (pos [0 0 0 0 0 0 0]))
+(let n1 (neg []))
+(let n2 (neg [0]))
+(let n3 (neg [1]))
+(let n5 (neg [0 1]))
+(let n6 (neg [1 0]))
+(let n7 (neg [1 1]))
+(let n9 (neg [0 0 1]))
+
+(fn check_equality [eq refl actual expected]
+  (check library (elaborate (apply refl expected) limits)
+    (elaborate (apply eq actual expected) limits) limits))
+
+(fn assert_equality [eq refl actual expected]
+  (let verdict (check_equality eq refl actual expected))
+  ($assert (is_valid verdict) (describe_result verdict)))
+
+(fn assert_vectors [name : Str, eq, refl, vectors]
+  (let op (int_op name))
+  (for v in vectors
+    (assert_equality eq refl (apply op (v .get 0) (v .get 1)) (v .get 2))))
+
+(describe "independent binary MathInt"
+  (it "admits all declarations from an empty environment" []
+    (let verdict (check_library declarations limits))
+    ($assert (is_checked verdict) (describe_result verdict)))
+
+  (it "negates and returns sign as minus one, zero, or one" []
+    (let negate (int_op "negate"))
+    (let sign (int_op "sign"))
+    (assert_equality int_eq int_refl (apply negate z) z)
+    (assert_equality int_eq int_refl (apply negate p7) n7)
+    (assert_equality int_eq int_refl (apply negate n7) p7)
+    (assert_equality int_eq int_refl (apply sign z) z)
+    (assert_equality int_eq int_refl (apply sign p7) p1)
+    (assert_equality int_eq int_refl (apply sign n7) n1))
+
+  (it "adds with carry, all sign pairs, and canonical cancellation" []
+    (assert_vectors "add" int_eq int_refl
+      [[z p5 p5] [n5 z n5] [p1 p1 p2] [p2 p6 p8] [p3 p5 p8] [n2 n3 n5]
+       [p5 n7 n2] [n5 p7 p2] [n7 p7 z] [p127 p1 p128]]))
+
+  (it "subtracts with borrow and can cross zero in either direction" []
+    (assert_vectors "sub" int_eq int_refl
+      [[p8 p1 p7] [p1 p8 n7] [p6 p3 p3] [p3 p6 n3]
+       [p6 p5 p1] [p2 p5 n3] [p5 p2 p3] [p2 p3 n1] [p3 p2 p1] [p5 p5 z]
+       [z p7 n7] [n5 n6 p1] [p5 n2 p7] [p128 p1 p127]]))
+
+  (it "multiplies by shift and add, with the correct sign and zero" []
+    (assert_vectors "mul" int_eq int_refl
+      [[z n5 z] [p5 z z] [p1 p5 p5] [p3 p3 p9] [p6 p5 p30]
+       [p3 n3 n9] [n3 p3 n9] [n3 n3 p9]]))
+
+  (it "compares across signs and uses the high bits before the low bit" []
+    (let lt (int_op "Ordering.lt"))
+    (let eq (int_op "Ordering.eq"))
+    (let gt (int_op "Ordering.gt"))
+    (assert_vectors "compare" order_eq order_refl
+      [[z z eq] [z p1 lt] [z n1 gt] [p1 z gt] [n1 z lt] [n7 p7 lt] [p7 n7 gt]
+       [p2 p3 lt] [p3 p2 gt] [p3 p4 lt] [p4 p3 gt] [p7 p7 eq]
+       [n7 n6 lt] [n6 n7 gt] [n7 n7 eq]]))
+
+  (it "checks carry at the 48-bit and 64-bit boundaries" []
+    # Subset of the external-oracle vectors in verification/tests/fixtures.
+    (let n math_int_literal)
+    (assert_vectors "add" int_eq int_refl
+      [[(n 140737488355327) p1 (n 140737488355328)]
+       [(n 9223372036854775807) p1 (n 9223372036854775808)]]))
+
+  (it "checks subtraction below the low int64 boundary" []
+    (let n math_int_literal)
+    (assert_vectors "sub" int_eq int_refl
+      [[(n -9223372036854775808) p1 (n -9223372036854775809)]]))
+
+  (it "checks a shift and add beyond 128 bits" []
+    (let n math_int_literal)
+    (assert_vectors "mul" int_eq int_refl
+      [[p2 (n 170141183460469231731687303715884105728)
+        (n 340282366920938463463374607431768211456)]]))
+  (it "rejects reflexivity for an incorrect computed result" []
+    (let actual (apply (int_op "mul") p3 p3))
+    (let verdict (check_equality int_eq int_refl actual p8))
+    ($assert (is_rejected verdict) (describe_result verdict))
+    ($assert (== verdict/code "E_TYPE_MISMATCH") (describe_result verdict))))

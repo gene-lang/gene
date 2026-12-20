@@ -1,18 +1,7 @@
-# A verifier-owned session for repeated queries (§6).
-#
-# A one-shot `infer`/`check` replays the declaration list on every call, which is
-# the simplest trust story: the caller always passes declarations, never an
-# environment. Tooling such as the proof builders would pay O(library) per query,
-# so `open_session` replays once and keeps the derived environment private.
-#
-# The handle is a **convenience, not a security boundary**. It is accepted only
-# by the session functions here; no entry point takes an environment where a
-# declaration list belongs. Each query gets a fresh deterministic budget, so a
-# session cannot be used to smuggle exhausted fuel between queries.
-#
-# `open_session` itself validates and replays the declarations, so a forged
-# handle cannot be constructed by hand: `is_session` accepts only the shape this
-# module returns, and the environment inside it was built by replay.
+# Session conveniences (§6 and docs/restricted-inductives.md).
+# The node can be constructed by a caller. The environment property is for
+# inspection only; every judgment replays source declarations to establish
+# provenance before using generated kernel descriptors.
 
 (mod math_session
   @doc "Verifier-owned session with a replayed environment")
@@ -27,12 +16,11 @@
 (import pretty_term ^from "./format")
 (import capture ^from "./results")
 
-# Replay the declarations once and return `(Session ^environment ... ^limits ...)`
-# or a `Rejected`/`Inconclusive` result.
+# Validate declarations and retain them for replay-backed queries.
 (fn open_session [declarations, limits : Limits = (default_limits)] : Node
   (capture (fn []
              (let environment (replay_library declarations limits))
-             `(Session ^environment %environment ^limits %limits))))
+             `(Session ^declarations %declarations ^environment %environment ^limits %limits))))
 
 (fn is_session [value] : Bool
   (let tag (head_tag value))
@@ -40,7 +28,7 @@
     false
   else
     (let props ($props value))
-    (&& ($present? props/environment) ($present? props/limits))))
+    (&& ($present? props/declarations) ($present? props/limits))))
 
 # The admitted names, oldest first.
 (fn session_names [session] : (List Str)
@@ -56,8 +44,9 @@
         (let limits session/limits)
         (let budget (new_budget limits))
         (let core (validate_term_in term limits budget))
-        (scope_check session/environment 0 core budget)
-        (let inferred (infer_type session/environment [] core budget))
+        (let environment (replay_library session/declarations limits))
+        (scope_check environment 0 core budget)
+        (let inferred (infer_type environment [] core budget))
         (let text (pretty_term inferred))
         `(Inferred ^type %inferred ^type_display %text)))))
 
@@ -72,9 +61,10 @@
         (let budget (new_budget limits))
         (let core (validate_term_in term limits budget))
         (let expected_core (validate_term_in expected limits budget))
-        (scope_check session/environment 0 core budget)
-        (scope_check session/environment 0 expected_core budget)
-        (check_closed session/environment core expected_core budget)
+        (let environment (replay_library session/declarations limits))
+        (scope_check environment 0 core budget)
+        (scope_check environment 0 expected_core budget)
+        (check_closed environment core expected_core budget)
         `(Valid ^expected %expected_core)))))
 
 (fn session_count [session] : Int

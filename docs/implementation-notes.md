@@ -152,11 +152,11 @@ changes the calculus.
 10. **`Let` is typed through its contractum** as specified, with no sharing. A
     chain of lets that duplicates its predecessor grows the contractum; the
     budget turns that into `Inconclusive`.
-11. **Sessions are data, not opaque handles.** `(Session ^environment ... ^limits
-    ...)` is accepted only by the session functions. A hand-written value has the
-    right shape but cannot smuggle an un-replayed environment past the public
-    entry points, because those entry points take declarations. The handle is a
-    convenience (review addendum point 2).
+11. **Sessions are data, not opaque handles.** `(Session ^declarations ... ^environment ... ^limits ...)`
+    retains the source declarations. Session judgments replay them rather than
+    trusting the caller-supplied environment. The environment is for inspection;
+    it does not authorize an inductive computation rule. This trades repeated
+    replay cost for a simple trust boundary.
 12. **One `apply` name.** The term constructor is `build.apply` (variadic); the
     proof helper is `proof.apply_rule`, since a single module cannot bind both.
     `intro`, `exact`, and `hypothesis` match the design's names.
@@ -319,10 +319,10 @@ Bruijn form.
 - **Performance is prototype-grade.** Environment lookup is a linear scan,
   freezing copies validated trees, normalization has no sharing or thunking, and
   `Let` is exponential in the worst case by design.
-- **The calculus is deliberately weak.** No inductives, equality, arithmetic,
-  axioms, cumulativity, universe polymorphism, proof irrelevance, metas, or
-  tactics. `Prop` elimination rules are not yet a question because there are no
-  inductives.
+- **Restricted inductives only.** No mutual or nested families, general recursion,
+  elimination from `Prop` into data, axioms, cumulativity, universe polymorphism,
+  proof irrelevance, metas, or tactics. The MVP reference checker still checks
+  only the previous calculus; the indexed pilot has a separate local model.
 - **`max_nodes` applies per validated term**, not per declaration list; a huge
   library is bounded by per-declaration limits and fuel.
 - **The builder work bound uses `max_nodes` per elaboration**, so a very large
@@ -335,3 +335,27 @@ or inductive equality with its conversion rules and a deliberate axiom policy;
 inductive families with positivity and guarded elimination before iota; universe
 variables and constraints; normalization by evaluation and hash-consing; and a
 scoped Lean exporter/importer for differential testing only.
+
+## Milestone 0a implementation and acceptance map
+
+The [reviewed inductive rules](restricted-inductives.md) extend the MVP without
+adding axioms or kernel primitives for arithmetic. `src/inductive.gene` checks
+declarations and generates eliminators; `src/application.gene` and `src/reduce.gene`
+implement the shared spine operations and ι-reduction. Neither the parser nor
+the Gene VM changes.
+
+| Deliverable | Acceptance fixtures |
+| --- | --- |
+| Admission, positivity, generated types, replay, and session provenance | `inductive_spec`: Nat and indexed equality, round-trip serialization, wrong indices, negative recursive fields, generated-name collision, low fuel, and submitted session data |
+| ι-reduction | `inductive_spec`: recursive fields, stuck major premise, convertible indices; `foundation_spec`: dependent proof use and application of function-valued results |
+| Logic, Nat, and measure induction | `foundation_spec`: replay of `foundation_library`, proof using strong induction, invalid step rejection, binary-measure conversion |
+| Binary MathInt | `binary_int_spec`: signed arithmetic, ordering, wrong-result rejection, and selected independent vectors crossing 48-, 64-, and 128-bit boundaries |
+| Checked symbolic arithmetic and maps | `foundation_spec`: equality transport and starter integer identities from `int_laws`, map operations, same-key update theorem, concrete restriction checks |
+| Indexed judgment fit | `inductive_pilot_spec`: checked decreasing-count loop and call, mutated and missing premises, test-only index model, and proof-cost measurement |
+
+Remaining before closing 0a: derive the binary integer ring/order and measure
+laws needed by the full summation proof; finish general finite-map domain,
+freshness, and lookup-equivalence laws; and extend independent comparison to
+generated branch types and reduction beyond the pilot fragment. Large binary
+reductions may be `Inconclusive` with current fuel limits; fixture results do
+not establish a normalization or consistency theorem.

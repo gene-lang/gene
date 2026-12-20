@@ -1,0 +1,72 @@
+# Logic, order, and strong induction are checked as ordinary declarations.
+(import $test/[describe it assert_equal])
+(import check_library check is_checked is_rejected is_valid describe_result ^from "../src/api")
+(import named lambda forall elaborate ^from "../src/build")
+(import foundation_library nat zero at below ^from "../src/foundation")
+(import finite_map_library ^from "../src/finite_map")
+(import binary_int_library math_int_literal ^from "../src/binary_int")
+(import measure_library ^from "../src/int_measure")
+(import integer_laws ^from "../src/int_laws")
+
+(describe "Milestone 0a logic and Nat"
+  (it "replays the library, including the derived strong-induction theorem" []
+    (let result (check_library (foundation_library)))
+    ($assert (is_checked result) (describe_result result))
+    (assert_equal ($last result/names) "Foundation.Nat.strong_induction"))
+
+  (it "uses strong induction at an arbitrary Nat, without admitting the step as a theorem" []
+    (let p (lambda "k" (nat) (at "True")))
+    (let n (named "n"))
+    (let step (lambda "k" (nat) (lambda "smaller" (below p (named "k")) (at "True.intro"))))
+    (let proof (lambda "n" (nat) (at "Nat.strong_induction" p step n)))
+    (let claim (forall "n" (nat) (at "True")))
+    (let result (check (foundation_library) (elaborate proof) (elaborate claim)))
+    ($assert (is_valid result) (describe_result result)))
+
+  (it "rejects using the induction theorem without a valid step" []
+    (let p (lambda "k" (nat) (at "False")))
+    (let proof (at "Nat.strong_induction" p (at "True.intro") (zero)))
+    (let result (check (foundation_library) (elaborate proof) (elaborate (at "False"))))
+    ($assert (is_rejected result) (describe_result result))))
+
+(describe "Milestone 0a finite maps"
+  (it "replays lookup, update, restriction and the same-key law" []
+    (let foundation (foundation_library))
+    (let maps (finite_map_library "Foundation.Nat"))
+    (let verdict (check_library [foundation... maps...]))
+    ($assert (is_checked verdict) (describe_result verdict))
+    (assert_equal ($last verdict/names) "Foundation.State.lookup_put_same"))
+
+  (it "restricts a map and preserves lookup on retained keys" []
+    (let foundation (foundation_library))
+    (let maps (finite_map_library "Foundation.Nat"))
+    (let library [foundation... maps...])
+    (let z (zero))
+    (let one (at "Nat.succ" z))
+    (let initial (at "State.put" z one (at "State.put" one z (at "State.empty"))))
+    (let keep (lambda "k" (nat) (at "Nat.equal" (named "k") z)))
+    (let projected (at "State.restrict" keep initial))
+    (let actual (at "State.lookup" z projected))
+    (let good (check library (elaborate (at "EqLookup.refl" (at "State.present" one)))
+                (elaborate (at "EqLookup" actual (at "State.present" one)))))
+    ($assert (is_valid good) (describe_result good))
+    (let missing (at "State.missing"))
+    (let removed (check library (elaborate (at "EqLookup.refl" missing))
+                   (elaborate (at "EqLookup" (at "State.lookup" one projected) missing))))
+    ($assert (is_valid removed) (describe_result removed))))
+
+(describe "Milestone 0a measure conversion"
+  (it "reduces positive binary measures and clamps negatives to zero" []
+    (let base (foundation_library))
+    (let ints (binary_int_library))
+    (let measures (measure_library))
+    (let laws (integer_laws))
+    (let library [base... ints... measures... laws...])
+    (let z (zero))
+    (let three (at "Nat.succ" (at "Nat.succ" (at "Nat.succ" z))))
+    (for case in [[3 three] [-3 z] [0 z]]
+      (let want (case .get 1))
+      (let actual (at "MathInt.to_nat" (math_int_literal (case .get 0))))
+      (let result (check library (elaborate (at "EqNat.refl" want))
+        (elaborate (at "EqNat" actual want))))
+      ($assert (is_valid result) (describe_result result)))))

@@ -87,6 +87,7 @@
 # `^reducible` is emitted only when true, so two equal declarations always
 # serialize identically regardless of how the input spelled them.
 (fn format_declaration [declaration] : Str
+  (if (== (head_tag declaration) "Inductive") (return (format_inductive declaration)))
   (let props ($props declaration))
   (let reducible (?? props/reducible false))
   (let kind (?? props/kind ""))
@@ -99,6 +100,16 @@
            " ^value " (format_term value)
            (if reducible " ^reducible true" else "")
            ")"))
+
+(fn format_inductive [declaration] : Str
+  (let props ($props declaration))
+  (let indices ($map props/indices (fn [term] (format_term term))))
+  (let constructors ($map props/constructors
+    (fn [constructor]
+      (let c ($props constructor))
+      ($to_str "(Constructor ^name " (quote_string c/name) " ^type " (format_term c/type) ")"))))
+  ($to_str "(Inductive ^name " (quote_string props/name) " ^sort " props/sort
+    " ^indices [" ($str/join indices " ") "] ^constructors [" ($str/join constructors " ") "])"))
 
 # Serialize an ordered declaration list, one declaration per line.
 (fn format_library [declarations : (List Any)] : Str
@@ -222,6 +233,7 @@
 # Display one declaration without its proof body: the statement is what a
 # reader needs in a diagnostic or an example transcript.
 (fn pretty_declaration [declaration] : Str
+  (if (== (head_tag declaration) "Inductive") (return (format_inductive declaration)))
   (let props ($props declaration))
   (let kind (?? props/kind "declaration"))
   (let name (?? props/name "?"))
