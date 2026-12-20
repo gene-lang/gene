@@ -1,0 +1,8 @@
+{^format 1
+ ^name "gene/verification"
+ ^version "0.1.0"
+ ^description "Milestone 0b semantics fixtures, annotation fixtures, and Int audit for Gene formal verification"
+ ^files {
+   ^include ["package.gene" "README.md" "docs/**" "tests/**"]
+   ^exclude ["**/.gene-packages/**"]
+ }}
