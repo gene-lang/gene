@@ -2,7 +2,7 @@
 
 This package currently contains **Milestone 0b** of the Gene formal verification design (`tmp/verification.md`, v0.5 draft — not yet tracked in git; `tmp/` is ignored): pinning actual Gene runtime and reader semantics before extending the Math kernel (Milestone 0a) or formalizing Gene Core (Milestone 1).
 
-[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the restricted kernel extension implemented in the separate Math checkout and the library work still required for Milestones 1 and 2.
+[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries, independent recursor checks, and handoff to Milestones 1 and 2 in the separate Math checkout.
 
 See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, including:
 

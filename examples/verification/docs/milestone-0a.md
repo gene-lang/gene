@@ -1,6 +1,6 @@
 # Milestone 0a: Gene Math foundation proposal
 
-**Status:** Kernel extension and initial libraries implemented in the separate `examples/math` checkout. The [restricted inductive rules](../../math/docs/restricted-inductives.md) record the review and implementation contract. Milestone 0a remains open for the remaining arithmetic/state lemmas and broader cross-checks below. The notation describes Math data, not new Gene source syntax.
+**Status:** The scoped 0a foundation is implemented in the separate `examples/math` checkout. The [restricted inductive rules](../../math/docs/restricted-inductives.md) record the review and implementation contract. No new Gene syntax, axioms, or runtime changes are required.
 
 ## Goal and scope
 
@@ -91,6 +91,8 @@ Cross-check the new rules with an independent checker for a restricted fragment,
 
 **Implemented:** atomic admission and replay, generated eliminators and ι, binary arithmetic and comparison, a checked Nat strong-induction theorem and integer-to-Nat measure conversion, and finite-map operations with the same-key update law. The call/loop pilot checks a representative indexed judgment and compares valid and mutated constructor proofs with an independent index model.
 
-**Still open:** the full arithmetic/order lemma set for `sum`, remaining finite-state laws, and broader independent checking of generated recursors. These are distinct from Milestone 1's Core semantics and Milestone 2's program proofs; the pilot is not a proof about a Gene program.
+**Foundation handoff:** `summation_foundation` replays checked proofs for the binary summation update, nonnegative comparison and exit, literal subtraction variant `n - i`, and range index offset `(i - 1) + 1 = i`. The summation update needs nonnegative counter and accumulator premises; carry `0 ≤ s` explicitly in the loop invariant. Finite-map update, restriction, domain, freshness, and lookup-equivalence laws replay with these declarations. The independent named recursor suite checks generated signatures and normal forms, including open recursive indices and mutated proofs.
+
+**Limitations:** The arithmetic laws cover the summation fragment, not a complete signed ring theory. The independent recursor comparison covers a restricted fixture calculus. Larger proofs may need explicit fuel; the summation replay tests use 3,000,000 without changing kernel defaults. Formal Gene Core semantics, source correspondence (including the existing `$range` bounds), and the program proofs remain Milestone 1 and 2 work.
 
 The countdown/call pilot's theorem check uses 4,716 fuel, 134 input term nodes, and a proof depth of 18 with the default Math limits. This is a pilot measurement, not an estimate for `sum`.
