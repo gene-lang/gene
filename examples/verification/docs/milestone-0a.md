@@ -1,6 +1,6 @@
 # Milestone 0a: Gene Math foundation proposal
 
-**Status:** The scoped 0a foundation is implemented in the separate `examples/math` checkout. The [restricted inductive rules](../../math/docs/restricted-inductives.md) record the review and implementation contract. No new Gene syntax, axioms, or runtime changes are required.
+**Status:** The scoped 0a foundation is implemented in the sibling `examples/math` package. The [restricted inductive rules](../../math/docs/restricted-inductives.md) record the review and implementation contract. No new Gene syntax, axioms, or runtime changes are required.
 
 ## Goal and scope
 

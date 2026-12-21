@@ -7,7 +7,7 @@ Gene 0.1.0 (release; macosx/arm64; Nim 2.4.2; mm=orc; nim-opt=speed;
 panics=true; bounds=true; overflow=true)
 ```
 
-Branch: `verification/milestone-0b` (separate from `examples/math`, which is its own gitignored repository and remains untouched pending Milestone 0a design review).
+Original audit branch: `verification/milestone-0b`. Math was a separate checkout during the audit; it is now tracked in the same repository under `examples/math`.
 
 ---
 
