@@ -1,0 +1,84 @@
+# Checked nontermination criterion for the big-step While rules.
+(mod verification_nontermination)
+(import c n define ^from "./core")
+(import lemma syntax_cases named_spine der_ind ^from "./induction")
+(import judgment_cases ^from "./observations")
+(import evals execs semantics_rules ^from "./semantics")
+(import at ^from "./foundation" ^pkg "math")
+(import prop forall implies lambda apply ^from "./build" ^pkg "math")
+
+(fn impossible [] (at "False"))
+(fn no_false [f, test] (c "GuardNeverFalse" f test))
+(fn while_term [test, body] (c "Syntax.while" test body))
+(fn true_val [] (c "Val.bool" (at "Bool.true")))
+(fn false_val [] (c "Val.bool" (at "Bool.false")))
+
+(fn no_false_def [] : Node
+  (define "GuardNeverFalse" [["F" (c "Functions")] ["test" (c "Syntax")]] (prop)
+    (forall "state" (at "State")
+      (implies (evals (n "F") (n "state") (n "test") (false_val)) (impossible)))))
+
+(fn command_property [f, cmd]
+  (syntax_cases cmd (prop) (fn [tag fields]
+    (if (== tag "while") (implies (no_false f (fields .get 0)) (impossible))
+      else (at "True")))))
+
+(fn loop_property [] : Node
+  (let tt (at "True"))
+  (define "LoopTerminationEvidence" [["j" (c "Judgment")]] (prop)
+    (judgment_cases (prop) (n "j") tt (command_property (n "F") (n "cmd")) tt tt tt)))
+
+(fn no_loop_branch [judgment, fields, hypotheses]
+  (let shape (named_spine judgment))
+  (let tt (at "True.intro"))
+  (if (!= shape/head "Core.Judgment.exec") (return tt))
+  (let args shape/args)
+  (let command (named_spine (args .get 1)))
+  (if (!= command/head "Core.Syntax.while") (return tt))
+  (let assumption (no_false (args .get 0) (command/args .get 0)))
+  (lambda "_never_false" assumption
+    (if (== ($size hypotheses) 1)
+      (apply (n "_never_false") (args .get 2) (n "guard"))
+    else
+      (apply (n "_derivation_ih_2") (n "_never_false")))))
+
+(fn loop_lemma [] : Node
+  (let j (n "j"))
+  (let proof (n "proof"))
+  (let goal (c "LoopTerminationEvidence" j))
+  (let motive (lambda "j" (c "Judgment") goal))
+  (lemma "while_requires_false_guard" [["j" (c "Judgment")] ["proof" (c "Derives" j)]] goal
+    (der_ind (semantics_rules) motive j proof no_loop_branch)))
+
+(fn true_not_false [] : Node
+  (let v (n "v"))
+  (let flag (n "flag"))
+  (let value (c "Val"))
+  (let bool (at "Bool"))
+  (let motive (lambda "v" value
+    (c "Val.rec" (lambda "_" value (prop)) (lambda "x" (at "MathInt") (impossible))
+      (lambda "flag" bool (at "Bool.rec" (lambda "_" bool (prop))
+        (impossible) (at "True") flag)) v)))
+  (lemma "true_value_not_false" [["h" (c "EqVal" (true_val) (false_val))]] (impossible)
+    (c "EqVal.subst" (true_val) (false_val) motive (n "h") (at "True.intro"))))
+
+(fn literal_true_loop [] : Node
+  (let f (n "F"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let body (n "body"))
+  (let guard (c "Syntax.lit" (true_val)))
+  (let j (c "Judgment.exec" f (while_term guard body) s out))
+  (let state (n "state"))
+  (let d (n "d"))
+  (lemma "while_true_no_execution"
+    [["F" (c "Functions")] ["S" (at "State")] ["out" (at "State")] ["body" (c "Syntax")]
+     ["proof" (c "Derives" j)]] (impossible)
+    (c "while_requires_false_guard" j (n "proof")
+      (lambda "state" (at "State")
+        (lambda "d" (evals f state guard (false_val))
+          (c "true_value_not_false"
+            (c "derivation_observation" (c "Judgment.eval" f state guard (false_val)) d)))))))
+
+(fn nontermination_library [] : (List Any)
+  [(no_false_def) (loop_property) (loop_lemma) (true_not_false) (literal_true_loop)])

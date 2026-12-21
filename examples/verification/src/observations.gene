@@ -1,0 +1,84 @@
+# Checked consequences of the big-step relation. No reduction of source
+# Gene code participates in these proofs (verification design §6.5).
+(mod verification_observations)
+(import c n inductive rule define ^from "./core")
+(import syntax_cases named_spine lemma der_ind ^from "./induction")
+(import semantics_rules ^from "./semantics")
+(import at nat lambda_all ^from "./foundation" ^pkg "math")
+(import prop lambda ^from "./build" ^pkg "math")
+
+(fn judgment_cases [result_type, argument, eval, exec, args, invoke, bind]
+  (let f (c "Functions"))
+  (let syn (c "Syntax"))
+  (let s (at "State"))
+  (let v (c "Val"))
+  (let values (c "Values"))
+  (c "Judgment.rec" (lambda "_judgment" (c "Judgment") result_type)
+    (lambda_all [["F" f] ["S" s] ["e" syn] ["v" v]] eval)
+    (lambda_all [["F" f] ["cmd" syn] ["S" s] ["out" s]] exec)
+    (lambda_all [["F" f] ["S" s] ["args" syn] ["vs" values]] args)
+    (lambda_all [["F" f] ["id" (nat)] ["vs" values] ["v" v]] invoke)
+    (lambda_all [["params" (c "Params")] ["vs" values] ["S" s]] bind)
+    argument))
+
+(fn primitive_sort [tag : Str]
+  (match tag
+    when "add" "int" when "sub" "int" when "mul" "int" when "neg" "int"
+    when "not" "bool" when "eq" "bool" when "ne" "bool"
+    when "lt" "bool" when "le" "bool" when "gt" "bool" when "ge" "bool"
+    when "and" "bool" when "or" "bool"
+    else nil))
+
+(fn state_equality [] : Node
+  (let s (at "State"))
+  (inductive "EqState" 0 [s s]
+    [(rule "EqState.refl" [["value" s]] (c "EqState" (n "value") (n "value")))]))
+
+(fn evaluation_evidence [s, e, value]
+  (syntax_cases e (prop) (fn [tag fields]
+    (let sort (primitive_sort tag))
+    (if (== tag "lit")
+      (c "EqVal" (fields .get 0) value)
+    elif (== tag "read")
+      (at "EqLookup" (at "State.lookup" (fields .get 0) s) (at "State.present" value))
+    elif ($present? sort)
+      (c "EqTy" (c "value_type" value) (c ($to_str "Ty." sort)))
+    else (at "True")))))
+
+(fn statement_evidence [cmd, input, output]
+  (syntax_cases cmd (prop) (fn [tag fields]
+    (if (== tag "skip") (c "EqState" input output) else (at "True")))))
+
+(fn observation_def [] : Node
+  (let tt (at "True"))
+  (define "Observes" [["j" (c "Judgment")]] (prop)
+    (judgment_cases (prop) (n "j")
+      (evaluation_evidence (n "S") (n "e") (n "v"))
+      (statement_evidence (n "cmd") (n "S") (n "out")) tt tt tt)))
+
+(fn prove_observation [judgment, fields, hypotheses]
+  (let shape (named_spine judgment))
+  (let args shape/args)
+  (let tt (at "True.intro"))
+  (if (== shape/head "Core.Judgment.eval")
+    (let e (named_spine (args .get 2)))
+    (let v (args .get 3))
+    (let tag ($str/slice_bytes e/head 12 ($str/byte_size e/head)))
+    (let sort (primitive_sort tag))
+    (if (== tag "lit") (c "EqVal.refl" v)
+     elif (== tag "read") (n "found")
+     elif ($present? sort) (c "EqTy.refl" (c ($to_str "Ty." sort)))
+     else tt)
+  elif (== shape/head "Core.Judgment.exec")
+    (let command (named_spine (args .get 1)))
+    (if (== command/head "Core.Syntax.skip") (c "EqState.refl" (args .get 2)) else tt)
+  else tt))
+
+(fn observations [] : (List Any)
+  (let j (n "j"))
+  (let d (n "d"))
+  (let result (c "Observes" j))
+  (let motive (lambda "j" (c "Judgment") result))
+  [(state_equality) (observation_def)
+   (lemma "derivation_observation" [["j" (c "Judgment")] ["d" (c "Derives" j)]] result
+     (der_ind (semantics_rules) motive j d prove_observation))])

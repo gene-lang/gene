@@ -1,0 +1,275 @@
+# Milestone 1, verification design §§4–5. Append typing_library to core_base
+# and replay the candidates in Math; the Gene builders are not type checkers.
+(mod verification_typing)
+(import c n inductive rule define eq_at ^from "./core")
+(import lambda forall prop ^from "./build" ^pkg "math")
+(import at nat lambda_all ^from "./foundation" ^pkg "math")
+(import choose ^from "./finite_map" ^pkg "math")
+
+(fn context_at [ctx, key] (c "context_at" ctx key))
+(fn context_entry [ctx, key, ty, mut]
+  (c "EqContextLookup" (context_at ctx key) (c "ContextLookup.some" ty mut)))
+(fn context_fresh [ctx, key]
+  (c "EqContextLookup" (context_at ctx key) (c "ContextLookup.none")))
+
+(fn context_declarations [] : (List Any)
+  (let ctx (c "Context"))
+  (let found (c "ContextLookup"))
+  (let entry [["key" (nat)] ["ty" (c "Ty")] ["mut" (c "Mut")]])
+  [(inductive "Context" 1 []
+    [["Context.nil" ctx]
+     (rule "Context.cons" [entry... ["tail" ctx]] ctx)])
+   (inductive "ContextLookup" 1 []
+    [["ContextLookup.none" found]
+     (rule "ContextLookup.some" [["ty" (c "Ty")] ["mut" (c "Mut")]] found)])
+   (eq_at "ContextLookup")
+   (define "context_at" [["ctx" ctx] ["id" (nat)]] found
+    (c "Context.rec" (lambda "_" ctx found) (c "ContextLookup.none")
+      (lambda_all [entry... ["tail" ctx] ["acc" found]]
+        (choose found (at "Nat.equal" (n "id") (n "key"))
+          (c "ContextLookup.some" (n "ty") (n "mut")) (n "acc")))
+      (n "ctx")))])
+
+# Pointwise equality of domains and agreement on types; the order of list
+# entries is irrelevant (State.put may move an existing key to the front).
+(fn state_declarations [] : (List Any)
+  (let lookup (c "ContextLookup"))
+  (let state_lookup (at "State.Lookup"))
+  (let v (n "v"))
+  [(inductive "BindingTyped" 0 [lookup state_lookup]
+    [(rule "BindingTyped.missing" []
+       (c "BindingTyped" (c "ContextLookup.none") (at "State.missing")))
+     (rule "BindingTyped.present" [["v" (c "Val")] ["m" (c "Mut")]]
+       (c "BindingTyped" (c "ContextLookup.some" (c "value_type" v) (n "m"))
+         (at "State.present" v)))])
+   (define "StateTyped" [["ctx" (c "Context")] ["S" (at "State")]] (prop)
+    (forall "x" (nat)
+      (c "BindingTyped" (context_at (n "ctx") (n "x"))
+        (at "State.lookup" (n "x") (n "S")))))])
+
+# Unlike the lexical context, this used-id set is threaded out of a block,
+# then across sibling branches. Starting with the parameter context enforces
+# function-wide distinct binding ids without making inner bindings visible.
+(fn fresh_declarations [] : Node
+  (let ctx (c "Context"))
+  (let syn (c "Syntax"))
+  (let seen (n "seen"))
+  (let mid (n "mid"))
+  (let out (n "out"))
+  (let x (n "x"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let test (n "test"))
+  (let t (n "t"))
+  (let m (n "m"))
+  (let start [["seen" ctx]])
+  (let one [start... ["a" syn] ["out" ctx]])
+  (let two [start... ["a" syn] ["b" syn] ["mid" ctx] ["out" ctx]
+    ["left" (c "FreshDeclarations" a seen mid)]
+    ["right" (c "FreshDeclarations" b mid out)]])
+  (inductive "FreshDeclarations" 0 [syn ctx ctx]
+    [(rule "FreshDeclarations.skip" start
+       (c "FreshDeclarations" (c "Syntax.skip") seen seen))
+     (rule "FreshDeclarations.assign" [start... ["x" (nat)] ["a" syn]]
+       (c "FreshDeclarations" (c "Syntax.assign" x a) seen seen))
+     (rule "FreshDeclarations.declare" [start... ["x" (nat)] ["t" (c "Ty")] ["m" (c "Mut")]
+        ["a" syn] ["fresh" (context_fresh seen x)]]
+       (c "FreshDeclarations" (c "Syntax.declare" x t m a) seen (c "Context.cons" x t m seen)))
+     (rule "FreshDeclarations.seq" two
+       (c "FreshDeclarations" (c "Syntax.seq" a b) seen out))
+     (rule "FreshDeclarations.block" [one... ["body" (c "FreshDeclarations" a seen out)]]
+       (c "FreshDeclarations" (c "Syntax.block" a) seen out))
+     (rule "FreshDeclarations.branch" [["test" syn] two...]
+       (c "FreshDeclarations" (c "Syntax.branch" test a b) seen out))
+     (rule "FreshDeclarations.while" [["test" syn] one... ["body" (c "FreshDeclarations" a seen out)]]
+       (c "FreshDeclarations" (c "Syntax.while" test a) seen out))]))
+
+# All premises about syntax categories, arguments, and functions are direct
+# fields of the single Types inductive. Expression, statement, and argument
+# judgments take the full function environment and the caller's id first.
+(fn type_judgment [] : Node
+  (let j (c "TypeJudgment"))
+  (let fs (c "Functions"))
+  (let ctx (c "Context"))
+  (let syn (c "Syntax"))
+  (let frame [["F" fs] ["caller" (nat)] ["ctx" ctx]])
+  (inductive "TypeJudgment" 1 []
+    [(rule "TypeJudgment.expr" [frame... ["expr" syn] ["type" (c "Ty")]] j)
+     (rule "TypeJudgment.stmt" [frame... ["stmt" syn] ["out" ctx]] j)
+     (rule "TypeJudgment.args" [frame... ["args" syn] ["params" (c "Params")]] j)
+     (rule "TypeJudgment.params" [["params" (c "Params")] ["ctx" ctx]] j)
+     (rule "TypeJudgment.function" [["F" fs] ["id" (nat)] ["f" (c "Function")]] j)
+     (rule "TypeJudgment.members" [["F" fs] ["rest" fs]] j)
+     (rule "TypeJudgment.program" [["F" fs]] j)]))
+
+(fn expr_typed [expr, ty]
+  (c "Types" (c "TypeJudgment.expr" (n "F") (n "caller") (n "ctx") expr ty)))
+(fn stmt_typed [ctx, stmt, out]
+  (c "Types" (c "TypeJudgment.stmt" (n "F") (n "caller") ctx stmt out)))
+(fn args_typed [args, params]
+  (c "Types" (c "TypeJudgment.args" (n "F") (n "caller") (n "ctx") args params)))
+(fn params_typed [params, ctx]
+  (c "Types" (c "TypeJudgment.params" params ctx)))
+(fn function_typed [F, id, f]
+  (c "Types" (c "TypeJudgment.function" F id f)))
+(fn members_typed [F, rest]
+  (c "Types" (c "TypeJudgment.members" F rest)))
+
+(fn unary_rule [op : Str, frame, ty]
+  (let a (n "a"))
+  (rule ($to_str "Types." op)
+    [frame... ["a" (c "Syntax")] ["operand" (expr_typed a ty)]]
+    (expr_typed (c ($to_str "Syntax." op) a) ty)))
+
+(fn binary_rule [op : Str, frame, input_type, output_type]
+  (let a (n "a"))
+  (let b (n "b"))
+  (let syn (c "Syntax"))
+  (rule ($to_str "Types." op)
+    [frame... ["a" syn] ["b" syn]
+     ["left" (expr_typed a input_type)] ["right" (expr_typed b input_type)]]
+    (expr_typed (c ($to_str "Syntax." op) a b) output_type)))
+
+(fn expr_rules [frame] : (List Any)
+  (let ty (c "Ty"))
+  (let syn (c "Syntax"))
+  (let int_ty (c "Ty.int"))
+  (let bool_ty (c "Ty.bool"))
+  (let t (n "t"))
+  (let v (n "v"))
+  (let x (n "x"))
+  (let callee (n "callee"))
+  (let args (n "args"))
+  (let params (n "params"))
+  (let equality_frame [frame... ["t" ty]])
+  (let f (c "Function.make" params t (n "body") (n "result")))
+  [(rule "Types.lit" [frame... ["v" (c "Val")]]
+     (expr_typed (c "Syntax.lit" v) (c "value_type" v)))
+   (rule "Types.read" [frame... ["x" (nat)] ["t" ty] ["m" (c "Mut")]
+       ["binding" (context_entry (n "ctx") x t (n "m"))]]
+     (expr_typed (c "Syntax.read" x) t))
+   (unary_rule "neg" frame int_ty)
+   (unary_rule "not" frame bool_ty)
+   (binary_rule "add" frame int_ty int_ty)
+   (binary_rule "sub" frame int_ty int_ty)
+   (binary_rule "mul" frame int_ty int_ty)
+   (binary_rule "eq" equality_frame t bool_ty)
+   (binary_rule "ne" equality_frame t bool_ty)
+   (binary_rule "lt" frame int_ty bool_ty)
+   (binary_rule "le" frame int_ty bool_ty)
+   (binary_rule "gt" frame int_ty bool_ty)
+   (binary_rule "ge" frame int_ty bool_ty)
+   (binary_rule "and" frame bool_ty bool_ty)
+   (binary_rule "or" frame bool_ty bool_ty)
+   # Ids are topological ranks; list storage order is unconstrained.
+   (rule "Types.call" [frame... ["callee" (nat)] ["args" syn] ["params" (c "Params")]
+      ["t" ty] ["body" syn] ["result" syn]
+      ["smaller" (at "LtNat" callee (n "caller"))]
+      ["found" (c "EqFunctionLookup" (c "function_at" (n "F") callee) (c "FunctionLookup.some" f))]
+      ["arg_types" (args_typed args params)]]
+     (expr_typed (c "Syntax.call" callee args) t))])
+
+(fn stmt_rules [frame] : (List Any)
+  (let ctx (c "Context"))
+  (let syn (c "Syntax"))
+  (let g (n "ctx"))
+  (let mid (n "mid"))
+  (let out (n "out"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let test (n "test"))
+  (let t (n "t"))
+  (let m (n "m"))
+  (let x (n "x"))
+  (let local_frame [frame... ["x" (nat)] ["t" (c "Ty")] ["a" syn]])
+  (let bool_ty (c "Ty.bool"))
+  (let block_a (c "Syntax.block" a))
+  (let block_b (c "Syntax.block" b))
+  [(rule "Types.skip" frame (stmt_typed g (c "Syntax.skip") g))
+   (rule "Types.declare" [local_frame... ["m" (c "Mut")]
+      ["fresh" (context_fresh g x)] ["initializer" (expr_typed a t)]]
+     (stmt_typed g (c "Syntax.declare" x t m a) (c "Context.cons" x t m g)))
+   (rule "Types.assign" [local_frame...
+      ["binding" (context_entry g x t (c "Mut.mutable"))] ["rhs" (expr_typed a t)]]
+     (stmt_typed g (c "Syntax.assign" x a) g))
+   (rule "Types.seq" [frame... ["a" syn] ["b" syn] ["mid" ctx] ["out" ctx]
+      ["first" (stmt_typed g a mid)] ["second" (stmt_typed mid b out)]]
+     (stmt_typed g (c "Syntax.seq" a b) out))
+   (rule "Types.block" [frame... ["a" syn] ["out" ctx] ["body" (stmt_typed g a out)]]
+     (stmt_typed g block_a g))
+   (rule "Types.branch" [frame... ["test" syn] ["a" syn] ["b" syn]
+      ["condition" (expr_typed test bool_ty)]
+      ["then" (stmt_typed g block_a g)] ["else" (stmt_typed g block_b g)]]
+     (stmt_typed g (c "Syntax.branch" test block_a block_b) g))
+   (rule "Types.while" [frame... ["test" syn] ["a" syn]
+      ["condition" (expr_typed test bool_ty)] ["body" (stmt_typed g block_a g)]]
+     (stmt_typed g (c "Syntax.while" test block_a) g))])
+
+(fn args_rules [frame] : (List Any)
+  (let syn (c "Syntax"))
+  (let a (n "a"))
+  (let args (n "args"))
+  (let t (n "t"))
+  (let params (n "params"))
+  [(rule "Types.no_args" frame (args_typed (c "Syntax.no_args") (c "Params.nil")))
+   (rule "Types.arg" [frame... ["x" (nat)] ["t" (c "Ty")] ["params" (c "Params")]
+      ["a" syn] ["args" syn] ["head" (expr_typed a t)] ["tail" (args_typed args params)]]
+     (args_typed (c "Syntax.arg" a args) (c "Params.cons" (n "x") t params)))])
+
+# Source spellings (such as the reserved name `result`) are not present in
+# Core. `function` checks a supplied definition at its rank; `members` proves
+# the actual entries against the full environment and checks unique ids by
+# requiring each head key to be absent from its suffix.
+(fn wf_rules [] : (List Any)
+  (let fs (c "Functions"))
+  (let syn (c "Syntax"))
+  (let ctx (c "Context"))
+  (let ps (c "Params"))
+  (let id (n "caller"))
+  (let x (n "x"))
+  (let env (n "F"))
+  (let pa (n "params"))
+  (let g (n "params_ctx"))
+  (let gd (n "end_ctx"))
+  (let t (n "t"))
+  (let body (n "body"))
+  (let result (n "result"))
+  (let rest (n "rest"))
+  (let f (n "f"))
+  (let program [["F" fs]])
+  [(rule "Types.params_nil" [] (params_typed (c "Params.nil") (c "Context.nil")))
+   (rule "Types.params_cons" [["x" (nat)] ["t" (c "Ty")] ["params" ps] ["params_ctx" ctx]
+      ["fresh" (context_fresh g x)] ["tail" (params_typed pa g)]]
+     (params_typed (c "Params.cons" x t pa) (c "Context.cons" x t (c "Mut.fixed") g)))
+   (rule "Types.function" [program... ["caller" (nat)] ["params" ps] ["t" (c "Ty")]
+      ["body" syn] ["result" syn] ["params_ctx" ctx] ["end_ctx" ctx] ["used_ctx" ctx]
+      ["unique_names" (c "FreshDeclarations" body g (n "used_ctx"))]
+      ["param_types" (params_typed pa g)] ["body_types" (stmt_typed g body gd)]
+      ["result_type" (c "Types" (c "TypeJudgment.expr" env id gd result t))]]
+     (function_typed env id (c "Function.make" pa t body result)))
+   (rule "Types.members_nil" program (members_typed env (c "Functions.nil")))
+   (rule "Types.members_cons" [program... ["caller" (nat)] ["f" (c "Function")] ["rest" fs]
+      ["fresh" (c "EqFunctionLookup" (c "function_at" rest id) (c "FunctionLookup.none"))]
+      ["function_ok" (function_typed env id f)] ["tail_ok" (members_typed env rest)]]
+     (members_typed env (c "Functions.cons" id f rest)))
+   (rule "Types.program" [program... ["members_ok" (members_typed env env)]]
+     (c "Types" (c "TypeJudgment.program" env)))])
+
+(fn types [] : Node
+  (let frame [["F" (c "Functions")] ["caller" (nat)] ["ctx" (c "Context")]])
+  (let exprs (expr_rules frame))
+  (let stmts (stmt_rules frame))
+  (let args (args_rules frame))
+  (let wf (wf_rules))
+  (inductive "Types" 0 [(c "TypeJudgment")] [exprs... stmts... args... wf...]))
+
+(fn typing_library [] : (List Any)
+  (let contexts (context_declarations))
+  (let states (state_declarations))
+  [contexts... states... (fresh_declarations) (type_judgment) (types)
+   (define "WellFormed" [["F" (c "Functions")]] (prop)
+    (c "Types" (c "TypeJudgment.program" (n "F"))))
+   # At invocation, the state starts with exactly the fixed parameter bindings.
+   # Function well-formedness itself does not choose their runtime values.
+   (define "ParametersInitialized" [["params" (c "Params")] ["ctx" (c "Context")] ["S" (at "State")]] (prop)
+    (at "And" (params_typed (n "params") (n "ctx")) (c "StateTyped" (n "ctx") (n "S"))))])

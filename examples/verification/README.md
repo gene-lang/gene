@@ -1,8 +1,10 @@
 # Gene Formal Verification
 
-This package currently contains **Milestone 0b** of the Gene formal verification design (`tmp/verification.md`, v0.5 draft — not yet tracked in git; `tmp/` is ignored): pinning actual Gene runtime and reader semantics before extending the Math kernel (Milestone 0a) or formalizing Gene Core (Milestone 1).
+This package contains Gene Core declarations, checked derivation fixtures, and the runtime and reader baseline for the formal verification design (`tmp/verification.md`, a local draft).
 
-[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries, independent recursor checks, and handoff to Milestones 1 and 2 in the separate Math checkout.
+[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries and independent recursor checks in the [`gene/math` package](../math/README.md).
+
+[Milestone 1: Gene Core](docs/milestone-1.md) records the implemented judgments, checked proofs, and remaining global metatheory.
 
 See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, including:
 
@@ -13,20 +15,17 @@ See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, 
 
 ## Running the fixtures
 
-From the repository root:
+Run from the verification package so Gene can resolve its local Math dependency. Both packages are included in this repository; no separate Math checkout is needed:
 
 ```sh
-bin/gene test examples/verification/tests
-```
-
-Or from `examples/verification/`:
-
-```sh
+cd examples/verification
 ../../bin/gene test
 ```
 
 ## Layout
 
+- `src/library.gene` — ordered Core declaration bundle for Gene Math replay.
+- `tests/core_*_spec.gene` — kernel-checked Core data, typing, execution, and metatheory fixtures.
 - `docs/milestone-0b.md` — Milestone 0b findings, `Int` audit, encodings, and open decisions.
 - `tests/semantics_spec.gene` — pinned behavior for every Phase 1 construct (§2.1) and edge cases.
 - `tests/annotations_spec.gene` — pinned behavior for `@` metadata (§7.1) and reader options.

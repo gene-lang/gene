@@ -1,0 +1,89 @@
+(import $test/[describe it])
+(import check check_library is_checked is_rejected describe_result ^from "." ^pkg "math")
+(import elaborate ^from "./build" ^pkg "math")
+(import make_limits ^from "./errors" ^pkg "math")
+(import at zero succ theorem ^from "./foundation" ^pkg "math")
+(import c core_base define ^from "../src/core")
+(import typing_library ^from "../src/typing")
+
+# id(p : Bool) : Bool returns p; main runs a boxed while and calls id(true).
+# The caller has id 1, the callee id 0; the caller appears first in storage.
+(fn typing_fixture []
+  (let z (zero))
+  (let one (succ z))
+  (let bool_ty (c "Ty.bool"))
+  (let empty (c "Context.nil"))
+  (let fixed (c "Mut.fixed"))
+  (let no_params (c "Params.nil"))
+  (let params (c "Params.cons" z bool_ty no_params))
+  (let param_ctx (c "Context.cons" z bool_ty fixed empty))
+  (let read_param (c "Syntax.read" z))
+  (let skip (c "Syntax.skip"))
+  (let no_args (c "Syntax.no_args"))
+  (let yes (c "Val.bool" (at "Bool.true")))
+  (let no (c "Val.bool" (at "Bool.false")))
+  (let cond (c "Syntax.lit" no))
+  (let body (c "Syntax.while" cond (c "Syntax.block" skip)))
+  (let arg (c "Syntax.lit" yes))
+  (let args (c "Syntax.arg" arg no_args))
+  (let call (c "Syntax.call" z args))
+  (let callee (c "Function.make" params bool_ty skip read_param))
+  (let caller (c "Function.make" no_params bool_ty body call))
+  (let nil_funcs (c "Functions.nil"))
+  (let tail (c "Functions.cons" z callee nil_funcs))
+  (let program (c "TypingFixture.program"))
+  (let program_decl (define "TypingFixture.program" [] (c "Functions")
+    (c "Functions.cons" one caller tail)))
+
+  (let params_nil (c "Types.params_nil"))
+  (let params_ok (c "Types.params_cons" z bool_ty no_params empty
+    (c "EqContextLookup.refl" (c "ContextLookup.none")) params_nil))
+  (let read_ok (c "Types.read" program z param_ctx z bool_ty fixed
+    (c "EqContextLookup.refl" (c "ContextLookup.some" bool_ty fixed))))
+  (let skip_ok (c "Types.skip" program z param_ctx))
+  (let callee_ok (c "Types.function" program z params bool_ty skip read_param
+    param_ctx param_ctx param_ctx (c "FreshDeclarations.skip" param_ctx)
+    params_ok skip_ok read_ok))
+
+  (let block_fresh (c "FreshDeclarations.block" empty skip empty (c "FreshDeclarations.skip" empty)))
+  (let body_fresh (c "FreshDeclarations.while" cond empty (c "Syntax.block" skip) empty block_fresh))
+  (let block_ok (c "Types.block" program one empty skip empty (c "Types.skip" program one empty)))
+  (let body_ok (c "Types.while" program one empty cond skip (c "Types.lit" program one empty no) block_ok))
+  (let args_ok (c "Types.arg" program one empty z bool_ty no_params arg no_args
+    (c "Types.lit" program one empty yes) (c "Types.no_args" program one empty)))
+  (let call_ok (c "Types.call" program one empty z args params bool_ty skip read_param
+    (at "LeNat.refl" z) (c "EqFunctionLookup.refl" (c "FunctionLookup.some" callee)) args_ok))
+  (let caller_ok (c "Types.function" program one no_params bool_ty body call
+    empty empty empty body_fresh params_nil body_ok call_ok))
+  (let absent (c "EqFunctionLookup.refl" (c "FunctionLookup.none")))
+  (let tail_ok (c "Types.members_cons" program z callee nil_funcs absent callee_ok
+    (c "Types.members_nil" program)))
+  (let members_ok (c "Types.members_cons" program one caller tail absent caller_ok tail_ok))
+  (let expected (c "WellFormed" program))
+  (let proof (c "Types.program" program members_ok))
+
+  # Change the declared result to Int but still supply the Bool read proof.
+  (let int_ty (c "Ty.int"))
+  (let bad_callee (c "Function.make" params int_ty skip read_param))
+  (let bad_proof (c "Types.function" program z params int_ty skip read_param
+    param_ctx param_ctx param_ctx (c "FreshDeclarations.skip" param_ctx)
+    params_ok skip_ok read_ok))
+  {^program_decl program_decl ^type expected ^proof proof
+   ^bad_type (c "Types" (c "TypeJudgment.function" program z bad_callee)) ^bad_proof bad_proof})
+
+(describe "Milestone 1 Core typing"
+  (it "checks a complete program with a fixed parameter, a boxed loop, and a lower-ranked call" []
+    (let base (core_base))
+    (let typing (typing_library))
+    (let fixture (typing_fixture))
+    (let witness (theorem "Core.TypingFixture.well_formed" fixture/type fixture/proof))
+    (let result (check_library [base... typing... fixture/program_decl witness] (make_limits ^fuel 3000000)))
+    ($assert (is_checked result) (describe_result result)))
+  (it "rejects the witness for an Int result that reads a Bool parameter" []
+    (let base (core_base))
+    (let typing (typing_library))
+    (let fixture (typing_fixture))
+    (let result (check [base... typing... fixture/program_decl]
+      (elaborate fixture/bad_proof) (elaborate fixture/bad_type) (make_limits ^fuel 3000000)))
+    ($assert (is_rejected result) (describe_result result))
+    ($assert (== result/code "E_TYPE_MISMATCH") (describe_result result))))

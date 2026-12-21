@@ -1,0 +1,92 @@
+(import $test/[describe it])
+(import check_library is_checked is_valid describe_result ^from "." ^pkg "math")
+(import make_limits new_budget ^from "./errors" ^pkg "math")
+(import elaborate implies ^from "./build" ^pkg "math")
+(import capture ^from "./results" ^pkg "math")
+(import validate_term_in ^from "./term" ^pkg "math")
+(import scope_check ^from "./binding" ^pkg "math")
+(import check_closed ^from "./kernel" ^pkg "math")
+(import at ^from "./foundation" ^pkg "math")
+(import c ^from "../src/core")
+(import verification_library:library ^from "../src/library")
+
+(let limits (make_limits ^fuel 2000000))
+(let replayed (check_library (library) limits))
+
+# Keep the checked environment private to these tests. Each query is checked
+# with a fresh budget; no caller-supplied environment is involved.
+(fn query [candidate, expected] : Node
+  ($assert (is_checked replayed) (describe_result replayed))
+  (let env replayed/environment)
+  (capture (fn []
+    (let budget (new_budget limits))
+    (let proof (validate_term_in (elaborate candidate limits) limits budget))
+    (let type (validate_term_in (elaborate expected limits) limits budget))
+    (scope_check env 0 proof budget)
+    (scope_check env 0 type budget)
+    (check_closed env proof type budget)
+    `(Valid ^expected %type))))
+
+(describe "checked observations over Core execution"
+  (it "admits the induction over all derivation constructors" []
+    ($assert (is_checked replayed) (describe_result replayed)))
+  (it "extracts the type of an integer addition result from an arbitrary derivation theorem" []
+    (let f (c "Functions.nil"))
+    (let s (at "State.empty"))
+    (let z (at "MathInt.zero"))
+    (let v (c "Val.int" z))
+    (let literal (c "Syntax.lit" v))
+    (let d (c "Derives.e_lit" f s v))
+    (let step (c "Derives.e_add" f s literal literal z z d d))
+    (let j (c "Judgment.eval" f s (c "Syntax.add" literal literal) v))
+    (let proof (c "derivation_observation" j step))
+    (let result (query proof (c "EqTy" (c "value_type" v) (c "Ty.int"))))
+    ($assert (is_valid result) (describe_result result))))
+
+(describe "checked domain preservation"
+  (it "uses the domain theorem on a scoped block with a live binding" []
+    (let f (c "Functions.nil"))
+    (let id (at "Nat.zero"))
+    (let value (c "Val.int" (at "MathInt.zero")))
+    (let s (at "State.put" id value (at "State.empty")))
+    (let body (c "Syntax.skip"))
+    (let skip (c "Derives.s_skip" f s))
+    (let step (c "Derives.s_block" f s body s skip))
+    (let out (at "State.restrict" (c "state_has" s) s))
+    (let j (c "Judgment.exec" f (c "Syntax.block" body) s out))
+    (let yes (at "Bool.true"))
+    (let proof (c "execution_preserves_domain" j step id (at "EqBool.refl" yes)))
+    (let result (query proof (at "EqBool" (c "state_has" out id) yes)))
+    ($assert (is_valid result) (describe_result result))))
+
+(describe "checked negative loop judgment"
+  (it "uses checked evidence that while-true has no successful execution" []
+    (let f (c "Functions.nil"))
+    (let s (at "State.empty"))
+    (let body (c "Syntax.block" (c "Syntax.skip")))
+    (let guard (c "Syntax.lit" (c "Val.bool" (at "Bool.true"))))
+    (let command (c "Syntax.while" guard body))
+    (let succeeds (c "Derives" (c "Judgment.exec" f command s s)))
+    (let result (query (c "while_true_no_execution" f s s body) (implies succeeds (at "False"))))
+    ($assert (is_valid result) (describe_result result))))
+
+(describe "checked call entry and read type"
+  (it "checks that binding an Int parameter gives a typed store and reading it yields Int" []
+    (let f (c "Functions.nil"))
+    (let ty (c "Ty.int"))
+    (let key (at "Nat.zero"))
+    (let initial (at "State.empty"))
+    (let value (c "Val.int" (at "MathInt.zero")))
+    (let s (at "State.put" key value initial))
+    (let params (c "Params.cons" key ty (c "Params.nil")))
+    (let args (c "Values.cons" value (c "Values.nil")))
+    (let present (at "State.present" value))
+    (let entry (c "ContextLookup.some" ty (c "Mut.fixed")))
+    (let p (c "Derives.bind_cons" key ty (c "Params.nil") value (c "Values.nil") initial
+      (c "EqTy.refl" ty) (at "EqLookup.refl" (at "State.missing")) (c "Derives.bind_nil")))
+    (let typed (c "binding_produces_typed_state" params args s p))
+    (let read (c "Derives.e_var" f s key value (at "EqLookup.refl" present)))
+    (let good (c "read_preserves_type" f (c "parameters_context" params) s key ty (c "Mut.fixed") value
+      (c "EqContextLookup.refl" entry) typed read))
+    (let result (query good (c "EqTy" (c "value_type" value) ty)))
+    ($assert (is_valid result) (describe_result result))))

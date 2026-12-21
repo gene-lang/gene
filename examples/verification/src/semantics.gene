@@ -1,0 +1,258 @@
+# §6 big-step semantics as candidate Gene Math declarations. Only the kernel
+# interprets the generated terms. Append semantics_library after core_base.
+(mod verification_semantics)
+(import c n inductive rule define ^from "./core")
+(import lambda ^from "./build" ^pkg "math")
+(import at ^from "./foundation" ^pkg "math")
+
+(fn bool_value [flag] (c "Val.bool" flag))
+(fn int_value [value] (c "Val.int" value))
+(fn tt [] (at "Bool.true"))
+(fn ff [] (at "Bool.false"))
+(fn lookup [id, state] (at "State.lookup" id state))
+(fn put [id, value, state] (at "State.put" id value state))
+(fn fresh [id, state] (at "EqLookup" (lookup id state) (at "State.missing")))
+
+(fn choose_bool [test, on_false, on_true]
+  (let bool (at "Bool"))
+  (at "Bool.rec" (lambda "_" bool bool) on_false on_true test))
+
+(fn int_comparison [op : Str, on_lt, on_eq, on_gt]
+  (let int (at "MathInt"))
+  (let ordering (at "MathInt.Ordering"))
+  (let bool (at "Bool"))
+  (define ($to_str "int_" op) [["m" int] ["k" int]] bool
+    (at "MathInt.Ordering.rec" (lambda "_" ordering bool) on_lt on_eq on_gt
+      (at "MathInt.compare" (n "m") (n "k")))))
+
+(fn operators []
+  (let bool (at "Bool"))
+  (let a (n "a"))
+  (let b (n "b"))
+  [(define "bool_not" [["a" bool]] bool (choose_bool a (tt) (ff)))
+   (define "bool_eq" [["a" bool] ["b" bool]] bool
+     (choose_bool a (c "bool_not" b) b))
+   (int_comparison "eq" (ff) (tt) (ff))
+   (int_comparison "ne" (tt) (ff) (tt))
+   (int_comparison "lt" (tt) (ff) (ff))
+   (int_comparison "le" (tt) (tt) (ff))
+   (int_comparison "gt" (ff) (ff) (tt))
+   (int_comparison "ge" (ff) (tt) (tt))])
+
+(fn judgment []
+  (let j (c "Judgment"))
+  (let f (c "Functions"))
+  (let s (at "State"))
+  (let e (c "Syntax"))
+  (let v (c "Val"))
+  (let vs (c "Values"))
+  (inductive "Judgment" 1 []
+    [(rule "Judgment.eval" [["F" f] ["S" s] ["e" e] ["v" v]] j)
+     (rule "Judgment.exec" [["F" f] ["cmd" e] ["S" s] ["out" s]] j)
+     (rule "Judgment.args" [["F" f] ["S" s] ["args" e] ["vs" vs]] j)
+     (rule "Judgment.invoke" [["F" f] ["id" (at "Nat")] ["vs" vs] ["v" v]] j)
+     (rule "Judgment.bind" [["params" (c "Params")] ["vs" vs] ["S" s]] j)]))
+
+(fn evals [f, s, e, v] (c "Derives" (c "Judgment.eval" f s e v)))
+(fn execs [f, cmd, s, out] (c "Derives" (c "Judgment.exec" f cmd s out)))
+(fn args_eval [f, s, terms, vs] (c "Derives" (c "Judgment.args" f s terms vs)))
+(fn invokes [f, id, vs, v] (c "Derives" (c "Judgment.invoke" f id vs v)))
+(fn binds [params, vs, s] (c "Derives" (c "Judgment.bind" params vs s)))
+
+# Core.Derives constructor argument order is the written telescope order.
+(fn e_literals []
+  (let f (n "F"))
+  (let s (n "S"))
+  (let v (n "v"))
+  (let id (n "id"))
+  (let inputs [["F" (c "Functions")] ["S" (at "State")]])
+  [(rule "Derives.e_lit" [inputs... ["v" (c "Val")]]
+     (evals f s (c "Syntax.lit" v) v))
+   (rule "Derives.e_var" [inputs... ["id" (at "Nat")] ["v" (c "Val")]
+     ["found" (at "EqLookup" (lookup id s) (at "State.present" v))]]
+     (evals f s (c "Syntax.read" id) v))])
+
+(fn e_unary [op : Str, operand, before, after]
+  (let f (n "F"))
+  (let s (n "S"))
+  (let e (n "e"))
+  (rule ($to_str "Derives.e_" op)
+    [["F" (c "Functions")] ["S" (at "State")] ["e" (c "Syntax")]
+     ["a" operand] ["step" (evals f s e before)]]
+    (evals f s (c ($to_str "Syntax." op) e) after)))
+
+(fn e_binary [name : Str, op : Str, carrier, left, right, out]
+  (let f (n "F"))
+  (let s (n "S"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (rule ($to_str "Derives.e_" name)
+    [["F" (c "Functions")] ["S" (at "State")] ["a" (c "Syntax")] ["b" (c "Syntax")]
+     ["m" carrier] ["k" carrier]
+     ["lhs" (evals f s a left)] ["rhs" (evals f s b right)]]
+    (evals f s (c ($to_str "Syntax." op) a b) out)))
+
+(fn e_int_arithmetic [op : Str]
+  (let m (n "m"))
+  (let k (n "k"))
+  (e_binary op op (at "MathInt") (int_value m) (int_value k)
+    (int_value (at ($to_str "MathInt." op) m k))))
+
+(fn e_int_comparison [name : Str, op : Str]
+  (let m (n "m"))
+  (let k (n "k"))
+  (e_binary name op (at "MathInt") (int_value m) (int_value k)
+    (bool_value (c ($to_str "int_" op) m k))))
+
+(fn e_operators []
+  (let a (n "a"))
+  (let m (n "m"))
+  (let k (n "k"))
+  (let bool (at "Bool"))
+  [(e_unary "neg" (at "MathInt") (int_value a) (int_value (at "MathInt.negate" a)))
+   (e_unary "not" bool (bool_value a) (bool_value (c "bool_not" a)))
+   (e_int_arithmetic "add") (e_int_arithmetic "sub") (e_int_arithmetic "mul")
+   (e_int_comparison "eq_int" "eq") (e_int_comparison "ne_int" "ne")
+   (e_binary "eq_bool" "eq" bool (bool_value m) (bool_value k)
+     (bool_value (c "bool_eq" m k)))
+   (e_binary "ne_bool" "ne" bool (bool_value m) (bool_value k)
+     (bool_value (c "bool_not" (c "bool_eq" m k))))
+   (e_int_comparison "lt" "lt") (e_int_comparison "le" "le")
+   (e_int_comparison "gt" "gt") (e_int_comparison "ge" "ge")])
+
+(fn e_short_circuit []
+  (let f (n "F"))
+  (let s (n "S"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let yes (bool_value (tt)))
+  (let no (bool_value (ff)))
+  (let q (bool_value (n "q")))
+  (let inputs [["F" (c "Functions")] ["S" (at "State")] ["a" (c "Syntax")] ["b" (c "Syntax")]])
+  (let and_expr (c "Syntax.and" a b))
+  (let or_expr (c "Syntax.or" a b))
+  [(rule "Derives.e_and_false" [inputs... ["lhs" (evals f s a no)]]
+     (evals f s and_expr no))
+   (rule "Derives.e_and_true" [inputs... ["q" (at "Bool")]
+     ["lhs" (evals f s a yes)] ["rhs" (evals f s b q)]]
+     (evals f s and_expr q))
+   (rule "Derives.e_or_true" [inputs... ["lhs" (evals f s a yes)]]
+     (evals f s or_expr yes))
+   (rule "Derives.e_or_false" [inputs... ["q" (at "Bool")]
+     ["lhs" (evals f s a no)] ["rhs" (evals f s b q)]]
+     (evals f s or_expr q))])
+
+# §5 licenses annotations, mutability, and lexical well-formedness; the state
+# itself stores values only. The §6 premises below check freshness/presence.
+(fn s_state []
+  (let f (n "F"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let id (n "id"))
+  (let e (n "e"))
+  (let v (n "v"))
+  (let cmd (n "cmd"))
+  (let state (at "State"))
+  (let inputs [["F" (c "Functions")] ["S" state]])
+  (let expr [["e" (c "Syntax")] ["v" (c "Val")]])
+  [(rule "Derives.s_skip" inputs (execs f (c "Syntax.skip") s s))
+   (rule "Derives.s_declare" [inputs... ["id" (at "Nat")] ["T" (c "Ty")] ["mut" (c "Mut")]
+     expr... ["fresh" (fresh id s)] ["init" (evals f s e v)]]
+     (execs f (c "Syntax.declare" id (n "T") (n "mut") e) s (put id v s)))
+   (rule "Derives.s_assign" [inputs... ["id" (at "Nat")] expr...
+     ["present" (at "EqBool" (c "state_has" s id) (tt))] ["rhs" (evals f s e v)]]
+     (execs f (c "Syntax.assign" id e) s (put id v s)))
+   (rule "Derives.s_block" [inputs... ["cmd" (c "Syntax")] ["out" state]
+     ["body" (execs f cmd s out)]]
+     (execs f (c "Syntax.block" cmd) s
+       (at "State.restrict" (c "state_has" s) out)))])
+
+(fn s_control []
+  (let f (n "F"))
+  (let s (n "S"))
+  (let mid (n "mid"))
+  (let out (n "out"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let test (n "test"))
+  (let body (n "body"))
+  (let state (at "State"))
+  (let syntax (c "Syntax"))
+  (let inputs [["F" (c "Functions")] ["S" state]])
+  (let pair [["a" syntax] ["b" syntax]])
+  (let while_cmd (c "Syntax.while" test body))
+  (let branch_cmd (c "Syntax.branch" test a b))
+  (let passes (evals f s test (bool_value (tt))))
+  (let fails (evals f s test (bool_value (ff))))
+  [(rule "Derives.s_seq" [inputs... pair... ["mid" state] ["out" state]
+     ["first" (execs f a s mid)] ["second" (execs f b mid out)]]
+     (execs f (c "Syntax.seq" a b) s out))
+   (rule "Derives.s_if_true" [inputs... ["test" syntax] pair... ["out" state]
+     ["guard" passes] ["branch" (execs f a s out)]]
+     (execs f branch_cmd s out))
+   (rule "Derives.s_if_false" [inputs... ["test" syntax] pair... ["out" state]
+     ["guard" fails] ["branch" (execs f b s out)]]
+     (execs f branch_cmd s out))
+   (rule "Derives.s_while_false" [inputs... ["test" syntax] ["body" syntax] ["guard" fails]]
+     (execs f while_cmd s s))
+   (rule "Derives.s_while_true" [inputs... ["test" syntax] ["body" syntax] ["mid" state] ["out" state]
+     ["guard" passes] ["once" (execs f body s mid)] ["rest" (execs f while_cmd mid out)]]
+     (execs f while_cmd s out))])
+
+(fn call_rules []
+  (let f (n "F"))
+  (let s (n "S"))
+  (let id (n "id"))
+  (let v (n "v"))
+  (let vs (n "vs"))
+  (let e (n "e"))
+  (let tail (n "tail"))
+  (let ty (n "T"))
+  (let ps (n "ps"))
+  (let entry (n "entry"))
+  (let exit (n "exit"))
+  (let body (n "body"))
+  (let result (n "result"))
+  (let state (at "State"))
+  (let key (at "Nat"))
+  (let ts (c "Syntax"))
+  (let val (c "Val"))
+  (let vals (c "Values"))
+  (let params (c "Params"))
+  (let ty_type (c "Ty"))
+  (let functions (c "Functions"))
+  (let inputs [["F" functions] ["S" state]])
+  (let fn_found (c "FunctionLookup.some" (c "Function.make" ps ty body result)))
+  [(rule "Derives.args_nil" inputs (args_eval f s (c "Syntax.no_args") (c "Values.nil")))
+   (rule "Derives.args_cons" [inputs... ["e" ts] ["tail" ts] ["v" val] ["vs" vals]
+     ["head" (evals f s e v)] ["rest" (args_eval f s tail vs)]]
+     (args_eval f s (c "Syntax.arg" e tail) (c "Values.cons" v vs)))
+   (rule "Derives.bind_nil" [] (binds (c "Params.nil") (c "Values.nil") (at "State.empty")))
+   # Matching cons/nil enforces arity. Build the state from the tail and add
+   # the head only with a type witness and a missing lookup (unique id).
+   (rule "Derives.bind_cons" [["id" key] ["T" ty_type] ["ps" params] ["v" val] ["vs" vals] ["S" state]
+     ["typed" (c "EqTy" (c "value_type" v) ty)] ["fresh" (fresh id s)] ["rest" (binds ps vs s)]]
+     (binds (c "Params.cons" id ty ps) (c "Values.cons" v vs) (put id v s)))
+   (rule "Derives.f_invoke" [["F" functions] ["id" key] ["vs" vals] ["v" val]
+     ["ps" params] ["T" ty_type] ["body" ts] ["result" ts] ["entry" state] ["exit" state]
+     ["found" (c "EqFunctionLookup" (c "function_at" f id) fn_found)]
+     ["bound" (binds ps vs entry)] ["executed" (execs f body entry exit)]
+     ["returned" (evals f exit result v)]]
+     (invokes f id vs v))
+   (rule "Derives.e_call" [inputs... ["id" key] ["args" ts] ["vs" vals] ["v" val]
+     ["values" (args_eval f s (n "args") vs)] ["invocation" (invokes f id vs v)]]
+     (evals f s (c "Syntax.call" id (n "args")) v))])
+
+# The named constructor telescopes, in the order consumed by Derives.ind.
+(fn semantics_rules [] : (List Any)
+  (let literals (e_literals))
+  (let expressions (e_operators))
+  (let short_circuit (e_short_circuit))
+  (let state (s_state))
+  (let control (s_control))
+  (let calls (call_rules))
+  [literals... expressions... short_circuit... state... control... calls...])
+
+(fn semantics_library [] : (List Any)
+  (let ops (operators))
+  [ops... (judgment) (inductive "Derives" 0 [(c "Judgment")] (semantics_rules))])

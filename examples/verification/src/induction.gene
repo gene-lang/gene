@@ -1,0 +1,61 @@
+# Untrusted proof helpers for the first-order Core inductives. A generated
+# induction is proved only when the ordinary Gene Math checker admits it.
+(mod verification_induction)
+(import c n qualified syntax_fields ^from "./core")
+(import at bind_all lambda_all theorem ^from "./foundation" ^pkg "math")
+(import lambda apply ^from "./build" ^pkg "math")
+
+(fn lemma [name : Str, binders, statement, proof] : Node
+  (theorem (qualified name) (bind_all binders statement) (lambda_all binders proof)))
+
+(fn syntax_cases [scrutinee, result_type, branch]
+  (let type (c "Syntax"))
+  (let cases [])
+  (for entry in (syntax_fields)
+    (let fields (entry .get 1))
+    (let binders [])
+    (let hypotheses [])
+    (let args [])
+    (repeat i in ($size fields)
+      (let name ($to_str "_syntax_field_" i))
+      (let field (fields .get i))
+      (binders .push [name field])
+      (args .push (n name))
+      (if (== field type)
+        (hypotheses .push [($to_str "_syntax_ih_" i) result_type])))
+    (cases .push (lambda_all [binders... hypotheses...] (branch (entry .get 0) args))))
+  (c "Syntax.rec" (lambda "_syntax" type result_type) cases... scrutinee))
+
+# Read the named, untrusted constructor signature. Hypotheses always follow
+# all constructor fields, in the same order as the direct recursive fields.
+(fn named_spine [term] : Map
+  (var head term)
+  (let reversed [])
+  (while (== ($to_str ($head head)) "BApp")
+    (let body ($body head))
+    (reversed .push (body .get 1))
+    (set head (body .get 0)))
+  (let args [])
+  (repeat i in ($size reversed) (args .push (reversed .get (- ($size reversed) i 1))))
+  {^head (($body head) .get 0) ^args args})
+
+(fn derivation_branch [signature, motive, result]
+  (let fields [])
+  (let hypotheses [])
+  (var conclusion signature)
+  (while (== ($to_str ($head conclusion)) "BPi")
+    (let body ($body conclusion))
+    (let props ($props conclusion))
+    (let domain (body .get 0))
+    (fields .push [props/b domain])
+    (let spine (named_spine domain))
+    (if (== spine/head "Core.Derives")
+      (hypotheses .push [($to_str "_derivation_ih_" ($size hypotheses))
+                        (apply motive (spine/args .get 0))]))
+    (set conclusion (body .get 1)))
+  (let applied (named_spine conclusion))
+  (lambda_all [fields... hypotheses...] (result (applied/args .get 0) fields hypotheses)))
+
+(fn der_ind [rules, motive, judgment, derivation, result]
+  (let branches ($map rules (fn [rule] (derivation_branch (rule .get 1) motive result))))
+  (c "Derives.ind" motive branches... judgment derivation))

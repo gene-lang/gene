@@ -1,8 +1,10 @@
 {^format 1
  ^name "gene/verification"
  ^version "0.1.0"
- ^description "Milestone 0b semantics fixtures, annotation fixtures, and Int audit for Gene formal verification"
+ ^description "Gene Core formal semantics and verification fixtures"
+ ^dependencies {^math (dep "gene/math" "0.1.0" ^path "../math")}
+ ^library {^entry "src/library.gene"}
  ^files {
-   ^include ["package.gene" "README.md" "docs/**" "tests/**"]
+   ^include ["package.gene" "README.md" "docs/**" "src/**" "tests/**"]
    ^exclude ["**/.gene-packages/**"]
  }}

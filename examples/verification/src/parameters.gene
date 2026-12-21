@@ -1,0 +1,107 @@
+# Checked functionality and typing for call-entry binding. The total
+# projections below can return defaults on ill-shaped input; the theorems
+# only apply when the actual Bind relation has a checked witness.
+(mod verification_parameters)
+(import c n define ^from "./core")
+(import lemma named_spine der_ind ^from "./induction")
+(import judgment_cases ^from "./observations")
+(import semantics_rules binds ^from "./semantics")
+(import core_subst ^from "./typed_state")
+(import at nat lambda_all ^from "./foundation" ^pkg "math")
+(import implies lambda prop apply forall ^from "./build" ^pkg "math")
+
+(fn pa_context [params] (c "parameters_context" params))
+(fn pa_store [params, values] (c "binding_store" params values))
+
+(fn projections [] : (List Any)
+  (let state (at "State"))
+  (let ctx (c "Context"))
+  (let ps (c "Params"))
+  (let vs (c "Values"))
+  (let args [["x" (nat)] ["ty" (c "Ty")] ["rest" ps]])
+  (let binds_type (implies vs state))
+  (let x (n "x"))
+  (let v (n "value"))
+  (let tail (n "tail"))
+  (let r (n "acc"))
+  [(define "parameters_context" [["ps" ps]] ctx
+     (c "Params.rec" (lambda "_" ps ctx) (c "Context.nil")
+       (lambda_all [args... ["acc" ctx]] (c "Context.cons" x (n "ty") (c "Mut.fixed") r)) (n "ps")))
+   (define "binding_store" [["ps" ps]] binds_type
+     (c "Params.rec" (lambda "_" ps binds_type) (lambda "_" vs (at "State.empty"))
+       (lambda_all [args... ["acc" binds_type] ["vs" vs]]
+         (c "Values.rec" (lambda "_" vs state) (at "State.empty")
+           (lambda_all [["value" (c "Val")] ["tail" vs] ["_" state]]
+             (at "State.put" x v (apply r tail))) (n "vs"))) (n "ps")))])
+
+(fn binding_outputs [params, values, state]
+  (at "And" (c "EqState" (pa_store params values) state) (c "StateTyped" (pa_context params) state)))
+
+(fn binding_model_def [] : Node
+  (let tt (at "True"))
+  (define "BindingModel" [["j" (c "Judgment")]] (prop)
+    (judgment_cases (prop) (n "j") tt tt tt tt (binding_outputs (n "params") (n "vs") (n "S")))))
+
+(fn first [a, b, pair]
+  (apply pair a (lambda_all [["_fst" a] ["_snd" b]] (n "_fst"))))
+(fn second [a, b, pair]
+  (apply pair b (lambda_all [["_fst" a] ["_snd" b]] (n "_snd"))))
+
+(fn prove_binding [judgment, fields, hypotheses]
+  (let shape (named_spine judgment))
+  (if (!= shape/head "Core.Judgment.bind") (return (at "True.intro")))
+  (let args shape/args)
+  (let params (args .get 0))
+  (let values (args .get 1))
+  (let state (args .get 2))
+  (let pa (named_spine params))
+  (let canonical (pa_store params values))
+  (let eq (c "EqState" canonical state))
+  (let typed (c "StateTyped" (pa_context params) state))
+  (if (== pa/head "Core.Params.nil")
+    (at "And.intro" eq typed (c "EqState.refl" (at "State.empty"))
+      (lambda "q" (nat) (c "BindingTyped.missing")))
+  else
+    (let tail_params (n "ps"))
+    (let tail_values (n "vs"))
+    (let tail_store (n "S"))
+    (let id (n "id"))
+    (let v (n "v"))
+    (let tail_model (n "_derivation_ih_0"))
+    (let old (pa_store tail_params tail_values))
+    (let tail_context (pa_context tail_params))
+    (let left (c "EqState" old tail_store))
+    (let right (c "StateTyped" tail_context tail_store))
+    (let lifted (c "EqState.subst" old tail_store
+      (lambda "s" (at "State") (c "EqState" canonical (at "State.put" id v (n "s"))))
+      (first left right tail_model) (c "EqState.refl" canonical)))
+    (let stored (c "declaration_store_type" tail_context tail_store id (n "T")
+      (c "Mut.fixed") v (second left right tail_model) (n "typed")))
+    (at "And.intro" eq typed lifted stored)))
+
+(fn binding_theorems [] : (List Any)
+  (let j (n "j"))
+  (let d (n "d"))
+  (let motive (lambda "j" (c "Judgment") (c "BindingModel" j)))
+  (let ps (n "params"))
+  (let vs (n "values"))
+  (let s (n "S"))
+  (let t (n "T"))
+  (let store (pa_store ps vs))
+  (let ctx (pa_context ps))
+  (let common [["params" (c "Params")] ["values" (c "Values")]])
+  (let premises_s [common... ["S" (at "State")] ["left" (binds ps vs s)]])
+  (let jump (fn [state, proof] (c "binding_model" (c "Judgment.bind" ps vs state) proof)))
+  [(lemma "binding_model" [["j" (c "Judgment")] ["d" (c "Derives" j)]] (c "BindingModel" j)
+     (der_ind (semantics_rules) motive j d prove_binding))
+   (lemma "binding_produces_typed_state" premises_s (c "StateTyped" ctx s)
+     (second (c "EqState" store s) (c "StateTyped" ctx s) (jump s (n "left"))))
+   (lemma "binding_deterministic" [premises_s... ["T" (at "State")] ["right" (binds ps vs t)]] (c "EqState" s t)
+     (c "EqState.subst" store s (lambda "y" (at "State") (c "EqState" (n "y") t))
+       (first (c "EqState" store s) (c "StateTyped" ctx s) (jump s (n "left")))
+       (first (c "EqState" store t) (c "StateTyped" ctx t) (jump t (n "right")))))])
+
+(fn parameters_library [] : (List Any)
+  (let data (projections))
+  (let laws (binding_theorems))
+  [data... (core_subst "EqState" (at "State")) (binding_model_def) laws...])
