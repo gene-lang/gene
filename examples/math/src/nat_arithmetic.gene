@@ -1,0 +1,124 @@
+# Checked equational arithmetic over Nat, used by measures and binary models.
+# Load after foundation_library and measure_library (which defines Nat.add).
+(mod math_nat_arithmetic)
+(import at nat zero succ eq_nat theorem definition bind_all lambda_all ^from "./foundation")
+(import named apply lambda implies prop ^from "./build")
+
+(fn add [a, b] (at "Nat.add" a b))
+(fn mul [a, b] (at "Nat.mul" a b))
+(fn twice [a] (add a a))
+(fn refl [a] (at "EqNat.refl" a))
+(fn sym [a, b, proof] (at "EqNat.symm" a b proof))
+(fn trans [a, b, c, ab, bc] (at "EqNat.trans" a b c ab bc))
+(fn congr [f, a, b, e] (at "EqNat.congr" a b f e))
+(fn ap_succ [a, b, e] (congr (at "Nat.succ") a b e))
+
+# Each step is checked by EqNat.trans; this builder does not decide equality.
+(fn chain [start, steps]
+  (var at_value start)
+  (var proof (refl start))
+  (for step in steps
+    (let next (step .get 0))
+    (set proof (trans start at_value next proof (step .get 1)))
+    (set at_value next))
+  proof)
+
+(fn nat_binders [names] ($map names (fn [name] [name (nat)])))
+
+(fn eq_laws [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let c (named "c"))
+  (let f (named "f"))
+  (let x (named "x"))
+  (let e (named "eq"))
+  (let ab (nat_binders ["a" "b"]))
+  (let abc (nat_binders ["a" "b" "c"]))
+  (let abf [ab... ["f" (implies (nat) (nat))]])
+  (let eq (eq_nat a b))
+  [(theorem "Foundation.EqNat.trans"
+    (bind_all abc (implies eq (implies (eq_nat b c) (eq_nat a c))))
+    (lambda_all [abc... ["ab" eq] ["bc" (eq_nat b c)]]
+      (at "EqNat.subst" b c (lambda "x" (nat) (eq_nat a x)) (named "bc") (named "ab"))))
+   (theorem "Foundation.EqNat.congr"
+    (bind_all abf (implies eq (eq_nat (apply f a) (apply f b))))
+    (lambda_all [abf... ["eq" eq]]
+      (at "EqNat.subst" a b (lambda "x" (nat) (eq_nat (apply f a) (apply f x))) e (refl (apply f a)))))])
+
+# Abstract a proof by Nat.ind over i. `statement` may contain free variables
+# from outer binders; the successor branch receives the IH for i.
+(fn induct [statement, base, step, arg]
+  (at "Nat.ind" (lambda "i" (nat) statement) base
+    (lambda_all [["i" (nat)] ["ih" statement]] step) arg))
+
+(fn add_laws [] : (List Any)
+  (let i (named "i"))
+  (let n (named "n"))
+  (let a (named "a"))
+  (let b (named "b"))
+  (let ih (named "ih"))
+  (let z (zero))
+  (let step_l (add a (succ i)))
+  (let step_m (succ (add a i)))
+  (let step_r (succ (add i a)))
+  [(theorem "Foundation.Nat.add_zero_right"
+    (bind_all (nat_binders ["i"]) (eq_nat (add i z) i))
+    (lambda "n" (nat) (induct (eq_nat (add i z) i) (refl z) (ap_succ (add i z) i ih) n)))
+   (theorem "Foundation.Nat.add_succ_right"
+    (bind_all (nat_binders ["i" "a"]) (eq_nat (add i (succ a)) (succ (add i a))))
+    (lambda_all (nat_binders ["n" "a"])
+      (induct (eq_nat (add i (succ a)) (succ (add i a))) (refl (succ a))
+        (ap_succ (add i (succ a)) (succ (add i a)) ih) n)))
+   (theorem "Foundation.Nat.add_assoc"
+    (bind_all (nat_binders ["i" "a" "b"]) (eq_nat (add (add i a) b) (add i (add a b))))
+    (lambda_all (nat_binders ["n" "a" "b"])
+      (induct (eq_nat (add (add i a) b) (add i (add a b))) (refl (add a b))
+        (ap_succ (add (add i a) b) (add i (add a b)) ih) n)))
+   (theorem "Foundation.Nat.add_comm"
+    (bind_all (nat_binders ["i" "a"]) (eq_nat (add i a) (add a i)))
+    (lambda_all (nat_binders ["n" "a"])
+      (induct (eq_nat (add i a) (add a i))
+        (sym (add a z) a (at "Nat.add_zero_right" a))
+        (trans step_r step_m step_l
+          (ap_succ (add i a) (add a i) ih)
+          (sym step_l step_m (at "Nat.add_succ_right" a i))) n)))])
+
+(fn mul_laws [] : (List Any)
+  (let n (named "n"))
+  (let i (named "i"))
+  (let m (named "m"))
+  (let ih (named "ih"))
+  (let x (named "x"))
+  (let z (zero))
+  (let sm (succ m))
+  (let sig (implies (nat) (nat)))
+  (let a (mul i m))
+  (let left (add sm (mul i sm)))
+  (let right (add (succ i) (add m a)))
+  (let q (add i a))
+  # succ m + (i + a) = succ (m + (i + a))
+  #   = succ ((m + i) + a) = succ ((i + m) + a) = succ (i + (m + a)).
+  (let u (add sm q))
+  (let v (succ (add (add m i) a)))
+  (let w (succ (add (add i m) a)))
+  (let vi (add (add m i) a))
+  (let wi (add (add i m) a))
+  [(definition "Foundation.Nat.mul" (implies (nat) sig)
+    (lambda "n" (nat) (at "Nat.rec" (lambda "_" (nat) sig) (lambda "m" (nat) z)
+      (lambda_all [["i" (nat)] ["rec" sig] ["m" (nat)]] (add m (apply (named "rec") m))) n)))
+   (theorem "Foundation.Nat.mul_succ_right"
+    (bind_all (nat_binders ["i" "m"]) (eq_nat (mul i sm) (add i a)))
+    (lambda_all (nat_binders ["n" "m"])
+      (induct (eq_nat (mul i sm) (add i a)) (refl z)
+        (chain left
+          [[u (congr (lambda "x" (nat) (add sm x)) (mul i sm) q ih)]
+           [v (ap_succ (add m q) vi (sym vi (add m q) (at "Nat.add_assoc" m i a)))]
+           [w (ap_succ vi wi (congr (lambda "x" (nat) (add x a))
+                                    (add m i) (add i m) (at "Nat.add_comm" m i)))]
+           [right (ap_succ wi (add i (add m a)) (at "Nat.add_assoc" i m a))]]) n)))])
+
+(fn nat_arithmetic [] : (List Any)
+  (let e (eq_laws))
+  (let a (add_laws))
+  (let m (mul_laws))
+  [e... a... m...])

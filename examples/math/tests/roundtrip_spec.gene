@@ -1,0 +1,133 @@
+# M3: canonical serialization and replay.
+#
+# §6 requires that the canonical encoding preserves semantic tags, positional
+# children, constant names, and integers; binder hints and metadata are display
+# data and must not survive. §7.1.9 requires serialize -> parse -> validate ->
+# recheck to accept the same declaration.
+(import $test/[describe it run assert_equal])
+(import check_library parse_term parse_library format format_declaration
+        format_library pretty is_checked is_rejected is_parsed describe_result
+  ^from "../src/api")
+
+(let identity_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.identity"
+     ^type (Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1)))
+     ^value (Lam ^hint "P" (Sort 0) (Lam ^hint "h" (Var 0) (Var 0)))))
+
+(let p_decl
+  `(Decl
+     ^kind "definition"
+     ^name "Math.p"
+     ^type (Sort 0)
+     ^value (Pi (Sort 0) (Var 0))
+     ^reducible true))
+
+(let id_p_decl
+  `(Decl
+     ^kind "theorem"
+     ^name "Math.id_p"
+     ^type (Pi (Const "Math.p") (Const "Math.p"))
+     ^value (App (Const "Math.identity") (Const "Math.p"))))
+
+(describe "canonical term encoding"
+  (it "strips binder hints and metadata" []
+    (assert_equal (format identity_decl/type)
+                  "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")
+    (assert_equal (format identity_decl/value)
+                  "(Lam (Sort 0) (Lam (Var 0) (Var 0)))"))
+
+  (it "serializes hint-only variants identically" []
+    (assert_equal (format `(Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1))))
+                  (format `(Pi ^hint "A" (Sort 0) (Pi ^hint "B" (Var 0) (Var 1)))))
+    (assert_equal (format `(Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1))))
+                  (format `(Pi (Sort 0) (Pi (Var 0) (Var 1))))))
+
+  (it "re-reads as the same data and validates" []
+    (let text "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")
+    (let parsed (parse_term text))
+    ($assert (is_parsed parsed))
+    (assert_equal (format parsed/term) text)))
+
+(describe "canonical declaration encoding"
+  (it "is independent of property order" []
+    (let declared `(Decl ^kind "definition" ^name "Math.prop"
+                         ^type (Sort 1) ^value (Sort 0) ^reducible true))
+    (let reordered `(Decl ^reducible true ^value (Sort 0) ^name "Math.prop"
+                           ^type (Sort 1) ^kind "definition"))
+    (assert_equal (format_declaration declared) (format_declaration reordered)))
+
+  (it "omits a reducible flag that is false" []
+    (assert_equal
+      (format_declaration `(Decl ^kind "definition" ^name "Math.prop"
+                                 ^type (Sort 1) ^value (Sort 0)))
+      (format_declaration `(Decl ^kind "definition" ^name "Math.prop"
+                                 ^type (Sort 1) ^value (Sort 0) ^reducible false))))
+
+  (it "keeps a true reducible flag" []
+    (assert_equal (format_declaration identity_decl)
+                  "(Decl ^kind \"theorem\" ^name \"Math.identity\" ^type (Pi (Sort 0) (Pi (Var 0) (Var 1))) ^value (Lam (Sort 0) (Lam (Var 0) (Var 0))))")
+    (assert_equal (format_declaration p_decl)
+                  "(Decl ^kind \"definition\" ^name \"Math.p\" ^type (Sort 0) ^value (Pi (Sort 0) (Var 0)) ^reducible true)"))
+
+  (it "ignores metadata" []
+    (assert_equal
+      (format_declaration `(Decl @checked "true" ^kind "theorem" ^name "Math.identity"
+                                 ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+                                 ^value (Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+      (format_declaration identity_decl))))
+
+(describe "library round trip"
+  (it "replays a serialized library to the same names" []
+    (let library [identity_decl p_decl id_p_decl])
+    (let first (check_library library))
+    ($assert (is_checked first))
+    (let text (format_library library))
+    (let parsed (parse_library text))
+    ($assert (is_parsed parsed))
+    (let second (check_library parsed/declarations))
+    ($assert (is_checked second))
+    (assert_equal second/names first/names)
+    (assert_equal (format_library parsed/declarations) text)
+    (let reparsed (parse_library (format_library parsed/declarations)))
+    ($assert (is_parsed reparsed))
+    (assert_equal (format_library reparsed/declarations) text))
+
+  (it "rechecks §7.1.9 serialize -> parse -> validate -> recheck" []
+    (let text (format_library [identity_decl]))
+    (let parsed (parse_library text))
+    ($assert (is_parsed parsed))
+    (let rechecked (check_library parsed/declarations))
+    ($assert (is_checked rechecked))
+    (assert_equal rechecked/names ["Math.identity"]))
+
+  (it "tolerates comments and blank lines in serialized input" []
+    (let text "\n# The identity theorem\n(Decl ^kind \"theorem\" ^name \"Math.identity\"\n  ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))\n  ^value (Lam (Sort 0) (Lam (Var 0) (Var 0))))\n")
+    (let parsed (parse_library text))
+    ($assert (is_parsed parsed))
+    ($assert (is_checked (check_library parsed/declarations))))
+
+  (it "rejects duplicate properties in serialized input" []
+    (let parsed (parse_library "(Decl ^kind \"definition\" ^name \"Math.x\" ^name \"Math.y\" ^type (Sort 1) ^value (Sort 0))"))
+    ($assert (is_rejected parsed))
+    (assert_equal parsed/code "E_READ"))
+
+  (it "still rejects an invalid library after a round trip" []
+    (let broken `(Decl ^kind "theorem" ^name "Math.broken"
+                         ^type (Pi (Sort 0) (Var 0))
+                         ^value (Sort 0)))
+    (let parsed (parse_library (format_library [broken])))
+    ($assert (is_parsed parsed))
+    (let rechecked (check_library parsed/declarations))
+    ($assert (is_rejected rechecked))
+    (assert_equal rechecked/code "E_TYPE_MISMATCH")))
+
+(describe "display rendering"
+  (it "uses hints for display but not for the canonical encoding" []
+    (assert_equal (pretty identity_decl/type) "∀ P : Prop, P → P")
+    (assert_equal (pretty identity_decl/value) "λ P : Prop, λ h : P, h")))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

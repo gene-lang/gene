@@ -1,0 +1,90 @@
+# A representative indexed call/loop theorem, including rejection and cost.
+(import $test/[describe it])
+(import check check_library is_checked is_rejected is_valid describe_result ^from "../src/api")
+(import elaborate ^from "../src/build")
+(import at zero succ ^from "../src/foundation")
+(import pilot_library derives call_at ^from "./support/inductive_pilot")
+(import replay_library ^from "../src/declaration")
+(import default_limits new_budget remaining ^from "../src/errors")
+(import validate_term_in ^from "../src/term")
+(import scope_check ^from "../src/binding")
+(import check_closed ^from "../src/kernel")
+(import is_node ^from "../src/data")
+
+(fn depth [term] : Int
+  (if (! (is_node term)) (return 0))
+  (var child_depth 0)
+  (for child in ($body term)
+    (set child_depth ($math/max child_depth (depth child))))
+  (+ 1 child_depth))
+
+# Independent model of the pilot's indexed fragment. The fixtures feed both
+# this check and the kernel; the model uses only host counts and tags, with no
+# access to the kernel's generated recursor or constructor descriptors.
+(fn model_index [proof]
+  (match proof/tag
+    when "done" ["loop" 0]
+    when "tick"
+      (if (== (model_index proof/body) ["loop" proof/n]) ["loop" (+ proof/n 1)] else nil)
+    when "call"
+      (if (== (model_index proof/body) ["loop" proof/n]) ["call" proof/n] else nil)
+    else nil))
+
+(fn literal [n : Int]
+  (var term (zero))
+  (repeat n (set term (succ term)))
+  term)
+
+(fn encode [proof]
+  (match proof/tag
+    when "done" (at "Pilot.done")
+    when "tick" (at "Pilot.tick" (literal proof/n) (encode proof/body))
+    when "call" (at "Pilot.invoke" (literal proof/n) (encode proof/body))
+    else (fail "unknown pilot fixture tag")))
+
+(describe "Milestone 0a proof pilot"
+  (it "checks a loop with a decreasing counter and a call using its derivation" []
+    (let verdict (check_library (pilot_library)))
+    ($assert (is_checked verdict) (describe_result verdict)))
+
+  (it "rejects a mismatched index and a missing call premise" []
+    (let library (pilot_library))
+    (let z (zero))
+    (let one (succ z))
+    (let wanted (elaborate (derives (call_at one))))
+    (let wrong (check library (elaborate (at "Pilot.call_total" z)) wanted))
+    ($assert (is_rejected wrong) (describe_result wrong))
+    (let missing (check library (elaborate (at "Pilot.invoke" one)) wanted))
+    ($assert (is_rejected missing) (describe_result missing)))
+
+  (it "records a deterministic term budget for the call theorem" []
+    (let library (pilot_library))
+    (let limits (default_limits))
+    (let environment (replay_library library limits))
+    (let decl (library .get (- ($size library) 2)))
+    (let props ($props decl))
+    (let budget (new_budget limits))
+    (let type (validate_term_in props/type limits budget))
+    (let proof (validate_term_in props/value limits budget))
+    (scope_check environment 0 type budget)
+    (scope_check environment 0 proof budget)
+    (check_closed environment proof type budget)
+    (let used (- limits/fuel (remaining budget)))
+    ($assert (&& (> used 0) (< used limits/fuel)))
+    ($println "Call pilot: " used " fuel; " budget/nodes " input nodes; depth " (depth proof)))
+
+  (it "agrees with an independent model on valid and mutated call derivations" []
+    (let library (pilot_library))
+    (let done {^tag "done"})
+    (let once {^tag "tick" ^n 0 ^body done})
+    (let twice {^tag "tick" ^n 1 ^body once})
+    (let bad {^tag "tick" ^n 2 ^body once})
+    (for body in [done once twice bad]
+      (repeat n in 4
+        (let proof {^tag "call" ^n n ^body body})
+        (let expected (elaborate (derives (call_at (literal n)))))
+        (let result (check library (elaborate (encode proof)) expected))
+        (if (== (model_index proof) ["call" n])
+          ($assert (is_valid result) (describe_result result))
+        else
+          ($assert (is_rejected result) (describe_result result)))))))

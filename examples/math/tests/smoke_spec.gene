@@ -1,0 +1,55 @@
+# M0 smoke spec: verify the host APIs the kernel depends on.
+#
+# This spec is deliberately dependency-free. It establishes that quoted nodes
+# are inert data, that `$freeze` produces immutable values, that the reader and
+# printer round-trip without evaluating anything, and that quasiquote allocates
+# fresh nodes for computed term construction.
+(import $test/[describe it run])
+(import $serde/[write_data read_data])
+
+(describe "host runtime foundations"
+  (it "inspects quoted nodes without evaluating them" []
+    (let form `(Pi ^hint "P" (Sort 0) (Var 0)))
+    ($assert (== ($head form) (quote Pi)))
+    ($assert (== ($props form) {^hint "P"}))
+    ($assert (== (($body form) .get 0) `(Sort 0)))
+    ($assert (== (($body form) .get 1) `(Var 0))))
+
+  (it "freezes a validated tree into an immutable value" []
+    (let form ($freeze `(App (Sort 0) (Var 0))))
+    ($assert (== ($head form) (quote App)))
+    (let failure (try (form .push `(Sort 0)) "mutated" catch Throwable $err/.message))
+    ($assert ($str/contains? failure "immutable")))
+
+  (it "round-trips node data through the inert reader" []
+    (let original `(Const "Math.identity"))
+    (let forms ($parse/read_all ($to_str original) ^^reject_duplicate_props ^max_depth 32))
+    (let parsed ((forms .into []) .get 0))
+    ($assert (== parsed original)))
+
+  (it "round-trips nested terms with binder hints" []
+    (let original `(Pi ^hint "P" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1))))
+    (let forms ($parse/read_all ($to_str original) ^^reject_duplicate_props ^max_depth 32))
+    (let parsed ((forms .into []) .get 0))
+    ($assert (== parsed original)))
+
+  (it "allocates a fresh node for a computed constructor" []
+    (let tag (quote Sort))
+    (let a `(%tag 0))
+    (let b `(%tag 0))
+    ($assert (== a b))
+    (a .push `(Var 0))
+    ($assert (! (== a b))))
+
+  (it "never evaluates quoted syntax" []
+    (let form (quote (+ 1 2)))
+    ($assert (== (($body form) .get 0) 1))
+    ($assert (== ($head form) (quote +))))
+
+  (it "serializes data without host callables" []
+    (let payload {^name "Math.identity" ^body `(Var 0)})
+    ($assert (== payload (read_data (write_data payload))))))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

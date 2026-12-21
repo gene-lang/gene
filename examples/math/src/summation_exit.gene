@@ -1,0 +1,54 @@
+# The nonnegative loop exits at the bound if the strict comparison is false.
+(mod math_summation_exit)
+(import at succ le_nat theorem bind_all lambda_all ^from "./foundation")
+(import named lambda apply implies ^from "./build")
+(import lt ^from "./summation_laws")
+(import integer izero neg nn to_nat ieq ^from "./nonnegative_model")
+(import order less equal fits compare_int ^from "./binary_order")
+(import positive ^from "./positive_model")
+(import order_eq ^from "./int_loop_order")
+
+(fn exit_library [] : (List Any)
+  (let i (named "i"))
+  (let n (named "n"))
+  (let o (named "o"))
+  (let h (named "h"))
+  (let a (to_nat i))
+  (let b (to_nat n))
+  (let hi (named "hi"))
+  (let hn (named "hn"))
+  (let nf (at "False"))
+  (let guard_false (fn [o] (implies (order_eq o (less)) nf)))
+  (let goal (ieq i n))
+  (let sig [["i" (integer)] ["n" (integer)] ["hi" (nn i)] ["hn" (nn n)]
+            ["bound" (le_nat a b)] ["exit" (guard_false (compare_int i n))]])
+  [(theorem "Foundation.MathInt.equal_at_loop_exit"
+    (bind_all sig goal)
+    (lambda_all sig
+      (apply (at "MathInt.Ordering.ind"
+        (lambda "o" (order) (implies (fits o a b) (implies (guard_false o) goal)))
+        (lambda_all [["_" (lt a b)] ["f" (guard_false (less))]]
+          (apply (apply (named "f") (at "EqOrdering.refl" (less))) goal))
+        (lambda_all [["h" (fits (equal) a b)] ["_" (guard_false (equal))]]
+          (at "MathInt.to_nat_injective_nonnegative" i n hi hn h))
+        (lambda_all [["h" (lt b a)] ["_" (guard_false (at "MathInt.Ordering.gt"))]]
+          (apply (at "LeNat.not_succ_le_self" b
+            (at "LeNat.trans" a b (named "bound") (succ b) (at "LtNat.advance" b a h))) goal))
+        (compare_int i n))
+        (at "MathInt.compare_model_nonnegative" i hi n hn) (named "exit"))))
+   (nonnegative_guard)])
+
+(fn nonnegative_guard [] : Node
+  (let n (named "n"))
+  (let p (named "p"))
+  (let h (named "h"))
+  (let premise (fn [x] (implies (order_eq (compare_int x (izero)) (less)) (at "False"))))
+  (let stmt (implies (premise n) (nn n)))
+  (theorem "Foundation.MathInt.nonnegative_from_not_lt_zero"
+    (bind_all [["n" (integer)]] stmt)
+    (lambda "n" (integer)
+      (at "MathInt.ind" (lambda "n" (integer) stmt)
+        (lambda "_" (premise (izero)) (at "True.intro"))
+        (lambda_all [["p" (positive)] ["_" (premise (at "MathInt.pos" p))]] (at "True.intro"))
+        (lambda_all [["p" (positive)] ["h" (premise (neg p))]]
+          (apply h (at "EqOrdering.refl" (less)))) n))))

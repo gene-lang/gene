@@ -1,0 +1,179 @@
+# Arithmetic obligations for a nonnegative summation counter and its measure.
+# These theorems are about Nat, not about source programs or signed MathInt.
+(mod math_summation_laws)
+(import at nat zero succ eq_nat le_nat theorem definition bind_all lambda_all ^from "./foundation")
+(import named apply lambda implies ^from "./build")
+(import add mul twice refl sym trans congr ap_succ chain induct nat_binders ^from "./nat_arithmetic")
+
+(fn sum [n] (at "Nat.sum" n))
+(fn sub [a, b] (at "Nat.sub" a b))
+(fn pred [n] (at "Nat.pred" n))
+(fn lt [a, b] (at "LtNat" a b))
+(fn assoc [a, b, c] (at "Nat.add_assoc" a b c))
+(fn comm [a, b] (at "Nat.add_comm" a b))
+(fn assoc_rev [a, b, c] (sym (add (add a b) c) (add a (add b c)) (assoc a b c)))
+(fn rhs_succ [a, b] (at "Nat.add_succ_right" a b))
+(fn on_right [a, b, c, e] (congr (lambda "arg" (nat) (add a (named "arg"))) b c e))
+(fn on_left [a, b, c, e] (congr (lambda "arg" (nat) (add (named "arg") c)) a b e))
+
+(fn double_laws [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let ab (add a b))
+  (let ba (add b a))
+  (let u (add ba b))
+  (let v (add ab b))
+  [(theorem "Foundation.Nat.double_succ"
+    (bind_all (nat_binders ["a"]) (eq_nat (twice (succ a)) (succ (succ (twice a)))))
+    (lambda "a" (nat) (ap_succ (add a (succ a)) (succ (twice a)) (rhs_succ a a))))
+   (theorem "Foundation.Nat.double_add"
+    (bind_all (nat_binders ["a" "b"]) (eq_nat (twice ab) (add (twice a) (twice b))))
+    (lambda_all (nat_binders ["a" "b"])
+      (chain (twice ab)
+        [[(add a (add b ab)) (assoc a b ab)]
+         [(add a u) (on_right a (add b ab) u (assoc_rev b a b))]
+         [(add a v) (on_right a u v (on_left ba ab b (comm b a)))]
+         [(add a (add a (twice b))) (on_right a v (add a (twice b)) (assoc a b b))]
+         [(add (twice a) (twice b)) (assoc_rev a a (twice b))]])))])
+
+(fn sum_laws [] : (List Any)
+  (let i (named "i"))
+  (let j (named "j"))
+  (let n (named "n"))
+  (let s (named "s"))
+  (let b (succ i))
+  (let c (succ b))
+  (let p (mul i b))
+  (let q (mul b c))
+  (let left (add c (mul i c)))
+  (let rearranged (add (add c i) p))
+  (let rhs (add p (twice b)))
+  (let inv (eq_nat (twice s) p))
+  (let ih (named "ih"))
+  (let sj (sum j))
+  [(theorem "Foundation.Nat.consecutive_product_step"
+    (bind_all (nat_binders ["i"]) (eq_nat q rhs))
+    (lambda "i" (nat)
+      (chain left
+        [[(add c (add i p)) (on_right c (mul i c) (add i p) (at "Nat.mul_succ_right" i b))]
+         [rearranged (assoc_rev c i p)]
+         [(add (twice b) p) (on_left (add c i) (twice b) p
+           (sym (twice b) (add c i) (rhs_succ b i)))]
+         [rhs (comm (twice b) p)]])))
+   (theorem "Foundation.Nat.sum_step"
+    (bind_all (nat_binders ["i" "s"]) (implies inv (eq_nat (twice (add s b)) q)))
+    (lambda_all [["i" (nat)] ["s" (nat)] ["ih" inv]]
+      (chain (twice (add s b))
+        [[(add (twice s) (twice b)) (at "Nat.double_add" s b)]
+         [rhs (on_left (twice s) p (twice b) ih)]
+         [q (sym q rhs (at "Nat.consecutive_product_step" i))]])))
+   (definition "Foundation.Nat.sum" (implies (nat) (nat))
+    (lambda "n" (nat) (at "Nat.rec" (lambda "_" (nat) (nat)) (zero)
+      (lambda_all [["j" (nat)] ["acc" (nat)]] (add (named "acc") (succ j))) n)))
+   (theorem "Foundation.Nat.sum_twice"
+    (bind_all (nat_binders ["n"]) (eq_nat (twice (sum n)) (mul n (succ n))))
+    (lambda "n" (nat)
+      (induct (eq_nat (twice (sum i)) p) (refl (zero)) (at "Nat.sum_step" i (sum i) ih) n)))])
+
+(fn sub_laws [] : (List Any)
+  (let a (named "a"))
+  (let n (named "n"))
+  (let i (named "i"))
+  (let b (named "b"))
+  (let r (named "r"))
+  (let ih (named "ih"))
+  (let sig (implies (nat) (nat)))
+  (let sa (succ a))
+  (let si (succ i))
+  (let z (zero))
+  [(definition "Foundation.Nat.pred" sig
+    (lambda "n" (nat) (at "Nat.rec" (lambda "_" (nat) (nat)) z
+      (lambda_all [["i" (nat)] ["_" (nat)]] i) n)))
+   (definition "Foundation.Nat.sub" (implies (nat) sig)
+    (lambda_all (nat_binders ["a" "b"])
+      (at "Nat.rec" (lambda "_" (nat) (nat)) a
+        (lambda_all [["i" (nat)] ["d" (nat)]] (pred (named "d"))) b)))
+   (theorem "Foundation.Nat.sub_succ_cancel"
+    (bind_all (nat_binders ["a" "i"]) (eq_nat (sub sa si) (sub a i)))
+    (lambda_all (nat_binders ["a" "b"])
+      (induct (eq_nat (sub sa si) (sub a i)) (refl a)
+        (congr (at "Nat.pred") (sub sa si) (sub a i) ih) b)))
+   (theorem "Foundation.Nat.sub_add_left"
+    (bind_all (nat_binders ["i" "r"]) (eq_nat (sub (add i r) i) r))
+    (lambda_all (nat_binders ["a" "r"])
+      (induct (eq_nat (sub (add i r) i) r) (refl r)
+        (trans (sub (add si r) si) (sub (add i r) i) r
+          (at "Nat.sub_succ_cancel" (add i r) i) ih) a)))])
+
+(fn gap_predicate [a, b]
+  (lambda "r" (nat) (eq_nat (add a (named "r")) b)))
+(fn gap [a, b] (at "Exists" (nat) (gap_predicate a b)))
+(fn gap_intro [a, b, n, h] (at "Exists.intro" (nat) (gap_predicate a b) n h))
+
+(fn le_gap [] : Node
+  (let a (named "a"))
+  (let b (named "b"))
+  (let r (named "r"))
+  (let h (named "h"))
+  (let ab (nat_binders ["a" "b"]))
+  (let le (le_nat a b))
+  (let sb (succ b))
+  (let sr (succ r))
+  (let ar (add a r))
+  (theorem "Foundation.LeNat.add_gap"
+    (bind_all ab (implies le (gap a b)))
+    (lambda_all [ab... ["h" le]]
+      (at "LeNat.ind" (lambda_all ab (gap a b))
+        (lambda "a" (nat) (gap_intro a a (zero) (at "Nat.add_zero_right" a)))
+        (lambda_all [ab... ["h" le] ["ih" (gap a b)]]
+          (apply (named "ih") (gap a sb)
+            (lambda_all [["r" (nat)] ["e" (eq_nat ar b)]]
+              (gap_intro a sb sr
+                (trans (add a sr) (succ ar) sb (rhs_succ a r) (ap_succ ar b (named "e")))))))
+        a b h))))
+
+(fn decrease [a, n] (lt (sub n (succ a)) (sub n a)))
+
+(fn decrease_at_gap [a, r]
+  # The upper bound is succ(a+r); the two measures are r and succ r.
+  (let ar (add a r))
+  (let upper (succ ar))
+  (let sa (succ a))
+  (let sr (succ r))
+  (let lo (sub upper sa))
+  (let hi (sub upper a))
+  (let x (named "x"))
+  (let to_r (trans lo (sub ar a) r (at "Nat.sub_succ_cancel" ar a) (at "Nat.sub_add_left" a r)))
+  (let to_sr (trans hi (sub (add a sr) a) sr
+    (congr (lambda "x" (nat) (sub x a)) upper (add a sr) (sym (add a sr) upper (rhs_succ a r)))
+    (at "Nat.sub_add_left" a sr)))
+  (let lt_ref (at "LeNat.refl" r))
+  (at "EqNat.subst" sr hi (lambda "x" (nat) (lt lo x)) (sym hi sr to_sr)
+    (at "EqNat.subst" r lo (lambda "x" (nat) (lt x sr)) (sym lo r to_r) lt_ref)))
+
+(fn decrease_law [] : Node
+  (let n (named "n"))
+  (let a (named "a"))
+  (let h (named "h"))
+  (let r (named "r"))
+  (let ar (add a r))
+  (let sn (succ n))
+  (let statement (implies (lt a n) (decrease a n)))
+  (let motive (lambda "n" (nat) (bind_all (nat_binders ["a"]) statement)))
+  (let lower (lt a sn))
+  (let base (lambda_all [["a" (nat)] ["h" (lt a (zero))]]
+    (apply h (decrease a (zero)))))
+  (let step (lambda_all [["n" (nat)] ["_" (apply motive n)] ["a" (nat)] ["h" lower]]
+    (apply (at "LeNat.add_gap" a n h) (decrease a sn)
+      (lambda_all [["r" (nat)] ["e" (eq_nat ar n)]]
+        (at "EqNat.subst" ar n (lambda "x" (nat) (decrease a (succ (named "x"))))
+          (named "e") (decrease_at_gap a r))))))
+  (theorem "Foundation.Nat.sub_decreases"
+    (bind_all (nat_binders ["n" "a"]) statement)
+    (lambda "n" (nat) (at "Nat.ind" motive base step n))))
+
+(fn summation_laws [] : (List Any)
+  (let d (double_laws))
+  (let s (sum_laws))
+  (let m (sub_laws))
+  [d... s... m... (le_gap) (decrease_law)])

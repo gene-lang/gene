@@ -1,0 +1,173 @@
+# Public Gene Math surface.
+#
+# The trusted kernel raises structured errors internally; this module converts
+# them into ordinary data results so a caller never needs a `try` to inspect a
+# verdict. Every entry point returns exactly one of:
+#
+#   Parsed   ^term / ^declarations      parse_term, parse_library
+#   Inferred ^type ^type_display        infer
+#   Valid    ^expected                  check
+#   Checked  ^environment ^count ^names check_library
+#   Rejected ^stage ^code ^path ...     any definitive negative verdict
+#   Inconclusive ^limit ^used ^message  a deterministic limit was reached
+#
+# `check`, `infer`, and `check_library` replay the supplied declaration list from
+# an empty environment on every call (§6). That keeps the trust boundary simple:
+# the caller always passes declarations, never an environment. `Checked` returns
+# the derived environment as a convenience for tooling; it is not accepted back
+# as input anywhere.
+#
+# A `Rejected` result never relies on the Gene evaluator: proof and type data are
+# inert throughout, and only the kernel's rules interpret them.
+
+(mod math_api
+  @doc "Public parse, infer, check, and library-replay surface for Gene Math")
+
+(import is_str is_list head_tag ^from "./data")
+(import Limits default_limits make_limits KernelRejection KernelInconclusive
+        new_budget ^from "./errors")
+(import validate_term_in parse_term:read_term ^from "./term")
+(import format_term:encode_term
+        format_declaration:encode_declaration
+        format_library:encode_library
+        pretty_term:display_term
+        pretty_declaration:display_declaration
+        read_forms ^from "./format")
+(import scope_check ^from "./binding")
+(import replay_library validate_declaration_form ^from "./declaration")
+(import infer_type check_closed ^from "./kernel")
+(import env_size env_names ^from "./environment")
+(import capture ^from "./results")
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+# Parse one term from serialized text or from a single raw form.
+(fn parse_term [data, limits : Limits = (default_limits)] : Node
+  (capture (fn []
+             (let core (read_term data limits))
+             `(Parsed ^term %core))))
+
+# Parse an ordered library from text (one declaration per form) or from a list of
+# raw declaration forms. Declaration wrappers are validated here; terms are
+# validated again by `check_library`, so parse results are never trusted.
+(fn parse_library [data, limits : Limits = (default_limits)] : Node
+  (capture (fn []
+             (let forms (if (is_str data) (read_forms data limits/max_depth) else data))
+             (if (! (is_list forms))
+               (fail
+                 (KernelRejection ^_msg "a serialized library must be a list of declaration forms" ^code "E_LIBRARY" ^stage "input" ^path [] ^expected "a List of Decl forms" ^actual ($to_str ($head forms))))
+             else
+               nil)
+             (for form in forms
+               (validate_declaration_form form))
+             `(Parsed ^declarations %forms))))
+
+# ---------------------------------------------------------------------------
+# Judgments
+# ---------------------------------------------------------------------------
+
+# Infer the type of one closed term in a replayed environment.
+#
+# Declarations replay on their own per-declaration budgets; the query term gets
+# a fresh budget (§6).
+(fn infer [declarations, term, limits : Limits = (default_limits)] : Node
+  (capture (fn []
+             (let environment (replay_library declarations limits))
+             (let budget (new_budget limits))
+             (let core (validate_term_in term limits budget))
+             (scope_check environment 0 core budget)
+             (let inferred (infer_type environment [] core budget))
+             (let text (display_term inferred))
+             `(Inferred ^type %inferred ^type_display %text))))
+
+# Check one closed term against a closed expected type.
+#
+# `check_closed` establishes that the expected type is well formed exactly once,
+# before any conversion is attempted (§5.6, §7.2.15).
+(fn check [declarations, term, expected,
+           limits : Limits = (default_limits)] : Node
+  (capture (fn []
+             (let environment (replay_library declarations limits))
+             (let budget (new_budget limits))
+             (let core (validate_term_in term limits budget))
+             (let expected_core (validate_term_in expected limits budget))
+             (scope_check environment 0 core budget)
+             (scope_check environment 0 expected_core budget)
+             (check_closed environment core expected_core budget)
+             `(Valid ^expected %expected_core))))
+
+# Replay an ordered library from the empty environment.
+#
+# A `List` of `Decl` nodes is the only accepted shape. An environment record or
+# any other value fails input validation (§7.2.9).
+(fn check_library [declarations, limits : Limits = (default_limits)] : Node
+  (capture (fn []
+             (let environment (replay_library declarations limits))
+             (let count (env_size environment))
+             (let names (env_names environment))
+             `(Checked ^environment %environment ^count %count ^names %names))))
+
+# ---------------------------------------------------------------------------
+# Serialization
+# ---------------------------------------------------------------------------
+
+# Canonical, hint-free encoding of a validated term. The text re-reads as the
+# same term and is independent of binder-hint spelling.
+(fn format [term] : Str
+  (encode_term term))
+
+(fn format_declaration [declaration] : Str
+  (encode_declaration declaration))
+
+(fn format_library [declarations] : Str
+  (encode_library declarations))
+
+# Display-only rendering with binder hints when present.
+(fn pretty [term] : Str
+  (display_term term))
+
+(fn pretty_declaration [declaration] : Str
+  (display_declaration declaration))
+
+# ---------------------------------------------------------------------------
+# Result inspection
+# ---------------------------------------------------------------------------
+
+(fn is_parsed [result] : Bool
+  (== (head_tag result) "Parsed"))
+
+(fn is_inferred [result] : Bool
+  (== (head_tag result) "Inferred"))
+
+(fn is_valid [result] : Bool
+  (== (head_tag result) "Valid"))
+
+(fn is_checked [result] : Bool
+  (== (head_tag result) "Checked"))
+
+(fn is_rejected [result] : Bool
+  (== (head_tag result) "Rejected"))
+
+(fn is_inconclusive [result] : Bool
+  (== (head_tag result) "Inconclusive"))
+
+# A one-line human explanation of a rejection or budget outcome.
+(fn describe_result [result] : Str
+  (let tag (head_tag result))
+  (match tag
+    when "Rejected"
+      $"rejected [${result/code}] at ${result/stage}: ${result/message}"
+    when "Inconclusive"
+      $"inconclusive [${result/limit}]: ${result/message}"
+    when "Parsed"
+      "parsed"
+    when "Inferred"
+      $"inferred: ${result/type_display}"
+    when "Valid"
+      $"valid: ${(display_term result/expected)}"
+    when "Checked"
+      $"checked ${result/count} declaration(s)"
+    else
+      "unknown result"))

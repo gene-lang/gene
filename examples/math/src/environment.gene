@@ -1,0 +1,74 @@
+# Immutable declaration environments.
+#
+# An environment is an *ordered* sequence of admitted declarations. Order is the
+# whole acyclicity argument (§4.4, §5.7): a declaration may reference only names
+# that appear earlier, so replay from an empty environment cannot reach a
+# forward, self, or mutual reference. Lookup scans the admitted entries; the
+# prototype libraries are small and replay is the only public construction path.
+#
+# The sequence is a frozen Gene List of frozen declaration maps. Freezing is not
+# cosmetic: a caller that somehow receives an environment value cannot mutate
+# the trust table behind the verifier's back.
+#
+# Each entry is a map with this exact shape:
+#
+#   {^kind "definition" | "theorem"
+#    ^name "Math.identity"
+#    ^type <validated core term>
+#    ^value <validated core term>
+#    ^reducible true | false}
+
+(mod math_environment
+  @doc "Ordered immutable declaration environments")
+
+(import KernelRejection ^from "./errors")
+
+# A fresh, empty environment.
+(fn empty_environment [] : (List Any)
+  ($freeze []))
+
+# One immutable declaration entry. Both terms must already be validated core
+# trees in the empty local context.
+(fn declaration_entry [kind : Str, name : Str, term_type, term_value,
+                       reducible : Bool] : Map
+  ($freeze {^kind kind
+            ^name name
+            ^type term_type
+            ^value term_value
+            ^reducible reducible}))
+
+# Extend an environment with one entry, returning a new immutable value.
+(fn env_extend [environment : (List Any), entry : Map] : (List Any)
+  ($freeze [environment... entry]))
+
+# Look up a declaration by name; `nil` when it was never admitted.
+#
+# Scanning is intentionally simple and total. Duplicate names are refused at
+# admission, so the last match is the only match.
+(fn env_lookup [environment : (List Any), name : Str] : Map?
+  (var result nil)
+  (var index (- ($size environment) 1))
+  (while (>= index 0)
+    (let entry (environment .get index))
+    (if (&& ($absent? result) (== entry/name name)) (set result entry))
+    (set index (- index 1)))
+  result)
+
+(fn env_has [environment : (List Any), name : Str] : Bool
+  ($present? (env_lookup environment name)))
+
+(fn env_size [environment : (List Any)] : Int
+  ($size environment))
+
+# The admitted names, oldest first. Useful for diagnostics and audits.
+(fn env_names [environment : (List Any)] : (List Str)
+  ($map environment (fn [entry] entry/name)))
+
+# A declaration from the environment, or a definitive rejection naming it.
+(fn env_entry [environment : (List Any), name : Str] : Map
+  (let entry (env_lookup environment name))
+  (if ($present? entry)
+    entry
+  else
+    (fail
+      (KernelRejection ^_msg $"unknown constant ${name}" ^code "E_UNKNOWN_CONST" ^stage "scope" ^path [] ^detail name ^expected "a declaration admitted earlier in the library" ^actual name))))

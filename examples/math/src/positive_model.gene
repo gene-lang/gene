@@ -1,0 +1,141 @@
+# Binary-positive arithmetic interpreted in Nat. The representation map is
+# only used in proofs; executable MathInt arithmetic stays binary.
+(mod math_positive_model)
+(import at nat zero succ eq_nat theorem bind_all lambda_all ^from "./foundation")
+(import named apply lambda ^from "./build")
+(import add mul twice refl sym trans congr ap_succ chain induct nat_binders ^from "./nat_arithmetic")
+
+(fn positive [] (at "Positive"))
+(fn one [] (at "Positive.one"))
+(fn bit0 [p] (at "Positive.bit0" p))
+(fn bit1 [p] (at "Positive.bit1" p))
+(fn psucc [p] (at "Positive.succ" p))
+(fn p_add [p, q] (at "Positive.add" p q))
+(fn p_mul [p, q] (at "Positive.mul" p q))
+(fn number [p] (at "Positive.to_nat" p))
+(fn double_congr [a, b, e] (congr (lambda "value" (nat) (twice (named "value"))) a b e))
+(fn add_one [a]
+  (let z (zero))
+  (trans (add a (succ z)) (succ (add a z)) (succ a)
+    (at "Nat.add_succ_right" a z) (ap_succ (add a z) a (at "Nat.add_zero_right" a))))
+
+(fn pos_ind [binder : Str, hyp : Str, stmt, one_case, even_case, odd_case, arg]
+  (at "Positive.ind" (lambda binder (positive) stmt) one_case
+    (lambda_all [[binder (positive)] [hyp stmt]] even_case)
+    (lambda_all [[binder (positive)] [hyp stmt]] odd_case) arg))
+
+(fn successor_model [] : Node
+  (let p (named "p"))
+  (let x (named "x"))
+  (let t (number p))
+  (let s (number (psucc p)))
+  (let stmt (eq_nat s (succ t)))
+  (theorem "Foundation.Positive.to_nat_succ"
+    (bind_all [["p" (positive)]] stmt)
+    (lambda "x" (positive)
+      (pos_ind "p" "ihp" stmt (refl (succ (succ (zero))))
+        (refl (succ (twice t)))
+        (trans (twice s) (twice (succ t)) (succ (succ (twice t)))
+          (double_congr s (succ t) (named "ihp"))
+          (at "Nat.double_succ" t)) x))))
+
+(fn doubled_sum [p, q, proof]
+  (let total (number (p_add p q)))
+  (let a (number p))
+  (let b (number q))
+  (trans (twice total) (twice (add a b)) (add (twice a) (twice b))
+    (double_congr total (add a b) proof) (at "Nat.double_add" a b)))
+
+(fn add_model [] : Node
+  (let p (named "p"))
+  (let q (named "q"))
+  (let x (named "x"))
+  (let y (named "y"))
+  (let a (number p))
+  (let b (number q))
+  (let ap (twice a))
+  (let bp (twice b))
+  (let sum2 (add ap bp))
+  (let paired (p_add p q))
+  (let t (number paired))
+  (let common (doubled_sum p q (apply (named "ihp") q)))
+  (let converted (number (psucc paired)))
+  (let ee (lambda "q" (positive) (eq_nat (number (p_add (bit0 p) q)) (add ap (number q)))))
+  (let oe (lambda "q" (positive) (eq_nat (number (p_add (bit1 p) q)) (add (succ ap) (number q)))))
+  (let pp (number (psucc p)))
+  (let even_case
+    (lambda "y" (positive)
+      (pos_ind "q" "ihq" (apply ee q)
+        (sym (add ap (succ (zero))) (succ ap) (add_one ap)) common
+        (trans (succ (twice t)) (succ sum2) (add ap (succ bp))
+          (ap_succ (twice t) sum2 common)
+          (sym (add ap (succ bp)) (succ sum2) (at "Nat.add_succ_right" ap bp))) y)))
+  (let odd_case
+    (lambda "y" (positive)
+      (pos_ind "q" "ihq" (apply oe q)
+        (chain (twice pp)
+          [[(twice (succ a)) (double_congr pp (succ a) (at "Positive.to_nat_succ" p))]
+           [(succ (succ ap)) (at "Nat.double_succ" a)]
+           [(succ (add ap (succ (zero))))
+            (ap_succ (succ ap) (add ap (succ (zero))) (sym (add ap (succ (zero))) (succ ap) (add_one ap)))]])
+        (ap_succ (twice t) sum2 common)
+        (chain (twice converted)
+          [[(twice (succ t)) (double_congr converted (succ t) (at "Positive.to_nat_succ" paired))]
+           [(succ (succ (twice t))) (at "Nat.double_succ" t)]
+           [(succ (succ sum2)) (ap_succ (succ (twice t)) (succ sum2) (ap_succ (twice t) sum2 common))]
+           [(succ (add ap (succ bp)))
+            (ap_succ (succ sum2) (add ap (succ bp))
+              (sym (add ap (succ bp)) (succ sum2) (at "Nat.add_succ_right" ap bp)))]]) y)))
+  (let stmt (bind_all [["q" (positive)]] (eq_nat t (add a b))))
+  (theorem "Foundation.Positive.to_nat_add"
+    (bind_all [["p" (positive)]] stmt)
+    (lambda "x" (positive)
+      (pos_ind "p" "ihp" stmt (lambda "q" (positive) (at "Positive.to_nat_succ" q))
+        even_case odd_case x))))
+
+(fn mul_distrib [] : Node
+  (let i (named "i"))
+  (let n (named "n"))
+  (let b (named "b"))
+  (let c (named "c"))
+  (let u (mul (add i b) c))
+  (let a (mul i c))
+  (let v (mul b c))
+  (let combined (add a v))
+  (let goal (eq_nat u combined))
+  (theorem "Foundation.Nat.mul_add_left"
+    (bind_all (nat_binders ["i" "b" "c"]) goal)
+    (lambda_all (nat_binders ["n" "b" "c"])
+      (induct goal (refl v)
+        (trans (add c u) (add c combined) (add (add c a) v)
+          (congr (lambda "arg" (nat) (add c (named "arg"))) u combined (named "ih"))
+          (sym (add (add c a) v) (add c combined) (at "Nat.add_assoc" c a v))) n))))
+
+(fn mul_model [] : Node
+  (let p (named "p"))
+  (let q (named "q"))
+  (let x (named "x"))
+  (let b (number q))
+  (let a (number p))
+  (let t (number (p_mul p q)))
+  (let product (mul a b))
+  (let folded (p_mul p q))
+  (let shifted (number (bit0 folded)))
+  (let even (mul (twice a) b))
+  (let fact (at "Nat.mul_add_left" a a b))
+  (let step (trans shifted (twice product) even
+    (double_congr t product (apply (named "ihp") q)) (sym even (twice product) fact)))
+  (let odd (chain (number (p_add (bit0 folded) q))
+    [[(add shifted b) (at "Positive.to_nat_add" (bit0 folded) q)]
+     [(add even b) (congr (lambda "arg" (nat) (add (named "arg") b)) shifted even step)]
+     [(add b even) (at "Nat.add_comm" even b)]]))
+  (let stmt (bind_all [["q" (positive)]] (eq_nat t product)))
+  (theorem "Foundation.Positive.to_nat_mul"
+    (bind_all [["p" (positive)]] stmt)
+    (lambda "x" (positive)
+      (pos_ind "p" "ihp" stmt (lambda "q" (positive)
+        (sym (add b (zero)) b (at "Nat.add_zero_right" b)))
+        (lambda "q" (positive) step) (lambda "q" (positive) odd) x))))
+
+(fn positive_model_library [] : (List Any)
+  [(successor_model) (add_model) (mul_distrib) (mul_model)])

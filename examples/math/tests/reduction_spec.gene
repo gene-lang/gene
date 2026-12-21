@@ -1,0 +1,171 @@
+# M2: weak-head normalization, full normalization, and definitional equality.
+#
+# Fixtures build small environments directly so each rule is exercised in
+# isolation (§5.5, §7.1.5-§7.1.8, §7.1.12).
+(import $test/[describe it run assert_equal])
+(import KernelRejection KernelInconclusive Budget default_limits make_limits
+        new_budget ^from "../src/errors")
+(import validate_term sort_term var_term const_term app_term lam_term pi_term
+        let_term ^from "../src/term")
+(import empty_environment env_extend declaration_entry ^from "../src/environment")
+(import shift ^from "../src/binding")
+(import whnf normalize def_eq ^from "../src/reduce")
+(import format_term ^from "../src/format")
+
+(fn fresh [] : Budget
+  (new_budget (default_limits)))
+
+(fn outcome [thunk]
+  (try
+    (thunk)
+    "ACCEPTED"
+    catch KernelRejection $err/code
+    catch KernelInconclusive ($to_str "INCONCLUSIVE/" $err/limit)))
+
+# A transparent definition: Math.prop : Sort 1 = Sort 0.
+(fn transparent_environment []
+  (env_extend (empty_environment)
+              (declaration_entry "definition" "Math.prop"
+                                 (sort_term 1) (sort_term 0) true)))
+
+# An opaque theorem: the identity statement and proof.
+(let identity_type (validate_term `(Pi (Sort 0) (Pi (Var 0) (Var 1)))))
+(let identity_value (validate_term `(Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+
+(fn opaque_environment []
+  (env_extend (empty_environment)
+              (declaration_entry "theorem" "Math.identity"
+                                 identity_type identity_value false)))
+
+(fn reduced [environment term]
+  (format_term (whnf environment term (fresh))))
+
+(fn normalized [environment term]
+  (format_term (normalize environment term (fresh))))
+
+(describe "weak-head normalization"
+  (it "performs the beta contraction from §7.1.5" []
+    # Sort 0 : Sort 1, so the application is well typed.
+    (assert_equal (reduced (empty_environment)
+                           (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+                  "(Sort 0)"))
+
+  (it "keeps the argument unnormalized at the head" []
+    (let term (app_term (lam_term (sort_term 1) (var_term 1)) (sort_term 0)))
+    # The body is Var 1, i.e. not the binder, so beta leaves a free index that
+    # subst_top decrements to Var 0.
+    (assert_equal (reduced (empty_environment) term) "(Var 0)"))
+
+  (it "exposes the outer constructor only" []
+    (assert_equal (reduced (empty_environment) (pi_term (sort_term 0) (sort_term 1)))
+                  "(Pi (Sort 0) (Sort 1))")
+    (assert_equal (reduced (empty_environment) (lam_term (sort_term 0) (var_term 0)))
+                  "(Lam (Sort 0) (Var 0))")
+    (assert_equal (reduced (empty_environment) (sort_term 3)) "(Sort 3)")
+    (assert_equal (reduced (empty_environment) (var_term 0)) "(Var 0)"))
+
+  (it "performs the zeta contraction for Let" []
+    (assert_equal (reduced (empty_environment)
+                           (let_term (sort_term 1) (sort_term 0) (var_term 0)))
+                  "(Sort 0)"))
+
+  (it "unfolds a transparent definition" []
+    (assert_equal (reduced (transparent_environment) (const_term "Math.prop"))
+                  "(Sort 0)"))
+
+  (it "never unfolds an opaque theorem" []
+    (assert_equal (reduced (opaque_environment) (const_term "Math.identity"))
+                  "(Const \"Math.identity\")"))
+
+  (it "does not reduce an application whose function is not a lambda" []
+    (assert_equal (reduced (opaque_environment)
+                           (app_term (const_term "Math.identity") (sort_term 0)))
+                  "(App (Const \"Math.identity\") (Sort 0))")))
+
+(describe "full normalization"
+  (it "normalizes inside arguments and annotations" []
+    (let term (app_term (lam_term (sort_term 1) (var_term 0))
+                        (app_term (lam_term (sort_term 1) (sort_term 0)) (sort_term 0))))
+    (assert_equal (normalized (empty_environment) term) "(Sort 0)"))
+
+  (it "normalizes under binders" []
+    (let term (pi_term (sort_term 0)
+                       (app_term (lam_term (sort_term 1) (var_term 1)) (var_term 0))))
+    (assert_equal (normalized (empty_environment) term) "(Pi (Sort 0) (Var 0))"))
+
+  (it "unfolds transparent definitions everywhere" []
+    (let term (pi_term (const_term "Math.prop") (var_term 0)))
+    (assert_equal (normalized (transparent_environment) term)
+                  "(Pi (Sort 0) (Var 0))"))
+
+  (it "leaves an opaque constant in place" []
+    (assert_equal (normalized (opaque_environment) (const_term "Math.identity"))
+                  "(Const \"Math.identity\")")))
+
+(describe "definitional equality"
+  (it "compares identical trees before normalizing" []
+    (let term (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+    (let budget (new_budget (default_limits)))
+    ($assert (def_eq (empty_environment) term term budget)))
+
+  (it "accepts beta-equivalent terms" []
+    (let redex (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+    ($assert (def_eq (empty_environment) redex (sort_term 0) (fresh))))
+
+  (it "accepts zeta-equivalent terms" []
+    (let zeta (let_term (sort_term 1) (sort_term 0) (var_term 0)))
+    ($assert (def_eq (empty_environment) zeta (sort_term 0) (fresh))))
+
+  (it "rejects eta conversion" []
+    # λ (x : A). f x is not equal to f: v0 has no eta.
+    (let environment (opaque_environment))
+    (let applied (lam_term (sort_term 0)
+                           (app_term (const_term "Math.identity") (var_term 0))))
+    ($assert (! (def_eq environment applied (const_term "Math.identity") (fresh)))))
+
+  (it "ignores binder hints in conversion" []
+    # §7.1.6 / §7.3: hint renaming is display-only for checking and conversion.
+    (let hinted (validate_term `(Pi ^hint "A" (Sort 0) (Pi ^hint "h" (Var 0) (Var 1)))))
+    (let plain (validate_term `(Pi (Sort 0) (Pi (Var 0) (Var 1)))))
+    ($assert (def_eq (empty_environment) hinted plain (fresh))))
+
+  (it "unfolds transparent but not opaque constants" []
+    ($assert (def_eq (transparent_environment)
+                     (const_term "Math.prop") (sort_term 0) (fresh)))
+    ($assert (! (def_eq (opaque_environment)
+                        (const_term "Math.identity") identity_value (fresh)))))
+
+  (it "compares identical terms even when normalization would exhaust fuel" []
+    # §7.1.12: the structural comparison fits, the full normalization does not.
+    (let term (app_term (lam_term (sort_term 1) (var_term 0))
+                        (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0))))
+    # The tree has nine nodes and five scalar leaves, so the structural
+    # comparison charges fourteen units. Full normalization needs more.
+    (let size 14)
+    (let tight (make_limits ^fuel size))
+    ($assert (def_eq (empty_environment) term term (new_budget tight)))
+    # The same budget is not enough to normalize the term.
+    (assert_equal (outcome (fn [] (normalize (empty_environment) term (new_budget tight))))
+                  "INCONCLUSIVE/fuel"))
+
+  (it "returns NotEqual only after both sides normalize within budget" []
+    (let tight (make_limits ^fuel 2))
+    (assert_equal
+      (outcome (fn [] (def_eq (empty_environment)
+                              (sort_term 0) (sort_term 1) (new_budget tight))))
+      "INCONCLUSIVE/fuel"))
+
+  (it "reports Inconclusive for both equal and unequal inputs when fuel is too low" []
+    (let tight (make_limits ^fuel 1))
+    (let redex (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+    (assert_equal
+      (outcome (fn [] (def_eq (empty_environment) redex (sort_term 0) (new_budget tight))))
+      "INCONCLUSIVE/fuel")
+    (assert_equal
+      (outcome (fn [] (def_eq (empty_environment) (sort_term 0) (sort_term 1)
+                              (new_budget tight))))
+      "INCONCLUSIVE/fuel")))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

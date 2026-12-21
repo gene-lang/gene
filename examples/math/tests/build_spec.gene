@@ -1,0 +1,216 @@
+# M4: name-based builders, proof helpers, and the verifier-owned session.
+#
+# The kernel must receive only canonical IR; these tests assert both the
+# elaboration output and that every verdict still comes from the kernel.
+(import $test/[describe it run assert_equal])
+(import elaborate prop universe implies forall lambda apply named const_ref
+        let_def BuildError
+  ^from "../src/build")
+(import open_session session_check session_infer session_names is_session
+  ^from "../src/session")
+(import prove prove_in exact intro hypothesis apply_rule
+  ^from "../src/proof")
+(import check_library is_valid is_rejected is_inferred is_checked is_inconclusive
+        format describe_result
+  ^from "../src/api")
+(import KernelRejection KernelInconclusive make_limits ^from "../src/errors")
+
+(let identity_decl
+  `(Decl ^kind "theorem" ^name "Math.identity"
+         ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+         ^value (Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+
+(let p_decl
+  `(Decl ^kind "definition" ^name "Math.p"
+         ^type (Sort 0) ^value (Pi (Sort 0) (Var 0))))
+
+(let id_p_decl
+  `(Decl ^kind "theorem" ^name "Math.id_p"
+         ^type (Pi (Const "Math.p") (Const "Math.p"))
+         ^value (App (Const "Math.identity") (Const "Math.p"))))
+
+(fn outcome [thunk]
+  (try
+    (thunk)
+    "ACCEPTED"
+    catch KernelRejection ($to_str $err/code "/" $err/stage)
+    catch KernelInconclusive ($to_str "INCONCLUSIVE/" $err/limit)))
+
+(fn session_outcome [session term expected]
+  (let result (session_check session term expected))
+  (if (is_valid result)
+    "VALID"
+  elif (is_rejected result)
+    $"REJECTED/${result/code}"
+  else
+    $"INCONCLUSIVE/${result/limit}"))
+
+(describe "constructor elaboration"
+  (it "elaborates the basic constructors" []
+    (assert_equal (format (elaborate (prop))) "(Sort 0)")
+    (assert_equal (format (elaborate (universe 0))) "(Sort 1)")
+    (assert_equal (format (elaborate (universe 2))) "(Sort 3)")
+    (assert_equal (format (elaborate (const_ref "Math.identity")))
+                  "(Const \"Math.identity\")")
+    (assert_equal (format (elaborate (implies (prop) (prop))))
+                  "(Pi (Sort 0) (Sort 0))"))
+
+  (it "resolves names instead of counting indices" []
+    (assert_equal
+      (format (elaborate (forall "P" (prop) (implies (named "P") (named "P")))))
+      "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")
+    # Two binders: Q is nearest, P is one level out. `implies` binds one unused
+    # variable, so P inside that binder is Var 2.
+    (assert_equal
+      (format (elaborate (forall "P" (prop)
+                           (forall "Q" (prop)
+                             (implies (named "Q") (named "P"))))))
+      "(Pi (Sort 0) (Pi (Sort 0) (Pi (Var 0) (Var 2))))")
+    # An unused middle binder still shifts the outer reference.
+    (assert_equal
+      (format (elaborate (forall "P" (prop)
+                           (forall "Q" (prop)
+                             (forall "R" (prop) (named "P"))))))
+      "(Pi (Sort 0) (Pi (Sort 0) (Pi (Sort 0) (Var 2))))"))
+
+  (it "builds the identity theorem from §4.2 without indices" []
+    (assert_equal
+      (format (elaborate (forall "P" (prop) (implies (named "P") (named "P")))))
+      "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")
+    (assert_equal
+      (format (elaborate (lambda "P" (prop)
+                           (lambda "h" (named "P") (exact (hypothesis "h"))))))
+      "(Lam (Sort 0) (Lam (Var 0) (Var 0)))"))
+
+  (it "elaborates applications and local definitions" []
+    (assert_equal
+      (format (elaborate (apply (const_ref "Math.identity")
+                                (forall "P" (prop) (named "P")))))
+      "(App (Const \"Math.identity\") (Pi (Sort 0) (Var 0)))")
+    (assert_equal
+      (format (elaborate (apply (const_ref "Math.identity")
+                                (prop) (prop))))
+      "(App (App (Const \"Math.identity\") (Sort 0)) (Sort 0))")
+    (assert_equal
+      (format (elaborate (let_def "x" (universe 0) (prop) (named "x"))))
+      "(Let (Sort 1) (Sort 0) (Var 0))")))
+
+(describe "candidate escape hatch"
+  (it "accepts canonical IR through the kernel's schema validation" []
+    (assert_equal (format (elaborate `(Pi (Sort 0) (Var 0))))
+                  "(Pi (Sort 0) (Var 0))"))
+
+  (it "reports a schema failure with the kernel's code" []
+    (assert_equal (outcome (fn [] (elaborate `(Pi (Sort 0))))) "E_ARITY/schema")
+    (assert_equal (outcome (fn [] (elaborate `(Sort -1)))) "E_SORT_LEVEL/schema")))
+
+(describe "builder diagnostics"
+  (it "names the unknown binder and the binders in scope" []
+    (let error
+      (try
+        (elaborate (lambda "P" (prop) (named "Q")))
+        "accepted"
+        catch KernelRejection $err))
+    ($assert (== error/code "E_BUILDER"))
+    ($assert (== error/stage "builder"))
+    (let message error/.message)
+    ($assert ($str/contains? message "Q"))
+    ($assert ($str/contains? message "P")))
+
+  (it "bounds oversized builder data" []
+    (var deep (prop))
+    (repeat i in 20
+      (set deep (implies (prop) deep)))
+    (assert_equal (outcome (fn [] (elaborate deep (make_limits ^max_depth 5))))
+                  "E_BUILDER/builder"))
+
+  (it "rejects a non-node builder term" []
+    (assert_equal (outcome (fn [] (elaborate 42))) "E_BUILDER/builder"))
+
+  (it "rejects type objects where a level or name belongs" []
+    # `($head Int)` is the `Int` type, so the old projection test accepted it
+    # and then ordered the type against 0; the name tests accepted `Str` and
+    # passed it to a string-only parameter.
+    (assert_equal (outcome (fn [] (elaborate `(BSort %Int)))) "E_BUILDER/builder")
+    (assert_equal (outcome (fn [] (elaborate `(BConst %Str)))) "E_BUILDER/builder")
+    (assert_equal (outcome (fn [] (elaborate `(BRef %Str)))) "E_BUILDER/builder")))
+
+(describe "proof helpers"
+  (it "proves the identity theorem with names" []
+    (let statement (forall "P" (prop) (implies (named "P") (named "P"))))
+    (let proof (lambda "P" (prop)
+                 (lambda "h" (named "P") (exact (hypothesis "h")))))
+    (assert_equal (outcome (fn [] (prove_in [] statement proof))) "ACCEPTED"))
+
+  (it "proves the K combinator with names" []
+    (let statement
+      (forall "P" (prop)
+        (forall "Q" (prop)
+          (implies (named "P") (implies (named "Q") (named "P"))))))
+    (let proof
+      (lambda "P" (prop)
+        (lambda "Q" (prop)
+          (lambda "p" (named "P")
+            (lambda "q" (named "Q") (exact (hypothesis "p")))))))
+    (let result (prove_in [] statement proof))
+    ($assert (is_valid result)))
+
+  (it "rejects a proof that returns the proposition instead of a proof" []
+    (let statement (forall "P" (prop) (implies (named "P") (named "P"))))
+    (let proof (lambda "P" (prop)
+                 (lambda "h" (named "P") (exact (hypothesis "P")))))
+    (let result (prove_in [] statement proof))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_TYPE_MISMATCH")
+    ($assert ($present? result/expected))
+    ($assert ($present? result/actual)))
+
+  (it "applies a proved implication" []
+    # Math.p is a proposition, so Math.identity instantiates at it.
+    (let statement (implies (const_ref "Math.p") (const_ref "Math.p")))
+    (let proof (apply_rule (const_ref "Math.identity") (const_ref "Math.p")))
+    (let result (prove_in [identity_decl p_decl] statement proof))
+    ($assert (is_valid result))))
+
+(describe "verifier session"
+  (it "replays once and answers repeated queries" []
+    (let session (open_session [identity_decl p_decl id_p_decl]))
+    ($assert (is_session session))
+    (assert_equal (session_names session)
+                  ["Math.identity" "Math.p" "Math.id_p"])
+    (let statement (implies (const_ref "Math.p") (const_ref "Math.p")))
+    (let proof (apply_rule (const_ref "Math.identity") (const_ref "Math.p")))
+    (let result (prove session statement proof))
+    ($assert (is_valid result))
+    # A second query still works: each query gets fresh fuel.
+    (let inferred (session_infer session (elaborate (const_ref "Math.p"))))
+    ($assert (is_inferred inferred))
+    (assert_equal inferred/type_display "Prop"))
+
+  (it "keeps answering after a rejected query" []
+    (let session (open_session [identity_decl]))
+    (let bad (prove session (prop) (const_ref "Math.identity")))
+    ($assert (is_rejected bad))
+    (assert_equal bad/code "E_TYPE_MISMATCH")
+    (let good (prove session
+                      (forall "P" (prop) (implies (named "P") (named "P")))
+                      (const_ref "Math.identity")))
+    ($assert (is_valid good)))
+
+  (it "refuses anything that is not a session" []
+    (let result (session_check 42 (prop) (prop)))
+    ($assert (is_rejected result))
+    (assert_equal result/code "E_SESSION")
+    ($assert (is_rejected (session_infer "session" (prop))))
+    (let proven (prove "session" (prop) (prop)))
+    ($assert (is_rejected proven))
+    (assert_equal proven/code "E_SESSION"))
+
+  (it "reports an inconclusive replay instead of a session" []
+    (let result (open_session [identity_decl] (make_limits ^fuel 3)))
+    ($assert (is_inconclusive result))
+    (assert_equal result/limit "fuel")))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

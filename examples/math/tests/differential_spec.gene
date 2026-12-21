@@ -1,0 +1,249 @@
+# M2/M3: differential testing against the named-variable reference checker.
+#
+# §7.3 requires an independent checker with its own binding, substitution, and
+# typing code, compared against the kernel on fixed fixtures, single-edit
+# variants, and a small type-directed generator. Agreement is required on
+# acceptance/rejection; accepted cases must also agree on the inferred type up
+# to definitional equality.
+(import $test/[describe it run assert_equal])
+(import check_library is_checked is_rejected format describe_result
+  ^from "../src/api")
+(import head_tag ^from "../src/data")
+(import sort_term var_term app_term lam_term pi_term validate_term
+  ^from "../src/term")
+(import KernelRejection KernelInconclusive default_limits new_budget
+  ^from "../src/errors")
+(import def_eq ^from "../src/reduce")
+(import env_lookup ^from "../src/environment")
+(import reference_check_library reference_environment to_core from_raw
+  ^from "./support/reference_checker")
+(import random_forms implication_library ^from "./support/generators")
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+(let identity_decl
+  `(Decl ^kind "theorem" ^name "Math.identity"
+         ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+         ^value (Lam (Sort 0) (Lam (Var 0) (Var 0)))))
+
+(let k_decl
+  `(Decl ^kind "theorem" ^name "Math.k"
+         ^type (Pi (Sort 0) (Pi (Sort 0) (Pi (Var 1) (Pi (Var 1) (Var 3)))))
+         ^value (Lam (Sort 0) (Lam (Sort 0) (Lam (Var 1) (Lam (Var 1) (Var 1)))))))
+
+(let p_decl
+  `(Decl ^kind "definition" ^name "Math.p"
+         ^type (Sort 0) ^value (Pi (Sort 0) (Var 0))))
+
+(let id_p_decl
+  `(Decl ^kind "theorem" ^name "Math.id_p"
+         ^type (Pi (Const "Math.p") (Const "Math.p"))
+         ^value (App (Const "Math.identity") (Const "Math.p"))))
+
+(let let_decl
+  `(Decl ^kind "definition" ^name "Math.local"
+         ^type (Sort 0)
+         ^value (Let (Sort 1) (Sort 0)
+                     (App (Lam (Var 0) (Var 0)) (Pi (Sort 0) (Var 0))))))
+
+(let forged_decl
+  `(Decl ^kind "theorem" ^name "Math.forged"
+         ^type (Pi (Sort 0) (Pi (Var 0) (Var 1)))
+         ^value (Sort 0)))
+
+(let wrong_k_decl
+  `(Decl ^kind "theorem" ^name "Math.k_wrong"
+         ^type (Pi (Sort 0) (Pi (Sort 0) (Pi (Var 1) (Pi (Var 1) (Var 3)))))
+         ^value (Lam (Sort 0) (Lam (Sort 0) (Lam (Var 1) (Lam (Var 1) (Var 0)))))))
+
+(let fixtures
+  [[identity_decl] [k_decl] [identity_decl p_decl id_p_decl] [let_decl]
+   [forged_decl] [wrong_k_decl]])
+
+# ---------------------------------------------------------------------------
+# Agreement helpers
+# ---------------------------------------------------------------------------
+
+(fn kernel_accepts [library] : Bool
+  (is_checked (check_library library)))
+
+(fn reference_outcome [library] : Str
+  (let tag (head_tag (reference_check_library library)))
+  (match tag when "RChecked" "checked" when "RRejected" "rejected" else "inconclusive"))
+
+(fn reference_accepts [library] : Bool
+  (== (reference_outcome library) "checked"))
+
+# Agreement is required only when the reference checker completes inside its own
+# generous work bound (§7.3).
+(fn agree [library] : Bool
+  (let outcome (reference_outcome library))
+  (if (== outcome "inconclusive") true else (== (kernel_accepts library) (== outcome "checked"))))
+
+# Compare the kernel's admitted type for every name with the reference checker's
+# type, after converting the named type back to canonical IR.
+(fn types_agree [library] : Bool
+  (let result (check_library library))
+  (let reference_env (reference_environment library))
+  (var ok true)
+  (for reference_entry in reference_env
+    (let kernel_entry (env_lookup result/environment reference_entry/name))
+    (if ($present? kernel_entry)
+      (let reference_core (to_core reference_entry/type))
+      (if (! (def_eq result/environment kernel_entry/type reference_core (new_budget (default_limits))))
+        (set ok false))
+    else
+      (set ok false)))
+  ok)
+
+# ---------------------------------------------------------------------------
+# Single-edit variants
+# ---------------------------------------------------------------------------
+
+# Every variant with exactly one Var index or Sort level changed by `delta`.
+(fn bump_variants [term, delta : Int] : (List Any)
+  (var variants [])
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    when "Sort"
+      (let level (+ (kids .get 0) delta))
+      (if (>= level 0) (variants .push (sort_term level)))
+    when "Var"
+      (let index (+ (kids .get 0) delta))
+      (if (>= index 0) (variants .push (var_term index)))
+    when "App"
+      (for edited in (bump_variants (kids .get 0) delta)
+        (variants .push (app_term edited (kids .get 1))))
+      (for edited in (bump_variants (kids .get 1) delta)
+        (variants .push (app_term (kids .get 0) edited)))
+    when "Lam"
+      (for edited in (bump_variants (kids .get 0) delta)
+        (variants .push (lam_term edited (kids .get 1))))
+      (for edited in (bump_variants (kids .get 1) delta)
+        (variants .push (lam_term (kids .get 0) edited)))
+    when "Pi"
+      (for edited in (bump_variants (kids .get 0) delta)
+        (variants .push (pi_term edited (kids .get 1))))
+      (for edited in (bump_variants (kids .get 1) delta)
+        (variants .push (pi_term (kids .get 0) edited)))
+    else
+      nil)
+  variants)
+
+# Replace each binder domain in turn with Sort 1 and with Var 0.
+(fn domain_swaps [term] : (List Any)
+  (var swaps [])
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    when "Lam"
+      (swaps .push (lam_term (sort_term 1) (kids .get 1)))
+      (swaps .push (lam_term (var_term 0) (kids .get 1)))
+      (for body in (domain_swaps (kids .get 1))
+        (swaps .push (lam_term (kids .get 0) body)))
+    when "Pi"
+      (swaps .push (pi_term (sort_term 1) (kids .get 1)))
+      (swaps .push (pi_term (var_term 0) (kids .get 1)))
+      (for body in (domain_swaps (kids .get 1))
+        (swaps .push (pi_term (kids .get 0) body)))
+    else
+      nil)
+  swaps)
+
+(fn decl_node [kind : Str, name : Str, term_type, term_value] : Any
+  `(Decl ^kind %kind ^name %name ^type %term_type ^value %term_value))
+
+# Every single-edit library derived from one declaration: index/level bumps in
+# the type and the proof, and selected binder-domain swaps.
+(fn variants_of [declaration] : (List Any)
+  (let props ($props declaration))
+  (let kind (?? props/kind "theorem"))
+  (let name ($to_str (?? props/name "Math.variant") "_edit"))
+  (let term_type (?? props/type nil))
+  (let term_value (?? props/value nil))
+  (var libraries [])
+  (for delta in [-1 1]
+    (for edited in (bump_variants term_type delta)
+      (libraries .push [(decl_node kind name edited term_value)]))
+    (for edited in (bump_variants term_value delta)
+      (libraries .push [(decl_node kind name term_type edited)])))
+  (for edited in (domain_swaps term_type)
+    (libraries .push [(decl_node kind name edited term_value)]))
+  (for edited in (domain_swaps term_value)
+    (libraries .push [(decl_node kind name term_type edited)]))
+  libraries)
+
+(fn edit_count [declarations] : Int
+  (var count 0)
+  (for declaration in declarations
+    (set count (+ count ($size (variants_of declaration)))))
+  count)
+
+# ---------------------------------------------------------------------------
+
+(describe "reference checker sanity"
+  (it "accepts the identity theorem and rejects the forged one" []
+    ($assert (reference_accepts [identity_decl]))
+    ($assert (! (reference_accepts [forged_decl])))
+    ($assert (reference_accepts [identity_decl p_decl id_p_decl])))
+
+  (it "converts a named type back to the kernel's de Bruijn form" []
+    (let named (from_raw identity_decl/type))
+    (assert_equal (format (to_core named)) "(Pi (Sort 0) (Pi (Var 0) (Var 1)))")))
+
+(describe "fixed fixtures agree"
+  (it "agrees on every fixed library" []
+    (for library in fixtures
+      ($assert (agree library))))
+  )
+
+(describe "single-edit variants agree"
+  (it "agrees on index and level bumps for the identity theorem" []
+    (var checked 0)
+    (for library in (variants_of identity_decl)
+      ($assert (agree library))
+      (if (kernel_accepts library) ($assert (types_agree library)))
+      (set checked (+ checked 1)))
+    ($assert (> checked 0)))
+
+  (it "agrees on index and level bumps for the K combinator" []
+    (var checked 0)
+    (for library in (variants_of k_decl)
+      ($assert (agree library))
+      (if (kernel_accepts library) ($assert (types_agree library)))
+      (set checked (+ checked 1)))
+    ($assert (> checked 20)))
+  )
+
+(describe "type-directed generator"
+  (it "agrees on implication-chain proofs that return the first argument" []
+    (for count in [1 2 3 4 5]
+      (let library (implication_library count true))
+      ($assert (kernel_accepts library))
+      ($assert (reference_accepts library))
+      ($assert (types_agree library))))
+
+  (it "agrees on implication-chain proofs that return the last argument" []
+    (for count in [1 2 3 4 5]
+      (let library (implication_library count false))
+      ($assert (agree library))
+      (if (kernel_accepts library) ($assert (types_agree library))))))
+
+(describe "malformed input robustness"
+  (it "never crashes validation on random data" []
+    (for form in (random_forms 40)
+      (let outcome
+        (try
+          (validate_term form)
+          "accepted"
+          catch KernelRejection "rejected"
+          catch KernelInconclusive "inconclusive"))
+      ($assert (|| (== outcome "accepted")
+                   (|| (== outcome "rejected") (== outcome "inconclusive")))))))
+
+(fn main [args] : Int
+  (let result (run))
+  result/exit_code)

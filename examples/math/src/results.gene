@@ -1,0 +1,52 @@
+# Conversion of internal kernel errors into public data results.
+#
+# The trusted kernel raises `KernelRejection` (definitive verdict) and
+# `KernelInconclusive` (a deterministic limit was reached). Every public or
+# semi-public entry point wraps its work in `capture`, so a caller inspects a
+# data value instead of catching errors. Nothing here decides a judgment; it
+# only shapes the report.
+
+(mod math_results
+  @doc "Kernel error to public result conversion")
+
+(import head_tag ^from "./data")
+(import KernelRejection KernelInconclusive ^from "./errors")
+
+(fn capture [thunk] : Node
+  (try
+    (thunk)
+    catch KernelRejection (rejected_result $err)
+    catch KernelInconclusive (inconclusive_result $err)))
+
+(fn rejected_result [error_value] : Node
+  (let stage (?? error_value/stage "kernel"))
+  (let code (?? error_value/code "E_UNKNOWN"))
+  (let path (?? error_value/path []))
+  (let part (?? error_value/part nil))
+  (let expected (?? error_value/expected nil))
+  (let actual (?? error_value/actual nil))
+  (let detail (?? error_value/detail nil))
+  (let text error_value/.message)
+  `(Rejected
+     ^stage %stage
+     ^code %code
+     ^path %path
+     ^part %part
+     ^expected %expected
+     ^actual %actual
+     ^detail %detail
+     ^message %text))
+
+(fn inconclusive_result [error_value] : Node
+  (let limit (?? error_value/limit "fuel"))
+  (let used (?? error_value/used 0))
+  (let text error_value/.message)
+  `(Inconclusive ^limit %limit ^used %used ^message %text))
+
+(fn is_result [value] : Bool
+  (|| (== (head_tag value) "Parsed")
+      (|| (== (head_tag value) "Inferred")
+          (|| (== (head_tag value) "Valid")
+              (|| (== (head_tag value) "Checked")
+                  (|| (== (head_tag value) "Rejected")
+                      (== (head_tag value) "Inconclusive")))))))

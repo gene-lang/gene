@@ -1,0 +1,182 @@
+# Milestone 0a: compare public replay judgments and canonical normal forms
+# against a fixed named model, not a view of the generated descriptors.
+(import $test/[describe it assert_equal])
+(import infer check is_inferred is_valid is_rejected describe_result ^from "../src/api")
+(import replay_library ^from "../src/declaration")
+(import default_limits new_budget ^from "../src/errors")
+(import normalize ^from "../src/reduce")
+(import r_const r_var r_lam r_pi to_core ^from "./support/reference_checker")
+(import r_apply inductive_reference_infer inductive_reference_accepts
+        inductive_reference_normalize ^from "./support/inductive_reference")
+
+# Source declarations for the kernel. The oracle never reads these.
+(let nat_decl
+  `(Inductive ^name "Diff.Nat" ^sort 1 ^indices [] ^constructors [
+    (Constructor ^name "Diff.zero" ^type (Const "Diff.Nat"))
+    (Constructor ^name "Diff.succ" ^type (Pi (Const "Diff.Nat") (Const "Diff.Nat")))
+  ]))
+(let derives_decl
+  `(Inductive ^name "Diff.Derives" ^sort 0 ^indices [(Const "Diff.Nat")] ^constructors [
+    (Constructor ^name "Diff.leaf" ^type
+      (Pi (Const "Diff.Nat") (App (Const "Diff.Derives") (Var 0))))
+    (Constructor ^name "Diff.fork" ^type
+      (Pi (Const "Diff.Nat")
+        (Pi (App (Const "Diff.Derives") (Var 0))
+          (Pi (Const "Diff.Nat")
+            (Pi (App (Const "Diff.Derives") (App (Const "Diff.succ") (Var 0)))
+              (Pi (Const "Diff.Nat") (App (Const "Diff.Derives") (Var 0))))))))
+  ]))
+(let other_decl
+  `(Inductive ^name "Diff.Other" ^sort 0 ^indices [(Const "Diff.Nat")] ^constructors [
+    (Constructor ^name "Diff.other" ^type
+      (Pi (Const "Diff.Nat") (App (Const "Diff.Other") (Var 0))))
+  ]))
+(let library [nat_decl derives_decl other_decl])
+
+(let nat (r_const "Diff.Nat"))
+(let zero (r_const "Diff.zero"))
+(let nat_rec (r_const "Diff.Nat.rec"))
+(let nat_ind (r_const "Diff.Nat.ind"))
+(let derives_ind (r_const "Diff.Derives.ind"))
+(let fork (r_const "Diff.fork"))
+
+(fn succ [n] (r_apply (r_const "Diff.succ") n))
+(fn nat_literal [count : Int] : Node
+  (var n zero)
+  (repeat i in count (set n (succ n)))
+  n)
+
+(fn derives [n] (r_apply (r_const "Diff.Derives") n))
+(fn leaf [n] (r_apply (r_const "Diff.leaf") n))
+(let motive (r_lam "m_index" nat (derives (r_var "m_index"))))
+(let double_motive (r_lam "double_arg" nat nat))
+(let double_step (r_lam "pred" nat (r_lam "double_ih" nat (succ (succ (r_var "double_ih"))))))
+
+# Make leaf reduction observable even when both recursive calls are closed.
+(fn expand_leaf [n]
+  (r_apply fork n (leaf n) n (leaf (succ n)) n))
+(let leaf_branch (r_lam "at_leaf" nat (expand_leaf (r_var "at_leaf"))))
+
+(fn fork_branch [wrong_ih = false] : Node
+  (let a (r_var "branch_a"))
+  (let b (r_var "branch_b"))
+  (let out (r_var "branch_out"))
+  (let left_type (derives (if wrong_ih out else a)))
+  (let left (r_var (if wrong_ih "branch_p" else "branch_first")))
+  # The mutation is itself typable: with the wrong IH annotation, use the raw
+  # left proof instead. Its type still cannot serve as the eliminator branch.
+  (r_lam "branch_a" nat
+    (r_lam "branch_p" (derives a)
+      (r_lam "branch_b" nat
+        (r_lam "branch_q" (derives (succ b))
+          (r_lam "branch_out" nat
+            (r_lam "branch_first" left_type
+              (r_lam "branch_second" (derives (succ b))
+                (r_apply fork a left b (r_var "branch_second") out)))))))))
+
+(let good_fork_branch (fork_branch))
+(fn eliminate [index, major]
+  (r_apply derives_ind motive leaf_branch good_fork_branch index major))
+
+(fn assert_reduction [term, golden, expected_type = nil]
+  (let core (to_core term))
+  ($assert (inductive_reference_accepts term expected_type) "named model rejected sample")
+  (if ($absent? expected_type)
+    (let result (infer library core))
+    ($assert (is_inferred result) (describe_result result))
+  else
+    (let result (check library core (to_core expected_type)))
+    ($assert (is_valid result) (describe_result result)))
+  (let reference_nf (to_core (inductive_reference_normalize term)))
+  (assert_equal reference_nf (to_core golden))
+  (let env (replay_library library))
+  (assert_equal (normalize env core (new_budget (default_limits))) reference_nf))
+
+(fn assert_rejected [label : Str, term, expected_type = nil]
+  ($assert (! (inductive_reference_accepts term expected_type)) ($to_str label ": named model accepted"))
+  (let core (to_core term))
+  (let result (if ($absent? expected_type) (infer library core)
+                else (check library core (to_core expected_type))))
+  ($assert (is_rejected result) ($to_str label ": " (describe_result result))))
+
+(describe "independent restricted recursor cross-check"
+  (it "compares generated branch telescopes structurally, without conversion" []
+    (for rec in [nat_rec nat_ind derives_ind]
+      (let result (infer library (to_core rec)))
+      ($assert (is_inferred result) (describe_result result))
+      (assert_equal result/type (to_core (inductive_reference_infer rec)))))
+
+  (it "computes Nat recursion and induction on a bounded set of constructors" []
+    (let ind_step
+      (r_lam "old" nat
+        (r_lam "old_ih" (derives (r_var "old"))
+          (r_apply fork (r_var "old") (r_var "old_ih")
+            (r_var "old") (leaf (succ (r_var "old"))) (succ (r_var "old"))))))
+    (var proof (leaf zero))
+    (repeat n in 4
+      (let number (nat_literal n))
+      (assert_reduction (r_apply nat_rec double_motive zero double_step number)
+                        (nat_literal (* 2 n)) nat)
+      (assert_reduction (r_apply nat_ind motive (leaf zero) ind_step number) proof (derives number))
+      (set proof (r_apply fork number proof number (leaf (succ number)) (succ number)))))
+
+  (it "reduces both recursive fields at distinct closed indices" []
+    (let one (nat_literal 1))
+    (let two (nat_literal 2))
+    (let three (nat_literal 3))
+    (let major (r_apply fork zero (leaf zero) one (leaf two) three))
+    (let expected (r_apply fork zero (expand_leaf zero) one (expand_leaf two) three))
+    (assert_reduction (eliminate three major) expected (derives three)))
+
+  (it "instantiates field indices under binders and leaves neutral IH calls stuck" []
+    (let a (r_var "outer_a"))
+    (let b (r_var "outer_b"))
+    (let out (r_var "outer_out"))
+    (let p (r_var "outer_p"))
+    (let q (r_var "outer_q"))
+    (let close (fn [body]
+      (r_lam "outer_a" nat
+        (r_lam "outer_b" nat
+          (r_lam "outer_out" nat
+            (r_lam "outer_p" (derives a) (r_lam "outer_q" (derives (succ b)) body)))))))
+    (let term (close (eliminate out (r_apply fork a p b q out))))
+    # If the reducer uses out, the wrong prefix, or the wrong IH order, these
+    # indices survive normalization of the proof, not just checking its type.
+    (let expected (close (r_apply fork a (eliminate a p) b (eliminate (succ b) q) out)))
+    (assert_reduction term expected))
+
+  (it "leaves partial recursors stuck and reapplies trailing arguments" []
+    (let partial_nat (r_apply nat_rec double_motive zero double_step))
+    (let partial_derives (r_apply derives_ind motive leaf_branch good_fork_branch zero))
+    (assert_reduction partial_nat partial_nat)
+    (assert_reduction partial_derives partial_derives)
+    (let fn_type (r_pi "argument_type" nat nat))
+    (let fn_motive (r_lam "fn_index" nat fn_type))
+    (let base (r_lam "base_argument" nat (succ (r_var "base_argument"))))
+    (let step (r_lam "fn_pred" nat (r_lam "fn_ih" fn_type
+      (r_lam "fn_argument" nat (succ (r_apply (r_var "fn_ih") (r_var "fn_argument")))))))
+    (let one (succ zero))
+    (assert_reduction (r_apply nat_rec fn_motive base step one one) (nat_literal 3) nat))
+
+  (it "rejects branch, index, family, and missing-field mutations" []
+    (let one (nat_literal 1))
+    (let two (nat_literal 2))
+    (let good (r_apply fork zero (leaf zero) one (leaf two) one))
+    (let mutant (fork_branch true))
+    ($assert (inductive_reference_accepts mutant))
+    (assert_rejected "IH uses constructor-result index"
+      (r_apply derives_ind motive leaf_branch mutant one good))
+    (assert_rejected "wrong expected result type" (eliminate one good) (derives two))
+    (assert_rejected "wrong explicit result index" (eliminate two good))
+    (assert_rejected "other indexed family at the same index"
+      (eliminate one (r_apply (r_const "Diff.other") one)))
+    (assert_rejected "missing final constructor field"
+      (eliminate one (r_apply fork zero (leaf zero) one (leaf two))))
+    (assert_rejected "missing recursive premise"
+      (eliminate one (r_apply fork zero (leaf zero) one)))
+    (assert_rejected "second recursive field is at succ b"
+      (eliminate one (r_apply fork zero (leaf zero) one (leaf one) one)))
+    (assert_rejected "data-valued motive for proposition"
+      (r_apply derives_ind double_motive))
+    (assert_rejected "proposition has no data recursor"
+      (r_const "Diff.Derives.rec"))))

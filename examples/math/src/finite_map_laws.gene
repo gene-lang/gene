@@ -1,0 +1,467 @@
+# Pointwise laws for the monomorphic finite maps in ./finite_map. These
+# builders emit ordinary declarations; all proofs are replayed by Math.
+(mod math_finite_map_laws)
+(import const_ref named apply forall lambda implies prop ^from "./build")
+(import at definition theorem bind_all lambda_all nat zero succ eq_nat ^from "./foundation")
+(import bool_type yes no choose ^from "./finite_map")
+
+(fn state [] (at "State"))
+(fn option [] (at "State.Lookup"))
+(fn empty_state [] (at "State.empty"))
+(fn missing [] (at "State.missing"))
+(fn present [value] (at "State.present" value))
+(fn cons [key value tail] (at "State.cons" key value tail))
+(fn lookup [query map] (at "State.lookup" query map))
+(fn remove_key [key map] (at "State.remove" key map))
+(fn put [key value map] (at "State.put" key value map))
+(fn restrict [keep map] (at "State.restrict" keep map))
+(fn equal [a b] (at "Nat.equal" a b))
+(fn eq_bool [a b] (at "EqBool" a b))
+(fn eq_lookup [a b] (at "EqLookup" a b))
+(fn keep_type [] (implies (nat) (bool_type)))
+(fn mask [flag found] (choose (option) flag found (missing)))
+
+(fn equality_subst [family : Str, type] : Node
+  (let a (named "a"))
+  (let b (named "b"))
+  (let x (named "x"))
+  (let p (named "P"))
+  (let ab [["a" type] ["b" type]])
+  (let args [ab... ["P" (implies type (prop))]])
+  (let e (at family a b))
+  (theorem ($to_str "Foundation." family ".subst")
+    (bind_all args (implies e (implies (apply p a) (apply p b))))
+    (lambda_all [args... ["e" e]]
+      (at ($to_str family ".ind") (lambda_all ab (implies (apply p a) (apply p b)))
+        (lambda_all [["x" type] ["px" (apply p x)]] (named "px")) a b (named "e")))))
+
+(fn equality_symm [family : Str, type] : Node
+  (let a (named "a"))
+  (let b (named "b"))
+  (let ab [["a" type] ["b" type]])
+  (let e (at family a b))
+  (theorem ($to_str "Foundation." family ".symm")
+    (bind_all ab (implies e (at family b a)))
+    (lambda_all [ab... ["e" e]]
+      (at ($to_str family ".subst") a b (lambda "x" type (at family (named "x") a))
+        (named "e") (at ($to_str family ".refl") a)))))
+
+(fn lookup_equality [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let c (named "c"))
+  (let x (named "x"))
+  (let f (named "f"))
+  (let ty (option))
+  (let ab [["a" ty] ["b" ty]])
+  (let abc [ab... ["c" ty]])
+  (let af [ab... ["f" (implies ty ty)]])
+  (let ab_eq (eq_lookup a b))
+  (let bc_eq (eq_lookup b c))
+  [(equality_subst "EqLookup" ty)
+   (equality_symm "EqLookup" ty)
+   (theorem "Foundation.EqLookup.trans"
+     (bind_all abc (implies ab_eq (implies bc_eq (eq_lookup a c))))
+     (lambda_all [abc... ["ab" ab_eq] ["bc" bc_eq]]
+       (at "EqLookup.subst" b c (lambda "x" ty (eq_lookup a x)) (named "bc") (named "ab"))))
+   (theorem "Foundation.EqLookup.congr"
+     (bind_all af (implies ab_eq (eq_lookup (apply f a) (apply f b))))
+     (lambda_all [af... ["ab" ab_eq]]
+       (at "EqLookup.subst" a b (lambda "x" ty (eq_lookup (apply f a) (apply f x)))
+         (named "ab") (at "EqLookup.refl" (apply f a)))))])
+
+# Case analysis can abstract an occurrence as `flag` in the motive while
+# retaining evidence relating that flag to the original expression.
+(fn split_on [condition goal on_false on_true]
+  (at "Bool.ind" (lambda "flag" (bool_type) (implies (eq_bool (named "flag") condition) goal))
+    on_false on_true condition (at "EqBool.refl" condition)))
+
+(fn equal_true [] : Node
+  (let a (named "a"))
+  (let b (named "b"))
+  (let pred (named "pred"))
+  (let e (named "e"))
+  (let sa (succ a))
+  (let sp (succ pred))
+  (let z (zero))
+  (let false_true (eq_bool (no) (yes)))
+  (let goal (implies (eq_bool (equal a b) (yes)) (eq_nat a b)))
+  (let outer (lambda "a" (nat) (forall "b" (nat) goal)))
+  (let base
+    (lambda "b" (nat)
+      (at "Nat.ind" (lambda "b" (nat) (implies (eq_bool (equal z b) (yes)) (eq_nat z b)))
+        (lambda "e" (eq_bool (yes) (yes)) (at "EqNat.refl" z))
+        (lambda_all [["pred" (nat)] ["_base_ih" (implies (eq_bool (equal z pred) (yes)) (eq_nat z pred))]
+                     ["e" false_true]]
+          (apply (at "EqBool.false_ne_true" e) (eq_nat z sp))) b)))
+  (let step
+    (lambda_all [["a" (nat)] ["ih" (apply outer a)] ["b" (nat)]]
+      (at "Nat.ind" (lambda "b" (nat) (implies (eq_bool (equal sa b) (yes)) (eq_nat sa b)))
+        (lambda "e" false_true (apply (at "EqBool.false_ne_true" e) (eq_nat sa z)))
+        (lambda_all [["pred" (nat)] ["_step_ih" (implies (eq_bool (equal sa pred) (yes)) (eq_nat sa pred))]
+                     ["e" (eq_bool (equal a pred) (yes))]]
+          (at "EqNat.subst" a pred (lambda "x" (nat) (eq_nat sa (succ (named "x"))))
+            (apply (named "ih") pred e) (at "EqNat.refl" sa))) b)))
+  (theorem "Foundation.Nat.equal_true"
+    (bind_all [["a" (nat)] ["b" (nat)]] goal)
+    (lambda "a" (nat) (at "Nat.ind" outer base step a))))
+
+(fn key_equality [] : (List Any)
+  (let f (no))
+  (let t (yes))
+  (let absurd (at "False"))
+  (let motive (lambda "b" (bool_type) (choose (prop) (named "b") absurd (at "True"))))
+  [(equality_subst "EqBool" (bool_type))
+   (equality_symm "EqBool" (bool_type))
+   (theorem "Foundation.EqBool.false_ne_true" (implies (eq_bool f t) absurd)
+     (lambda "e" (eq_bool f t) (at "EqBool.subst" f t motive (named "e") (at "True.intro"))))
+   (equal_true)])
+
+(fn unequal [q k] (eq_bool (equal q k) (no)))
+
+# Convert the branch evidence (constructor = test) into a comparison theorem.
+(fn not_equal [q k evidence]
+  (at "EqBool.symm" (no) (equal q k) evidence))
+
+(fn keys_equal [q k evidence]
+  (at "Nat.equal_true" q k (at "EqBool.symm" (yes) (equal q k) evidence)))
+
+(fn cons_laws [payload] : (List Any)
+  (let q (named "q"))
+  (let k (named "k"))
+  (let v (named "v"))
+  (let s (named "s"))
+  (let t (named "t"))
+  (let args [["k" (nat)] ["v" payload] ["s" (state)]])
+  (let found (present v))
+  (let flag (named "flag"))
+  (let neg (unequal q k))
+  (let look_s (lookup q s))
+  (let look_t (lookup q t))
+  (let test (equal q k))
+  [(theorem "Foundation.State.lookup_cons_same"
+     (bind_all args (eq_lookup (lookup k (cons k v s)) found))
+     (lambda_all args
+       (at "EqBool.subst" (yes) (equal k k)
+         (lambda "flag" (bool_type) (eq_lookup (choose (option) flag found (lookup k s)) found))
+         (at "Nat.equal_refl" k) (at "EqLookup.refl" found))))
+   (theorem "Foundation.State.lookup_cons_other"
+     (bind_all [["q" (nat)] args...] (implies neg (eq_lookup (lookup q (cons k v s)) look_s)))
+     (lambda_all [["q" (nat)] args... ["ne" neg]]
+       (at "EqBool.subst" (no) test
+         (lambda "flag" (bool_type) (eq_lookup (choose (option) flag found look_s) look_s))
+         (at "EqBool.symm" test (no) (named "ne")) (at "EqLookup.refl" look_s))))
+   (theorem "Foundation.State.lookup_cons_congr"
+     (bind_all [["q" (nat)] args... ["t" (state)]]
+       (implies (eq_lookup look_s look_t) (eq_lookup (lookup q (cons k v s)) (lookup q (cons k v t)))))
+     (lambda_all [["q" (nat)] args... ["t" (state)] ["eq" (eq_lookup look_s look_t)]]
+       (at "EqLookup.congr" look_s look_t
+         (lambda "rest" (option) (choose (option) test found (named "rest"))) (named "eq"))))])
+
+(fn remove_same [payload] : Node
+  (let k (named "k"))
+  (let s (named "s"))
+  (let head (named "head"))
+  (let v (named "v"))
+  (let tail (named "tail"))
+  (let record [["head" (nat)] ["v" payload] ["tail" (state)]])
+  (let goal (eq_lookup (lookup k (remove_key k s)) (missing)))
+  (let motive (lambda "s" (state) goal))
+  (let test (equal k head))
+  (let rest (remove_key k tail))
+  (let rest_cons (cons head v rest))
+  (let rest_lookup (lookup k rest))
+  (let ih (named "ih"))
+  (let step
+    (lambda_all [record... ["ih" (apply motive tail)]]
+      (split_on test (eq_lookup (lookup k (choose (state) (named "flag") rest rest_cons)) (missing))
+        (lambda "miss" (eq_bool (no) test)
+          (at "EqLookup.trans" (lookup k rest_cons) rest_lookup (missing)
+            (at "State.lookup_cons_other" k head v rest (not_equal k head (named "miss"))) ih))
+        (lambda "hit" (eq_bool (yes) test) ih))))
+  (theorem "Foundation.State.lookup_remove_same"
+    (bind_all [["k" (nat)] ["s" (state)]] goal)
+    (lambda_all [["k" (nat)] ["s" (state)]]
+      (at "State.ind" motive (at "EqLookup.refl" (missing)) step s))))
+
+(fn remove_other [payload] : Node
+  (let q (named "q"))
+  (let k (named "k"))
+  (let s (named "s"))
+  (let head (named "head"))
+  (let v (named "v"))
+  (let tail (named "tail"))
+  (let args [["q" (nat)] ["k" (nat)] ["s" (state)]])
+  (let record [["head" (nat)] ["v" payload] ["tail" (state)]])
+  (let ne (unequal q k))
+  (let goal (eq_lookup (lookup q (remove_key k s)) (lookup q s)))
+  (let motive (lambda "s" (state) goal))
+  (let test (equal k head))
+  (let rest (remove_key k tail))
+  (let rest_cons (cons head v rest))
+  (let orig_cons (lookup q (cons head v tail)))
+  (let orig_tail (lookup q tail))
+  (let ih (named "ih"))
+  (let other_head
+    (at "EqNat.subst" k head (lambda "x" (nat) (unequal q (named "x")))
+      (keys_equal k head (named "hit")) (named "ne")))
+  (let step
+    (lambda_all [record... ["ih" (apply motive tail)]]
+      (split_on test (eq_lookup (lookup q (choose (state) (named "flag") rest rest_cons)) orig_cons)
+        (lambda "miss" (eq_bool (no) test) (at "State.lookup_cons_congr" q head v rest tail ih))
+        (lambda "hit" (eq_bool (yes) test)
+          (at "EqLookup.trans" (lookup q rest) orig_tail orig_cons ih
+            (at "EqLookup.symm" orig_cons orig_tail (at "State.lookup_cons_other" q head v tail other_head)))))))
+  (theorem "Foundation.State.lookup_remove_other"
+    (bind_all args (implies ne goal))
+    (lambda_all [args... ["ne" ne]]
+      (at "State.ind" motive (at "EqLookup.refl" (missing)) step s))))
+
+(fn remove_law [] : Node
+  (let q (named "q"))
+  (let k (named "k"))
+  (let s (named "s"))
+  (let args [["q" (nat)] ["k" (nat)] ["s" (state)]])
+  (let test (equal q k))
+  (let removed (remove_key k s))
+  (let actual (lookup q removed))
+  (let prior (lookup q s))
+  (theorem "Foundation.State.lookup_remove"
+    (bind_all args (eq_lookup actual (choose (option) test (missing) prior)))
+    (lambda_all args
+      (split_on test (eq_lookup actual (choose (option) (named "flag") (missing) prior))
+        (lambda "miss" (eq_bool (no) test) (at "State.lookup_remove_other" q k s (not_equal q k (named "miss"))))
+        (lambda "hit" (eq_bool (yes) test)
+          (at "EqNat.subst" k q (lambda "x" (nat) (eq_lookup (lookup (named "x") removed) (missing)))
+            (at "EqNat.symm" q k (keys_equal q k (named "hit"))) (at "State.lookup_remove_same" k s)))))))
+
+(fn put_other [payload] : Node
+  (let q (named "q"))
+  (let k (named "k"))
+  (let v (named "v"))
+  (let s (named "s"))
+  (let ne (unequal q k))
+  (let args [["q" (nat)] ["k" (nat)] ["v" payload] ["s" (state)]])
+  (let removed (remove_key k s))
+  (let actual (lookup q (put k v s)))
+  (theorem "Foundation.State.lookup_put_other"
+    (bind_all args (implies ne (eq_lookup actual (lookup q s))))
+    (lambda_all [args... ["ne" ne]]
+      (at "EqLookup.trans" actual (lookup q removed) (lookup q s)
+        (at "State.lookup_cons_other" q k v removed (named "ne"))
+        (at "State.lookup_remove_other" q k s (named "ne"))))))
+
+# The head matches: specialize the target to query=head. The keep split then
+# controls both the head filter and the mask, and the discarded branch uses IH.
+(fn restrict_matching_head [keep head value tail]
+  (let filtered (restrict keep tail))
+  (let kept (cons head value filtered))
+  (let test (apply keep head))
+  (let flag (named "flag"))
+  (let found (present value))
+  (let original (lookup head (cons head value tail)))
+  (let prior (lookup head tail))
+  (let tail_mask (mask test prior))
+  (split_on test (eq_lookup (lookup head (choose (state) flag kept filtered)) (mask flag original))
+    (lambda "drop" (eq_bool (no) test)
+      (at "EqLookup.trans" (lookup head filtered) tail_mask (missing)
+        (apply (named "ih") head)
+        (at "EqBool.subst" (no) test (lambda "flag" (bool_type) (eq_lookup (mask flag prior) (missing)))
+          (named "drop") (at "EqLookup.refl" (missing)))))
+    (lambda "retain" (eq_bool (yes) test)
+      (at "EqLookup.trans" (lookup head kept) found original
+        (at "State.lookup_cons_same" head value filtered)
+        (at "EqLookup.symm" original found (at "State.lookup_cons_same" head value tail))))))
+
+# A nonmatching head is invisible at query q, regardless of keep(head).
+(fn restrict_other_head [keep q head value tail]
+  (let filtered (restrict keep tail))
+  (let kept (cons head value filtered))
+  (let test (apply keep head))
+  (let flag (named "flag"))
+  (let filtered_lookup (lookup q filtered))
+  (let actual (lookup q (restrict keep (cons head value tail))))
+  (let prior (lookup q tail))
+  (let original (lookup q (cons head value tail)))
+  (let masking (lambda "x" (option) (mask (apply keep q) (named "x"))))
+  (let other (not_equal q head (named "miss_head")))
+  (let skip_head
+    (split_on test (eq_lookup (lookup q (choose (state) flag kept filtered)) filtered_lookup)
+      (lambda "drop" (eq_bool (no) test) (at "EqLookup.refl" filtered_lookup))
+      (lambda "retain" (eq_bool (yes) test) (at "State.lookup_cons_other" q head value filtered other))))
+  (let reversed
+    (at "EqLookup.symm" original prior (at "State.lookup_cons_other" q head value tail other)))
+  (at "EqLookup.trans" actual filtered_lookup (apply masking original) skip_head
+    (at "EqLookup.trans" filtered_lookup (apply masking prior) (apply masking original)
+      (apply (named "ih") q) (at "EqLookup.congr" prior original masking reversed))))
+
+(fn restrict_law [payload] : Node
+  (let keep (named "keep"))
+  (let q (named "q"))
+  (let s (named "s"))
+  (let head (named "head"))
+  (let v (named "v"))
+  (let tail (named "tail"))
+  (let record [["head" (nat)] ["v" payload] ["tail" (state)]])
+  (let args [["keep" (keep_type)] ["q" (nat)] ["s" (state)]])
+  (let goal (eq_lookup (lookup q (restrict keep s)) (mask (apply keep q) (lookup q s))))
+  (let motive (lambda "s" (state) (forall "q" (nat) goal)))
+  (let full (cons head v tail))
+  (let step_goal (eq_lookup (lookup q (restrict keep full)) (mask (apply keep q) (lookup q full))))
+  (let test (equal q head))
+  (let base
+    (lambda "q" (nat)
+      (at "Bool.ind" (lambda "flag" (bool_type) (eq_lookup (missing) (mask (named "flag") (missing))))
+        (at "EqLookup.refl" (missing)) (at "EqLookup.refl" (missing)) (apply keep q))))
+  (let step
+    (lambda_all [record... ["ih" (apply motive tail)] ["q" (nat)]]
+      (split_on test step_goal
+        (lambda "miss_head" (eq_bool (no) test) (restrict_other_head keep q head v tail))
+        (lambda "hit_head" (eq_bool (yes) test)
+          (at "EqNat.subst" head q (lambda "q" (nat) step_goal)
+            (at "EqNat.symm" q head (keys_equal q head (named "hit_head")))
+            (restrict_matching_head keep head v tail))))))
+  (theorem "Foundation.State.lookup_restrict"
+    (bind_all args goal)
+    (lambda_all args (apply (at "State.ind" motive base step s) q))))
+
+(fn lookup_equiv [s t] (at "State.lookup_equiv" s t))
+
+(fn equivalence_laws [] : (List Any)
+  (let s (named "s"))
+  (let t (named "t"))
+  (let u (named "u"))
+  (let q (named "q"))
+  (let ls (lookup q s))
+  (let lt (lookup q t))
+  (let lu (lookup q u))
+  (let ab [["s" (state)] ["t" (state)]])
+  (let abc [ab... ["u" (state)]])
+  (let eqst (lookup_equiv s t))
+  (let eqtu (lookup_equiv t u))
+  [(definition "Foundation.State.lookup_equiv" (bind_all ab (prop))
+     (lambda_all ab (forall "q" (nat) (eq_lookup ls lt))))
+   (theorem "Foundation.State.lookup_equiv.refl"
+     (forall "s" (state) (lookup_equiv s s))
+     (lambda_all [["s" (state)] ["q" (nat)]] (at "EqLookup.refl" ls)))
+   (theorem "Foundation.State.lookup_equiv.symm"
+     (bind_all ab (implies eqst (lookup_equiv t s)))
+     (lambda_all [ab... ["st" eqst] ["q" (nat)]]
+       (at "EqLookup.symm" ls lt (apply (named "st") q))))
+   (theorem "Foundation.State.lookup_equiv.trans"
+     (bind_all abc (implies eqst (implies eqtu (lookup_equiv s u))))
+     (lambda_all [abc... ["st" eqst] ["tu" eqtu] ["q" (nat)]]
+       (at "EqLookup.trans" ls lt lu (apply (named "st") q) (apply (named "tu") q))))])
+
+# Lift a lookup equality through a common transformation of the result.
+(fn filtered_congr [prior_s prior_t actual_s actual_t f left right evidence]
+  (let fs (apply f prior_s))
+  (let ft (apply f prior_t))
+  (at "EqLookup.trans" actual_s fs actual_t left
+    (at "EqLookup.trans" fs ft actual_t
+      (at "EqLookup.congr" prior_s prior_t f evidence)
+      (at "EqLookup.symm" actual_t ft right))))
+
+(fn operation_congruences [payload] : (List Any)
+  (let s (named "s"))
+  (let t (named "t"))
+  (let k (named "k"))
+  (let v (named "v"))
+  (let keep (named "keep"))
+  (let q (named "q"))
+  (let x (named "x"))
+  (let st [["s" (state)] ["t" (state)]])
+  (let same (lookup_equiv s t))
+  (let e (named "equiv"))
+  (let proof_binders [["equiv" same] ["q" (nat)]])
+  (let rs (remove_key k s))
+  (let rt (remove_key k t))
+  (let rm [["k" (nat)] st...])
+  (let insert [["k" (nat)] ["v" payload] st...])
+  (let filter [["keep" (keep_type)] st...])
+  (let ss (restrict keep s))
+  (let tt (restrict keep t))
+  [(theorem "Foundation.State.remove_congr"
+     (bind_all rm (implies same (lookup_equiv rs rt)))
+     (lambda_all [rm... proof_binders...]
+       (filtered_congr (lookup q s) (lookup q t) (lookup q rs) (lookup q rt)
+         (lambda "x" (option) (choose (option) (equal q k) (missing) x))
+         (at "State.lookup_remove" q k s) (at "State.lookup_remove" q k t) (apply e q))))
+   (theorem "Foundation.State.put_congr"
+     (bind_all insert (implies same (lookup_equiv (put k v s) (put k v t))))
+     (lambda_all [insert... proof_binders...]
+       (at "State.lookup_cons_congr" q k v rs rt (apply (at "State.remove_congr" k s t e) q))))
+   (theorem "Foundation.State.restrict_congr"
+     (bind_all filter (implies same (lookup_equiv ss tt)))
+     (lambda_all [filter... proof_binders...]
+       (filtered_congr (lookup q s) (lookup q t) (lookup q ss) (lookup q tt)
+         (lambda "x" (option) (mask (apply keep q) x))
+         (at "State.lookup_restrict" keep q s) (at "State.lookup_restrict" keep q t) (apply e q))))])
+
+(fn has_value [payload found]
+  (at "Exists" payload (lambda "value" payload (eq_lookup found (present (named "value"))))))
+
+(fn membership_laws [payload] : (List Any)
+  (let q (named "q"))
+  (let s (named "s"))
+  (let t (named "t"))
+  (let v (named "v"))
+  (let x (named "x"))
+  (let y (named "value"))
+  (let keep (named "keep"))
+  (let test (apply keep q))
+  (let discarded (eq_bool test (no)))
+  (let args [["q" (nat)] ["s" (state)]])
+  (let both [args... ["t" (state)]])
+  (let insert [["q" (nat)] ["v" payload] ["s" (state)]])
+  (let projection [["keep" (keep_type)] args...])
+  (let ls (lookup q s))
+  (let lt (lookup q t))
+  (let equiv (lookup_equiv s t))
+  (let proof_binders [both... ["equiv" equiv]])
+  (let eq (apply (named "equiv") q))
+  (let present_after_put (lookup q (put q v s)))
+  (let domain (at "State.domain" q s))
+  (let fresh (at "State.fresh" q s))
+  [(definition "Foundation.State.domain" (bind_all args (prop))
+     (lambda_all args (has_value payload ls)))
+   (definition "Foundation.State.fresh" (bind_all args (prop))
+     (lambda_all args (eq_lookup ls (missing))))
+   (theorem "Foundation.State.domain_put_same"
+     (bind_all insert (at "State.domain" q (put q v s)))
+     (lambda_all insert
+       (at "Exists.intro" payload (lambda "value" payload (eq_lookup present_after_put (present y)))
+         v (at "State.lookup_put_same" q v s))))
+   (theorem "Foundation.State.fresh_empty"
+     (forall "q" (nat) (at "State.fresh" q (empty_state)))
+     (lambda "q" (nat) (at "EqLookup.refl" (missing))))
+   (theorem "Foundation.State.fresh_remove_same"
+     (bind_all args (at "State.fresh" q (remove_key q s)))
+     (lambda_all args (at "State.lookup_remove_same" q s)))
+   (theorem "Foundation.State.fresh_restrict_drop"
+     (bind_all projection (implies discarded (at "State.fresh" q (restrict keep s))))
+     (lambda_all [projection... ["drop" discarded]]
+       (at "EqBool.subst" test (no)
+         (lambda "flag" (bool_type) (eq_lookup (lookup q (restrict keep s)) (mask (named "flag") ls)))
+         (named "drop") (at "State.lookup_restrict" keep q s))))
+   (theorem "Foundation.State.domain_congr"
+     (bind_all both (implies equiv (implies domain (at "State.domain" q t))))
+     (lambda_all [proof_binders... ["member" domain]]
+       (at "EqLookup.subst" ls lt (lambda "x" (option) (has_value payload x)) eq (named "member"))))
+   (theorem "Foundation.State.fresh_congr"
+     (bind_all both (implies equiv (implies fresh (at "State.fresh" q t))))
+     (lambda_all [proof_binders... ["absent" fresh]]
+       (at "EqLookup.subst" ls lt (lambda "x" (option) (eq_lookup x (missing))) eq (named "absent"))))])
+
+(fn finite_map_laws [payload_name : Str] : (List Any)
+  (let payload (const_ref payload_name))
+  (let keys (key_equality))
+  (let lookups (lookup_equality))
+  (let cells (cons_laws payload))
+  (let equivalence (equivalence_laws))
+  (let congruence (operation_congruences payload))
+  (let membership (membership_laws payload))
+  [keys... lookups... cells...
+   (remove_same payload) (remove_other payload) (remove_law)
+   (put_other payload) (restrict_law payload)
+   equivalence... congruence... membership...])

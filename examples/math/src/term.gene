@@ -1,0 +1,241 @@
+# Canonical term IR: constructors and strict schema validation.
+#
+# §4.1 of the design fixes the wire shape:
+#
+#   (Sort u)          nonnegative universe level
+#   (Var i)           de Bruijn index, 0 = nearest enclosing binder
+#   (Const "Name")    fully qualified global constant
+#   (App f a)         single-argument application
+#   (Lam dom body)    one binder in body
+#   (Pi dom body)     one binder in body
+#   (Let dom v body)  one binder in body
+#
+# Raw input may carry one optional string property, `^hint`, on `Lam`, `Pi`,
+# and `Let`. Validation strips hints and metadata and returns a frozen,
+# hint-free core tree; everything downstream consumes only that tree. De Bruijn
+# indices make structural equality of validated core terms alpha-equivalence.
+#
+# `Decl` is deliberately not an expression constructor. Declaration data is
+# admitted by `declaration.gene`, never by this module.
+
+(mod math_term
+  @doc "Canonical Gene Math term constructors and bounded schema validation")
+
+(import is_node is_natural is_str is_bool is_list head_tag ^from "./data")
+(import KernelRejection KernelInconclusive Limits Budget default_limits new_budget
+        charge charge_node reject_at ^from "./errors")
+(import format_term pretty_term render_data read_forms ^from "./format")
+
+# ---------------------------------------------------------------------------
+# Constructors
+# ---------------------------------------------------------------------------
+#
+# Every constructor allocates a fresh node. Never quote a literal into a term:
+# a quoted literal is shared across calls, and freezing one instance would then
+# be visible everywhere. Quasiquote allocates per evaluation.
+
+(fn sort_term [level : Int] `(Sort %level))
+
+(fn var_term [index : Int] `(Var %index))
+
+(fn const_term [name : Str] `(Const %name))
+
+(fn app_term [func, arg] `(App %func %arg))
+
+(fn lam_term [domain, body] `(Lam %domain %body))
+
+(fn pi_term [domain, body] `(Pi %domain %body))
+
+(fn let_term [domain, value, body] `(Let %domain %value %body))
+
+# ---------------------------------------------------------------------------
+# Tags and names
+# ---------------------------------------------------------------------------
+
+# A "fully qualified" constant name: at least two dot-separated ASCII segments,
+# each starting with a letter or underscore. The grammar is deliberately narrow
+# so a serialized library is stable and cannot smuggle syntax or control
+# characters into the canonical encoding. §4.1 asks for fully qualified names.
+(let QUALIFIED_NAME_RE
+  #"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+(fn is_qualified_name [value] : Bool
+  (&& (is_str value) ($present? ($regex/match QUALIFIED_NAME_RE value))))
+
+(fn is_core_tag [tag : Str] : Bool
+  (|| (== tag "Sort")
+      (|| (== tag "Var")
+          (|| (== tag "Const")
+              (|| (== tag "App")
+                  (|| (== tag "Lam") (|| (== tag "Pi") (== tag "Let"))))))))
+
+# A term already in canonical core shape: a documented tag, no properties, and
+# obviously-shaped operands. Used to reject accidental raw or hinted data where
+# the kernel requires a validated core tree.
+(fn is_core_term [value] : Bool
+  (&& (is_node value)
+      (&& (is_core_tag (head_tag value))
+          (== ($map_size ($props value)) 0))))
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+# Validate one raw form into a frozen, hint-free core term.
+#
+# Every check is bounded: `charge_node` spends one fuel unit and one input-node
+# slot, so a large or deeply nested input stops with `Inconclusive` rather than
+# exhausting the process.
+(fn validate_term [raw, limits : Limits = (default_limits)] : Node
+  (let budget (new_budget limits))
+  (validate_term_in raw limits budget))
+
+# Validate with a caller-supplied budget. Declaration admission shares one
+# budget across validation, scope checking, typing, and conversion (§5.1).
+(fn validate_term_in [raw, limits : Limits, budget : Budget] : Node
+  (let core (schema_check raw [] 0 limits budget))
+  ($freeze core))
+
+(fn schema_check [raw, path : (List Int), depth : Int, limits : Limits,
+                 budget : Budget] : Node
+  (charge_node budget)
+  (if (> depth limits/max_depth)
+    (fail
+      (KernelInconclusive ^_msg $"term nesting exceeds the depth limit (${limits/max_depth})" ^limit "max_depth" ^used depth)))
+  (if_not (is_node raw)
+    (reject_at "E_NOT_TERM" "schema" path $"expected a term node, got ${(render_data raw)}"))
+  (let tag (head_tag raw))
+  (if (! (is_core_tag tag))
+    (fail
+      (KernelRejection ^_msg $"unknown term tag ${(render_data ($head raw))}; Decl is a declaration, not an expression" ^code "E_TAG" ^stage "schema" ^path path ^expected "Sort, Var, Const, App, Lam, Pi, or Let" ^actual (render_data ($head raw)))))
+  (let kids ($body raw))
+  (check_properties tag ($props raw) path)
+  (match tag
+    when "Sort"
+      (expect_arity "Sort" 1 kids path)
+      (let level (kids .get 0))
+      (if (is_natural level)
+        (sort_term level)
+      else
+        (fail
+          (KernelRejection ^_msg $"Sort expects a nonnegative integer level, got ${(render_data level)}" ^code "E_SORT_LEVEL" ^stage "schema" ^path (child_path path 0) ^expected "nonnegative integer" ^actual (render_data level))))
+    when "Var"
+      (expect_arity "Var" 1 kids path)
+      (let index (kids .get 0))
+      (if (is_natural index)
+        (var_term index)
+      else
+        (fail
+          (KernelRejection ^_msg $"Var expects a nonnegative integer index, got ${(render_data index)}" ^code "E_VAR_INDEX" ^stage "schema" ^path (child_path path 0) ^expected "nonnegative integer" ^actual (render_data index))))
+    when "Const"
+      (expect_arity "Const" 1 kids path)
+      (let name (kids .get 0))
+      (if (is_qualified_name name)
+        (const_term name)
+      else
+        (fail
+          (KernelRejection ^_msg $"Const expects a fully qualified string name, got ${(render_data name)}" ^code "E_CONST_NAME" ^stage "schema" ^path (child_path path 0) ^expected "qualified name like \"Math.identity\"" ^actual (render_data name))))
+    when "App"
+      (expect_arity "App" 2 kids path)
+      (app_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) depth limits budget))
+    when "Lam"
+      (expect_arity "Lam" 2 kids path)
+      (lam_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget))
+    when "Pi"
+      (expect_arity "Pi" 2 kids path)
+      (pi_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) (+ depth 1) limits budget))
+    when "Let"
+      (expect_arity "Let" 3 kids path)
+      (let_term
+        (schema_check (kids .get 0) (child_path path 0) depth limits budget)
+        (schema_check (kids .get 1) (child_path path 1) depth limits budget)
+        (schema_check (kids .get 2) (child_path path 2) (+ depth 1) limits budget))
+    else
+      (reject_at "E_TAG" "schema" path "unreachable: validated tag")))
+
+# Only `^hint` is allowed, only on binders, and only as a string. Everything
+# else is a schema error: unknown properties must never reach the core.
+(fn check_properties [tag : Str, props, path : (List Int)] : Nil
+  (let allows_hint (|| (== tag "Lam") (|| (== tag "Pi") (== tag "Let"))))
+  (map_for [key value] in props
+    (let name ($to_str key))
+    (if (!= name "hint")
+      (fail
+        (KernelRejection ^_msg $"property ^${name} is not allowed on ${tag}" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail name ^expected "no properties on Sort, Var, Const, or App" ^actual name))
+    elif (! allows_hint)
+      (fail
+        (KernelRejection ^_msg $"property ^hint is only allowed on Lam, Pi, or Let, not ${tag}" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail "hint" ^expected "Lam, Pi, or Let" ^actual tag))
+    elif (! (is_str value))
+      (fail
+        (KernelRejection ^_msg "property ^hint must be a string" ^code "E_PROPERTY" ^stage "schema" ^path path ^detail "hint" ^expected "string" ^actual (render_data value)))
+    else
+      nil)))
+
+(fn expect_arity [tag : Str, expected : Int, kids, path : (List Int)] : Nil
+  (let actual ($size kids))
+  (if (!= actual expected)
+    (fail
+      (KernelRejection ^_msg $"${tag} expects ${expected} children, got ${actual}" ^code "E_ARITY" ^stage "schema" ^path path ^expected $"${expected} children" ^actual $"${actual} children"))))
+
+(fn child_path [path : (List Int), index : Int] : (List Int)
+  [path... index])
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+# Parse exactly one term from serialized text or a single raw form.
+#
+# Text is read with the inert reader: duplicate properties are rejected and
+# nesting is bounded. Reading never evaluates the input.
+(fn parse_term [data, limits : Limits = (default_limits)] : Node
+  (if (is_str data)
+    (let forms (read_forms data limits/max_depth))
+    (if (!= ($size forms) 1)
+      (fail
+        (KernelRejection ^_msg $"expected exactly one term form, got ${($size forms)}" ^code "E_READ" ^stage "input" ^path [] ^expected "one term form" ^actual $"${($size forms)} forms"))
+    else
+      (validate_term (forms .get 0) limits))
+  else
+    (validate_term data limits)))
+
+# ---------------------------------------------------------------------------
+# Structural comparison
+# ---------------------------------------------------------------------------
+
+# Compare two validated core terms node by node, charging fuel for every pair.
+#
+# Conversion calls this first: two syntactically identical well-typed terms are
+# definitionally equal without normalizing anything (§5.5). Properties are not
+# compared because core terms are hint-free by construction.
+(fn structural_equal [left, right, budget : Budget] : Bool
+  (charge budget 1)
+  (if (is_node left)
+    (if (is_node right) (node_equal left right budget) else false)
+  else
+    (== left right)))
+
+(fn node_equal [left, right, budget : Budget] : Bool
+  (if (!= ($head left) ($head right))
+    false
+  else
+    (let left_kids ($body left))
+    (let right_kids ($body right))
+    (if (!= ($size left_kids) ($size right_kids))
+      false
+    else
+      (children_equal left_kids right_kids 0 budget))))
+
+(fn children_equal [left, right, index : Int, budget : Budget] : Bool
+  (if (== index ($size left))
+    true
+  elif (! (structural_equal (left .get index) (right .get index) budget))
+    false
+  else
+    (children_equal left right (+ index 1) budget)))

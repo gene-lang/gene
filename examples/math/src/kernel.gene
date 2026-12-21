@@ -1,0 +1,181 @@
+# Bidirectional type checking for the minimal calculus (§5.6).
+#
+#   infer(Γ, Sort u)      = Sort (u + 1)
+#   infer(Γ, Var i)       = shift(i + 1, 0, Γ[i])
+#   infer(Γ, Const n)     = environment[n].type
+#   infer(Γ, Pi A B)      = Sort (0 if v == 0 else max(u, v))
+#   infer(Γ, Lam A body)  = Pi A (infer(extend(Γ, A), body))
+#   infer(Γ, App f a)     = subst_top(a, B)  after check(a, A)
+#   infer(Γ, Let A v b)   = infer(Γ, subst_top(v, b))  after check(v, A)
+#
+#   check(Γ, t, expected):
+#     Lam A body -> ensure_sort(infer(A)); ensure_pi(expected); def_eq(A, E);
+#                   check(extend(Γ, E), body, R)
+#     otherwise  -> def_eq(infer(t), expected)
+#
+# The context is a List of types with the newest binder first. Each stored type
+# is relative to the context at the moment the binder was introduced, which is
+# exactly why the variable rule shifts by `i + 1`.
+#
+# Two rules matter for trust and are called out where they appear:
+#
+#   * The lambda-check branch checks the annotation's own sort *before* the
+#     conversion test. A subterm erased by reduction can still be ill-typed, and
+#     it must fail (§5.6, §7.2.12).
+#   * `check_closed` is the public entry point. It establishes once that the
+#     caller-supplied expected type has a sort, then calls the inner checker,
+#     which assumes the invariant. Recursive calls reuse the codomain `R` of an
+#     already-verified Pi (§5.6 "Check against an expected type").
+
+(mod math_kernel
+  @doc "Type inference and checking for the Gene Math core calculus")
+
+(import head_tag ^from "./data")
+(import KernelRejection Budget charge ^from "./errors")
+(import sort_term pi_term ^from "./term")
+(import format_term ^from "./format")
+(import shift subst_top ^from "./binding")
+(import env_entry ^from "./environment")
+(import whnf def_eq ^from "./reduce")
+
+# ---------------------------------------------------------------------------
+# Sort and Pi exposure
+# ---------------------------------------------------------------------------
+
+# Weak-head normalize and return the universe level of an exposed `Sort`.
+(fn ensure_sort [environment : (List Any), term, budget : Budget] : Int
+  (let reduced (whnf environment term budget))
+  (if (== (head_tag reduced) "Sort")
+    (($body reduced) .get 0)
+  else
+    (fail
+      (KernelRejection ^_msg $"expected a sort, got ${(format_term reduced)}" ^code "E_NOT_SORT" ^stage "typing" ^path [] ^expected "(Sort u)" ^actual (format_term reduced)))))
+
+# Weak-head normalize and return `[domain body]` of an exposed `Pi`.
+(fn ensure_pi [environment : (List Any), term, budget : Budget] : (List Any)
+  (let reduced (whnf environment term budget))
+  (if (== (head_tag reduced) "Pi")
+    ($body reduced)
+  else
+    (fail
+      (KernelRejection ^_msg $"expected a dependent function type, got ${(format_term reduced)}" ^code "E_NOT_PI" ^stage "typing" ^path [] ^expected "(Pi A B)" ^actual (format_term reduced)))))
+
+# ---------------------------------------------------------------------------
+# Inference
+# ---------------------------------------------------------------------------
+
+(fn infer_type [environment : (List Any), context : (List Any), term,
+                budget : Budget] : Node
+  (charge budget 1)
+  (let tag (head_tag term))
+  (let kids ($body term))
+  (match tag
+    when "Sort"
+      (sort_term (+ (kids .get 0) 1))
+    when "Var"
+      (let index (kids .get 0))
+      (if (>= index ($size context))
+        (fail
+          (KernelRejection ^_msg $"unbound variable index ${index}" ^code "E_UNBOUND" ^stage "scope" ^path [] ^expected $"an index below ${($size context)}" ^actual ($to_str index)))
+      else
+        # Move the stored type from its declaration context into this one.
+        (shift (+ index 1) 0 (context .get index) budget))
+    when "Const"
+      (let entry (env_entry environment (kids .get 0)))
+      entry/type
+    when "Pi"
+      (let domain (kids .get 0))
+      (let codomain (kids .get 1))
+      (let domain_level
+        (ensure_sort environment (infer_type environment context domain budget) budget))
+      (let codomain_level
+        (ensure_sort
+          environment
+          (infer_type environment [domain context...] codomain budget)
+          budget))
+      # The special `v == 0` case is what makes `Prop` impredicative.
+      (sort_term (if (== codomain_level 0) 0 else ($math/max domain_level codomain_level)))
+    when "Lam"
+      (let domain (kids .get 0))
+      (ensure_sort environment (infer_type environment context domain budget) budget)
+      (let body_type (infer_type environment [domain context...] (kids .get 1) budget))
+      (pi_term domain body_type)
+    when "App"
+      (let func (kids .get 0))
+      (let arg (kids .get 1))
+      (let pi_type (ensure_pi environment (infer_type environment context func budget) budget))
+      (let domain (pi_type .get 0))
+      (let codomain (pi_type .get 1))
+      (check_type environment context arg domain budget)
+      (subst_top arg codomain budget)
+    when "Let"
+      (let domain (kids .get 0))
+      (let value (kids .get 1))
+      (let body (kids .get 2))
+      (ensure_sort environment (infer_type environment context domain budget) budget)
+      (check_type environment context value domain budget)
+      # Typing goes through the zeta contractum, so a later application can use
+      # the local definition in its conversion check.
+      (infer_type environment context (subst_top value body budget) budget)
+    else
+      (fail
+        (KernelRejection ^_msg $"infer received a non-core term tag: ${tag}" ^code "E_TERM" ^stage "typing" ^path [] ^expected "a validated core term" ^actual tag))))
+
+# ---------------------------------------------------------------------------
+# Checking
+# ---------------------------------------------------------------------------
+
+# Check `term` against `expected`. The caller guarantees that `expected` is a
+# well-formed type in `context`; every recursive call preserves that invariant.
+(fn check_type [environment : (List Any), context : (List Any), term, expected,
+                budget : Budget] : Nil
+  (charge budget 1)
+  (if (== (head_tag term) "Lam")
+    (check_lambda environment context term expected budget)
+  else
+    (check_convertible environment context term expected budget)))
+
+# The lambda rule. The annotation's own well-formedness is established first:
+# reduction can erase an ill-typed subterm, so conversion alone must never be
+# the only check (§5.6, §7.2.12).
+(fn check_lambda [environment : (List Any), context : (List Any), term, expected,
+                  budget : Budget] : Nil
+  (let kids ($body term))
+  (let annotation (kids .get 0))
+  (ensure_sort environment (infer_type environment context annotation budget) budget)
+  (let expected_pi (ensure_pi environment expected budget))
+  (let expected_domain (expected_pi .get 0))
+  (let expected_codomain (expected_pi .get 1))
+  (if (! (def_eq environment annotation expected_domain budget))
+    (fail
+      (KernelRejection ^_msg $"lambda annotation does not match the expected domain: ${(format_term annotation)} versus ${(format_term expected_domain)}" ^code "E_ANNOTATION" ^stage "typing" ^path [] ^expected (format_term expected_domain) ^actual (format_term annotation)))
+  else
+    nil)
+  # Reuse the verified codomain `R` instead of re-checking its formation.
+  (check_type environment [expected_domain context...] (kids .get 1)
+              expected_codomain budget))
+
+# The neutral rule: infer the term's type and compare it to the expected one.
+(fn check_convertible [environment : (List Any), context : (List Any), term,
+                       expected, budget : Budget] : Nil
+  (let actual (infer_type environment context term budget))
+  (if (! (def_eq environment actual expected budget))
+    (fail
+      (KernelRejection ^_msg $"type mismatch: expected ${(format_term expected)}, got ${(format_term actual)} for ${(format_term term)}" ^code "E_TYPE_MISMATCH" ^stage "typing" ^path [] ^expected (format_term expected) ^actual (format_term actual)))
+  else
+    nil))
+
+# ---------------------------------------------------------------------------
+# Public-entry helpers
+# ---------------------------------------------------------------------------
+
+# The sort level of a closed type, establishing that it is a well-formed type.
+# `check_closed` calls this exactly once for the caller-supplied expected type.
+(fn infer_sort [environment : (List Any), term, budget : Budget] : Int
+  (ensure_sort environment (infer_type environment [] term budget) budget))
+
+# Check a closed term against a caller-supplied expected type. This is the only
+# place that establishes the "expected is well formed" precondition (§5.6).
+(fn check_closed [environment : (List Any), term, expected, budget : Budget] : Nil
+  (infer_sort environment expected budget)
+  (check_type environment [] term expected budget))
