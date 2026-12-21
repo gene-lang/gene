@@ -6,6 +6,8 @@ This package contains Gene Core declarations, checked derivation fixtures, and t
 
 [Milestone 1: Gene Core](docs/milestone-1.md) records the implemented judgments, checked proofs, and remaining global metatheory.
 
+[Milestone 2: Checked Core program logic](docs/milestone-2.md) describes the manual total-correctness proofs, mutation checks, and boundary to Milestone 3 source verification.
+
 See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, including:
 
 - the default-profile `Int` arithmetic and comparison audit,
@@ -25,6 +27,8 @@ cd examples/verification
 ## Layout
 
 - `src/library.gene` — ordered Core declaration bundle for Gene Math replay.
+- `src/correctness.gene`, `src/hoare.gene`, and `src/loop_logic.gene` — checked program-logic definitions and rule builders.
+- `tests/*_correctness_spec.gene` and `tests/loop_logic_spec.gene` — exact Core contracts, counterexamples, and nontermination checks.
 - `tests/core_*_spec.gene` — kernel-checked Core data, typing, execution, and metatheory fixtures.
 - `docs/milestone-0b.md` — Milestone 0b findings, `Int` audit, encodings, and open decisions.
 - `tests/semantics_spec.gene` — pinned behavior for every Phase 1 construct (§2.1) and edge cases.

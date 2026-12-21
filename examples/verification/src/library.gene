@@ -11,8 +11,7 @@
 (import nontermination_library ^from "./nontermination")
 (import parameters_library ^from "./parameters")
 
-(fn verification_library [] : (List Any)
-  (let base (core_base))
+(fn verification_library [base : (List Any) = (core_base)] : (List Any)
   (let typing (typing_library))
   (let semantics (semantics_library))
   (let obs (observations))

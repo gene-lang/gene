@@ -1,0 +1,21 @@
+(import $test/[describe it])
+(import check_library is_checked describe_result ^from "." ^pkg "math")
+(import make_limits ^from "./errors" ^pkg "math")
+(import check_declaration ^from "./declaration" ^pkg "math")
+(import verification_library ^from "../src/library")
+(import correctness_library ^from "../src/correctness")
+(import scalar_examples ^from "../src/scalar_examples")
+
+(describe "checked scalar function contracts"
+  (it "replays abs, max, and a caller that uses the checked abs contract" []
+    (let core (verification_library))
+    (let logic (correctness_library))
+    (let limits (make_limits ^fuel 3000000))
+    (let base (check_library [core... logic...] limits))
+    ($assert (is_checked base) (describe_result base))
+    (var environment base/environment)
+    (for decl in (scalar_examples)
+      (try
+        (set environment (check_declaration environment decl limits))
+      catch Error
+        (fail ($to_str (($props decl) .get "name") ": " $err/.message))))))

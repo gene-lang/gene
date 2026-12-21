@@ -1,0 +1,372 @@
+# Exact manual lowerings of indexed repeat and range-for (design §4.2).
+# i counts completed iterations: the hidden counter is i for repeat and i+1
+# for range. The accumulator formula is shared with the plain while sum.
+(mod verification_lowered_sum)
+(import c n define ^from "./core")
+(import lemma ^from "./induction")
+(import execs evals ^from "./semantics")
+(import state completion complete guard exists witness and_p pair left right
+        exact_pre function_total call_result return_value return_assertion return_pred ^from "./correctness")
+(import progress_fact progress_outcome ^from "./loop_logic")
+(import ity int_tag iz io vi ki ks kn lit read cons le nn nat_of add next
+        bt bf params actuals sum_entry sum_return sum_post inv_formula post_condition post_witness
+        lt_order eq_order gt_order compare order_eq ^from "./sum")
+(import at nat zero succ lambda_all ^from "./foundation" ^pkg "math")
+(import apply lambda implies prop ^from "./build" ^pkg "math")
+(import next_model ^from "./int_sum_step" ^pkg "math")
+(import sym trans congr ^from "./nat_arithmetic" ^pkg "math")
+
+(fn name [spec suffix] ($to_str spec/prefix "." suffix))
+(fn registry [spec] (c (name spec "environment")))
+(fn bound_key [] (succ (ks)))
+(fn index_key [] (succ (bound_key)))
+(fn index [spec i] (if spec/range (next i) else i))
+(fn bound_expr [spec] (if spec/range (c "Syntax.add" (read (kn)) (lit (io))) else (read (kn))))
+(fn test_expr [] (c "Syntax.lt" (read (ki)) (read (bound_key))))
+(fn declare [key mut expr] (c "Syntax.declare" key (int_tag) (c mut) expr))
+(fn declare_acc [] (declare (ks) "Mut.mutable" (lit (iz))))
+(fn declare_bound [spec] (declare (bound_key) "Mut.fixed" (bound_expr spec)))
+(fn declare_counter [spec] (declare (ki) "Mut.mutable" (lit (index spec (iz)))))
+(fn declare_index [] (declare (index_key) "Mut.fixed" (read (ki))))
+(fn visible_key [spec] (if spec/direct (ki) else (index_key)))
+(fn addend [spec]
+  (if spec/range (read (visible_key spec)) else (c "Syntax.add" (read (visible_key spec)) (lit (io)))))
+(fn accumulator_expr [spec] (c "Syntax.add" (read (ks)) (addend spec)))
+(fn increment_expr [] (c "Syntax.add" (read (ki)) (lit (io))))
+(fn update_acc [spec] (c "Syntax.assign" (ks) (accumulator_expr spec)))
+(fn update_counter [] (c "Syntax.assign" (ki) (increment_expr)))
+(fn seq [a b] (c "Syntax.seq" a b))
+(fn tail_steps [spec] (seq (update_acc spec) (update_counter)))
+(fn steps [spec] (if spec/direct (tail_steps spec) else (seq (declare_index) (tail_steps spec))))
+(fn loop_body [spec] (c "Syntax.block" (steps spec)))
+(fn loop_cmd [spec] (c "Syntax.while" (test_expr) (loop_body spec)))
+(fn counter_and_loop [spec] (seq (declare_counter spec) (loop_cmd spec)))
+(fn bound_and_loop [spec] (seq (declare_bound spec) (counter_and_loop spec)))
+(fn body [spec] (seq (declare_acc) (bound_and_loop spec)))
+(fn target [spec] (c "Function.make" (params) (int_tag) (body spec) (sum_return)))
+(fn invariant [spec input] (c (name spec "Inv") input))
+(fn measure [spec] (c (name spec "Measure")))
+
+# The initial declarations place the bound before the accumulator. Assignment
+# moves updated keys to the front, so subsequent states have the opposite order.
+(fn bound_state [spec input] (cons (bound_key) (index spec input) (sum_entry input)))
+(fn accum_state [input accum] (cons (ks) accum (sum_entry input)))
+(fn saved [spec input i accum initial : Bool]
+  (let rest (if initial (cons (bound_key) (index spec input) (accum_state input accum))
+    else (cons (ks) accum (bound_state spec input))))
+  (cons (ki) (index spec i) rest))
+(fn store_cases [spec input i accum s]
+  (at "Or" (c "EqState" (saved spec input i accum true) s) (c "EqState" (saved spec input i accum false) s)))
+(fn fact_tail [spec input i accum] (and_p (le (index spec i) (index spec input)) (inv_formula i accum)))
+(fn facts [spec input i accum] (and_p (nn i) (and_p (nn accum) (fact_tail spec input i accum))))
+(fn accum_pred [spec input i s]
+  (let acc (n "_acc"))
+  (lambda "_acc" (ity) (and_p (store_cases spec input i acc s) (facts spec input i acc))))
+(fn index_pred [spec input s]
+  (lambda "_i" (ity) (exists (ity) (accum_pred spec input (n "_i") s))))
+(fn fact_intro [spec input i accum ni na bounded equation]
+  (let t (fact_tail spec input i accum))
+  (pair (nn i) (and_p (nn accum) t) ni
+    (pair (nn accum) t na (pair (le (index spec i) (index spec input)) (inv_formula i accum) bounded equation))))
+(fn fact_parts [spec input i accum evidence]
+  (let bound (le (index spec i) (index spec input)))
+  (let formula (inv_formula i accum))
+  (let t (fact_tail spec input i accum))
+  (let rest (and_p (nn accum) t))
+  (let v (right (nn i) rest evidence))
+  (let w (right (nn accum) t v))
+  {^ni (left (nn i) rest evidence) ^na (left (nn accum) t v)
+   ^bounded (left bound formula w) ^equation (right bound formula w)})
+(fn inv_intro [spec input i accum initial : Bool, evidence]
+  (let s (saved spec input i accum initial))
+  (let cases (store_cases spec input i accum s))
+  (let same (at (if initial "Or.left" else "Or.right")
+    (c "EqState" (saved spec input i accum true) s) (c "EqState" (saved spec input i accum false) s)
+    (c "EqState.refl" s)))
+  (witness (ity) (index_pred spec input s) i
+    (witness (ity) (accum_pred spec input i s) accum (pair cases (facts spec input i accum) same evidence))))
+
+(fn lookup_integer [key s]
+  (let get_int (lambda "v" (c "Val") (c "Val.rec" (lambda "_" (c "Val") (ity))
+    (lambda "x" (ity) (n "x")) (lambda "_" (at "Bool") (iz)) (n "v"))))
+  (at "State.Lookup.rec" (lambda "_" (at "State.Lookup") (ity)) (iz) get_int (at "State.lookup" key s)))
+(fn definitions [spec]
+  (let input (n "input"))
+  (let s (n "S"))
+  [(define (name spec "environment") [] (c "Functions") (c "Functions.cons" (zero) (target spec) (c "Functions.nil")))
+   (define (name spec "Inv") [["input" (ity)] ["S" (state)]] (prop) (exists (ity) (index_pred spec input s)))
+   (define (name spec "Measure") [["S" (state)]] (nat)
+     (nat_of (at "MathInt.sub" (lookup_integer (bound_key) s) (lookup_integer (ki) s))))])
+
+(fn eval_read [f s key value]
+  (c "Derives.e_var" f s key (vi value) (at "EqLookup.refl" (at "State.present" (vi value)))))
+(fn eval_lit [f s value] (c "Derives.e_lit" f s (vi value)))
+(fn eval_inc [f s key value]
+  (c "Derives.e_add" f s (read key) (lit (io)) value (io) (eval_read f s key value) (eval_lit f s (io))))
+(fn declaration [f s key mut expr value evaluation]
+  (c "Derives.s_declare" f s key (int_tag) (c mut) expr (vi value)
+    (at "EqLookup.refl" (at "State.missing")) evaluation))
+(fn assignment [f s key expr value evaluation]
+  (c "Derives.s_assign" f s key expr (vi value) (at "EqBool.refl" (bt)) evaluation))
+(fn layout_name [spec initial : Bool] (name spec (if initial "initial_choice" else "running_choice")))
+(fn iteration [spec input i acc initial : Bool]
+  (let f (registry spec))
+  (let here (index spec i))
+  (let advanced (index spec (next i)))
+  (let a1 (add acc (next i)))
+  (let before (saved spec input i acc initial))
+  (let with_index (if spec/direct before else (cons (index_key) here before)))
+  (let tail (bound_state spec input))
+  (let locals (if spec/direct tail else (cons (index_key) here tail)))
+  (let updated (cons (ks) a1
+    (if spec/direct (cons (ki) here locals) else (cons (index_key) here (cons (ki) here tail)))))
+  (let final (cons (ki) advanced (cons (ks) a1 locals)))
+  (let visible (visible_key spec))
+  (let value_step (if spec/range (eval_read f with_index visible here) else (eval_inc f with_index visible here)))
+  (let sum_step (c "Derives.e_add" f with_index (read (ks)) (addend spec) acc (next i)
+    (eval_read f with_index (ks) acc) value_step))
+  (let write_acc (assignment f with_index (ks) (accumulator_expr spec) a1 sum_step))
+  (let increment (assignment f updated (ki) (increment_expr) advanced (eval_inc f updated (ki) here)))
+  (let commands (c "Derives.s_seq" f with_index (update_acc spec) (update_counter) updated final write_acc increment))
+  (if spec/direct
+    (c "Derives.s_block" f before (steps spec) final commands)
+  else
+    (let fresh_index (declaration f before (index_key) "Mut.fixed" (read (ki)) here (eval_read f before (ki) here)))
+    (let scoped (c "Derives.s_seq" f before (declare_index) (tail_steps spec) with_index final fresh_index commands))
+    (c "Derives.s_block" f before (steps spec) final scoped)))
+
+(fn return_q [spec input] (return_assertion (registry spec) (sum_return) (sum_post input) (actuals input)))
+(fn false_case [spec input s] (and_p (guard (registry spec) s (test_expr) (bf)) (apply (return_q spec input) s)))
+(fn true_case [spec input s]
+  (let f (registry spec))
+  (and_p (guard f s (test_expr) (bt)) (progress_outcome f (loop_body spec) (invariant spec input) (measure spec) s)))
+(fn choices [spec input s] (at "Or" (false_case spec input s) (true_case spec input s)))
+(fn index_ok [spec i hi] (if spec/range (at "MathInt.add_nonnegative" i hi (io) (at "True.intro")) else hi))
+(fn guard_step [spec input i acc initial : Bool, ordering comparison]
+  (let f (registry spec))
+  (let s (saved spec input i acc initial))
+  (let here (index spec i))
+  (let stop (index spec input))
+  (let order (at "MathInt.Ordering"))
+  (let eval_order (lambda "o" order (guard f s (test_expr)
+    (at "MathInt.Ordering.rec" (lambda "_" order (at "Bool")) (bt) (bf) (bf) (n "o")))))
+  (at "EqOrdering.subst" (compare here stop) ordering eval_order comparison
+    (c "Derives.e_lt" f s (read (ki)) (read (bound_key)) here stop
+      (eval_read f s (ki) here) (eval_read f s (bound_key) stop))))
+(fn advance [spec input i acc initial : Bool, p cmp]
+  (let f (registry spec))
+  (let s (saved spec input i acc initial))
+  (let here (index spec i))
+  (let stop (index spec input))
+  (let i1 (next i))
+  (let a1 (add acc i1))
+  (let out (saved spec input i1 a1 false))
+  (let inv (invariant spec input))
+  (let gap (measure spec))
+  (let ni (at "MathInt.add_nonnegative" i p/ni (io) (at "True.intro")))
+  (let na (at "MathInt.add_nonnegative" acc p/na i1 ni))
+  (let hhere (index_ok spec i p/ni))
+  (let hstop (index_ok spec input (n "input_ok")))
+  (let bound (at "MathInt.advance_nonnegative" here stop hhere hstop cmp))
+  (let arithmetic (at "MathInt.sum_step" i acc p/ni p/na p/equation))
+  (let decrease (at "MathInt.gap_decreases" stop here hstop hhere cmp))
+  (let preserved (inv_intro spec input i1 a1 false (fact_intro spec input i1 a1 ni na bound arithmetic)))
+  (let e (execs f (loop_body spec) s out))
+  (let j (n "j"))
+  (let step (witness (state) (lambda "j" (state) (and_p (execs f (loop_body spec) s j) (progress_fact inv gap s j)))
+    out (pair e (progress_fact inv gap s out) (iteration spec input i acc initial)
+      (pair (apply inv out) (at "LtNat" (apply gap out) (apply gap s)) preserved decrease))))
+  (let g (guard f s (test_expr) (bt)))
+  (let progress (progress_outcome f (loop_body spec) inv gap s))
+  (at "Or.right" (false_case spec input s) (true_case spec input s)
+    (pair g progress (guard_step spec input i acc initial (lt_order) cmp) step)))
+
+# Cancel the +1 at the range exit via the Nat model of binary addition.
+(fn exit_equality [spec input i ni input_ok same]
+  (if spec/range
+    (let a (nat_of i))
+    (let b (nat_of input))
+    (let na (nat_of (next i)))
+    (let nb (nat_of (next input)))
+    # MathInt equality and Nat equality have different eliminators.
+    (let model (at "EqMathInt.subst" (next i) (next input)
+      (lambda "x" (ity) (at "EqNat" na (nat_of (n "x")))) same (at "EqNat.refl" na)))
+    (let shifted (trans (succ a) na (succ b) (sym na (succ a) (next_model i ni))
+      (trans na nb (succ b) model (next_model input input_ok))))
+    (at "MathInt.to_nat_injective_nonnegative" i input ni input_ok
+      (congr (at "Nat.pred") (succ a) (succ b) shifted))
+  else same))
+(fn finish [spec input i acc initial : Bool, p cmp]
+  (let f (registry spec))
+  (let s (saved spec input i acc initial))
+  (let input_ok (n "input_ok"))
+  (let here (index spec i))
+  (let stop (index spec input))
+  (let same (at "MathInt.equal_nonnegative_from_compare" here stop
+    (index_ok spec i p/ni) (index_ok spec input input_ok) cmp))
+  (let exact (exit_equality spec input i p/ni input_ok same))
+  (let eq (at "EqMathInt.subst" i input (lambda "a" (ity) (post_condition (n "a") acc)) exact p/equation))
+  (let ret (vi acc))
+  (let post (sum_post input))
+  (let vs (actuals input))
+  (let proof (witness (ity) (post_witness input ret) acc
+    (pair (c "EqVal" ret ret) (post_condition input acc) (c "EqVal.refl" ret) eq)))
+  (let returned (witness (c "Val") (return_pred f (sum_return) s post vs) ret
+    (pair (evals f s (sum_return) ret) (apply post vs ret) (eval_read f s (ks) acc) proof)))
+  (at "Or.left" (false_case spec input s) (true_case spec input s)
+    (pair (guard f s (test_expr) (bf)) (apply (return_q spec input) s)
+      (guard_step spec input i acc initial (eq_order) cmp) returned)))
+(fn impossible [spec input i acc initial : Bool, p cmp]
+  (let here (index spec i))
+  (let stop (index spec input))
+  (let a (nat_of here))
+  (let b (nat_of stop))
+  (let claim (at "EqOrdering.subst" (compare here stop) (gt_order)
+    (lambda "o" (at "MathInt.Ordering") (at "Ordering.matches" (n "o") a b)) cmp
+    (at "MathInt.compare_model_nonnegative" here (index_ok spec i p/ni) stop (index_ok spec input (n "input_ok")))))
+  (apply (at "LeNat.not_succ_le_self" b (at "LeNat.trans" a b p/bounded (succ b) (at "LtNat.advance" b a claim)))
+    (choices spec input (saved spec input i acc initial))))
+(fn canonical [spec initial : Bool]
+  (let input (n "input"))
+  (let i (n "i"))
+  (let acc (n "acc"))
+  (let cmp (n "cmp"))
+  (let p (fact_parts spec input i acc (n "facts")))
+  (let order (at "MathInt.Ordering"))
+  (let compared (compare (index spec i) (index spec input)))
+  (let goal (choices spec input (saved spec input i acc initial)))
+  (lemma (layout_name spec initial) [["input" (ity)] ["i" (ity)] ["acc" (ity)]
+      ["input_ok" (nn input)] ["facts" (facts spec input i acc)]] goal
+    (apply (at "MathInt.Ordering.ind" (lambda "o" order (implies (order_eq compared (n "o")) goal))
+      (lambda "cmp" (order_eq compared (lt_order)) (advance spec input i acc initial p cmp))
+      (lambda "cmp" (order_eq compared (eq_order)) (finish spec input i acc initial p cmp))
+      (lambda "cmp" (order_eq compared (gt_order)) (impossible spec input i acc initial p cmp)) compared)
+      (at "EqOrdering.refl" compared))))
+(fn transport_choice [spec input i acc s proof initial : Bool]
+  (let canonical_state (saved spec input i acc initial))
+  (lambda "same" (c "EqState" canonical_state s)
+    (c "EqState.subst" canonical_state s (lambda "st" (state) (choices spec input (n "st"))) (n "same")
+      (c (layout_name spec initial) input i acc (n "input_ok") proof))))
+(fn choice [spec]
+  (let input (n "input"))
+  (let i (n "i"))
+  (let acc (n "acc"))
+  (let s (n "S"))
+  (let stores (store_cases spec input i acc s))
+  (let facts (facts spec input i acc))
+  (let goal (choices spec input s))
+  (let payload (n "payload"))
+  (let fact (right stores facts payload))
+  (lemma (name spec "choice") [["input" (ity)] ["input_ok" (nn input)] ["S" (state)]
+      ["inv" (apply (invariant spec input) s)]] goal
+    (apply (n "inv") goal (lambda_all [["i" (ity)] ["w" (exists (ity) (accum_pred spec input i s))]]
+      (apply (n "w") goal (lambda_all [["acc" (ity)] ["payload" (and_p stores facts)]]
+        (apply (left stores facts payload) goal
+          (transport_choice spec input i acc s fact true) (transport_choice spec input i acc s fact false))))))))
+
+(fn initial_bound [spec input]
+  (let a (nat_of input))
+  (if spec/range
+    (at "EqNat.subst" (succ a) (nat_of (next input)) (lambda "b" (nat) (at "LeNat" (succ (zero)) (n "b")))
+      (sym (nat_of (next input)) (succ a) (next_model input (n "input_ok")))
+      (at "LeNat.succ_mono" (zero) a (at "LeNat.zero_le" a)))
+  else (at "LeNat.zero_le" a)))
+(fn body_complete [spec]
+  (let input (n "input"))
+  (let f (registry spec))
+  (let entry (sum_entry input))
+  (let acc (accum_state input (iz)))
+  (let hi (cons (bound_key) (index spec input) acc))
+  (let initial (saved spec input (iz) (iz) true))
+  (let q (return_q spec input))
+  (let goal (completion f (body spec) entry q))
+  (let bound_eval (if spec/range (eval_inc f acc (kn) input) else (eval_read f acc (kn) input)))
+  (let first (declaration f entry (ks) "Mut.mutable" (lit (iz)) (iz) (eval_lit f entry (iz))))
+  (let second (declaration f acc (bound_key) "Mut.fixed" (bound_expr spec) (index spec input) bound_eval))
+  (let start (index spec (iz)))
+  (let third (declaration f hi (ki) "Mut.mutable" (lit start) start (eval_lit f hi start)))
+  (let inv (invariant spec input))
+  (let total_loop (c "total_while_cases" f (test_expr) (loop_body spec) inv q (measure spec)
+    (lambda_all [["S" (state)] ["inv" (apply inv (n "S"))]]
+      (c (name spec "choice") input (n "input_ok") (n "S") (n "inv")))))
+  (let initialized (inv_intro spec input (iz) (iz) true
+    (fact_intro spec input (iz) (iz) (at "True.intro") (at "True.intro") (initial_bound spec input) (at "EqMathInt.refl" (iz)))))
+  (let out (n "out"))
+  (let ran (execs f (loop_cmd spec) initial out))
+  (let done (n "done"))
+  (let overall (c "Derives.s_seq" f entry (declare_acc) (bound_and_loop spec) acc out first
+    (c "Derives.s_seq" f acc (declare_bound spec) (counter_and_loop spec) hi out second
+      (c "Derives.s_seq" f hi (declare_counter spec) (loop_cmd spec) initial out third (left ran (apply q out) done)))))
+  (lemma (name spec "body_complete") [["input" (ity)] ["input_ok" (nn input)]] goal
+    (apply (apply total_loop initial initialized) goal
+      (lambda_all [["out" (state)] ["done" (and_p ran (apply q out))]]
+        (complete f (body spec) entry q out overall (right ran (apply q out) done))))))
+
+(fn max_int64 [] (at "MathInt.pos" (int64_max_positive 63)))
+(fn int64_max_positive [bits : Int]
+  (if (== bits 1) (at "Positive.one") else (at "Positive.bit1" (int64_max_positive (- bits 1)))))
+# n < max is stated as succ(to_nat n) <= to_nat max. Keeping the
+# upper bound under LeNat avoids unfolding the huge unary Nat projection.
+(fn range_bound [input] (at "LeNat" (succ (nat_of input)) (nat_of (max_int64))))
+(fn endpoints_within []
+  (let input (n "input"))
+  (let a (nat_of input))
+  (let b (n "limit"))
+  (let stop (nat_of (next input)))
+  (let start_ok (at "LeNat" (succ (zero)) b))
+  (let stop_ok (at "LeNat" stop b))
+  (let arithmetic (n "bounded"))
+  (lemma "SumTo.endpoints_within" [["limit" (nat)] ["input" (ity)] ["input_ok" (nn input)]
+      ["bounded" (at "LeNat" (succ a) b)]]
+    (and_p start_ok (and_p (nn (next input)) stop_ok))
+    (pair start_ok (and_p (nn (next input)) stop_ok)
+      (at "LeNat.trans" (succ a) b arithmetic (succ (zero))
+        (at "LeNat.succ_mono" (zero) a (at "LeNat.zero_le" a)))
+      (pair (nn (next input)) stop_ok (index_ok {^range true} input (n "input_ok"))
+        (at "EqNat.subst" (succ a) stop (lambda "x" (nat) (at "LeNat" (n "x") b))
+          (sym stop (succ a) (next_model input (n "input_ok"))) arithmetic)))))
+(fn range_endpoints []
+  (let input (n "input"))
+  (let limit (nat_of (max_int64)))
+  (let start (at "LeNat" (succ (zero)) limit))
+  (let stop (at "LeNat" (nat_of (next input)) limit))
+  (lemma "SumTo.endpoints_int64" [["input" (ity)] ["input_ok" (nn input)] ["bounded" (range_bound input)]]
+    (and_p start (and_p (nn (next input)) stop))
+    (c "SumTo.endpoints_within" limit input (n "input_ok") (n "bounded"))))
+(fn total_theorem [spec]
+  (let f (registry spec))
+  (let input (n "input"))
+  (let vs (actuals input))
+  (let entry (sum_entry input))
+  (let post (sum_post input))
+  (let goal (call_result f (zero) post vs))
+  (let found (c "EqFunctionLookup.refl" (c "FunctionLookup.some" (target spec))))
+  (let out (n "out"))
+  (let value (n "value"))
+  (let run (execs f (body spec) entry out))
+  (let q (apply (return_q spec input) out))
+  (let ret (evals f out (sum_return) value))
+  (let good (apply post vs value))
+  (let bound (c "Sum.bind_input" input vs (c "EqValues.refl" vs)))
+  (let invocation (c "Derives.f_invoke" f (zero) vs value (params) (int_tag) (body spec) (sum_return) entry out
+    found bound (left run q (n "done")) (left ret good (n "result"))))
+  (let direct (apply (c (name spec "body_complete") input (n "input_ok")) goal
+    (lambda_all [["out" (state)] ["done" (and_p run q)]]
+      (apply (right run q (n "done")) goal (lambda_all [["value" (c "Val")] ["result" (and_p ret good)]]
+        (return_value f (zero) post vs value invocation (right ret good (n "result"))))))))
+  (let common [["input" (ity)] ["input_ok" (nn input)]])
+  (let binders (if (&& spec/range (! spec/direct)) [common... ["bounded" (range_bound input)]] else common))
+  (lemma (name spec "total") binders (function_total f (zero) (target spec) (exact_pre vs) post)
+    (c "total_at_exact_args" f (zero) (target spec) vs post found direct)))
+
+(fn counted_library [spec]
+  (let defs (definitions spec))
+  [defs... (canonical spec true) (canonical spec false) (choice spec) (body_complete spec) (total_theorem spec)])
+(fn lowered_sum_library [] : (List Any)
+  (let repeat_proofs (counted_library {^prefix "RepeatSum" ^range false ^direct false}))
+  (let range_proofs (counted_library {^prefix "SumTo" ^range true ^direct false}))
+  [repeat_proofs... range_proofs... (endpoints_within) (range_endpoints)])
+
+(fn shifted_spec [] {^prefix "ShiftedSum" ^range true ^direct true})
+(fn shifted_initial [input] (saved (shifted_spec) input (iz) (iz) true))
+(fn shifted_library [] (counted_library (shifted_spec)))

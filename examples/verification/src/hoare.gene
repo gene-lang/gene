@@ -1,0 +1,165 @@
+# Derived Hoare rules. Each conclusion is checked from Core.Derives, not
+# admitted by a separate program-logic kernel.
+(mod verification_hoare)
+(import c n ^from "./core")
+(import lemma ^from "./induction")
+(import execs evals ^from "./semantics")
+(import state assertion total partial completion complete guard exists and_p pair left right entry_assertion ^from "./correctness")
+(import at nat bind_all lambda_all ^from "./foundation" ^pkg "math")
+(import lambda forall implies apply ^from "./build" ^pkg "math")
+
+(fn base [] [["F" (c "Functions")]])
+(fn pri [p] [p (assertion)])
+(fn cmd [tag] [tag (c "Syntax")])
+(fn premise [p q] (forall "S" (state) (implies (apply p (n "S")) (apply q (n "S")))))
+
+(fn handle [f body input post evidence target output_name : Str, pair_name : Str, cont]
+  (let out (n output_name))
+  (let ep (n pair_name))
+  (let d (execs f body input out))
+  (let q (apply post out))
+  (apply evidence target
+    (lambda_all [[output_name (state)] [pair_name (and_p d q)]] (cont out (left d q ep) (right d q ep)))))
+
+(fn skip_rules [] : (List Any)
+  (let f (n "F"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let p (n "P"))
+  (let skip (c "Syntax.skip"))
+  (let sig [(base)... (pri "P")])
+  [(lemma "total_skip" sig (total f skip p p)
+     (lambda_all [["S" (state)] ["p" (apply p s)]]
+       (complete f skip s p s (c "Derives.s_skip" f s) (n "p"))))
+   (lemma "partial_skip" sig (partial f skip p p)
+     (lambda_all [["S" (state)] ["out" (state)] ["p" (apply p s)] ["e" (execs f skip s out)]]
+       (c "EqState.subst" s out p
+         (c "derivation_observation" (c "Judgment.exec" f skip s out) (n "e")) (n "p"))))])
+
+(fn sequence_rule [] : Node
+  (let f (n "F"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let p (n "P"))
+  (let m (n "M"))
+  (let q (n "Q"))
+  (let s (n "S"))
+  (let seq (c "Syntax.seq" a b))
+  (let goal (completion f seq s q))
+  (lemma "total_sequence" [(base)... (cmd "a") (cmd "b") (pri "P") (pri "M") (pri "Q")
+      ["first" (total f a p m)] ["second" (total f b m q)]] (total f seq p q)
+    (lambda_all [["S" (state)] ["p" (apply p s)]]
+      (handle f a s m (apply (n "first") s (n "p")) goal "mid" "one" (fn [mid da pm]
+        (handle f b mid q (apply (n "second") mid pm) goal "out" "two" (fn [out db pq]
+          (complete f seq s q out (c "Derives.s_seq" f s a b mid out da db) pq))))))))
+
+(fn consequence_rules [] : (List Any)
+  (let f (n "F"))
+  (let a (n "cmd"))
+  (let p (n "P"))
+  (let q (n "Q"))
+  (let p2 (n "P2"))
+  (let q2 (n "Q2"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let sig [(base)... (cmd "cmd") (pri "P") (pri "Q") (pri "P2") (pri "Q2")
+    ["pre" (premise p2 p)] ["post" (premise q q2)]])
+  (let start (apply (n "pre") s (n "p")))
+  (let proof (n "proof"))
+  [(lemma "total_consequence" [sig... ["proof" (total f a p q)]] (total f a p2 q2)
+    (lambda_all [["S" (state)] ["p" (apply p2 s)]]
+      (handle f a s q (apply proof s start) (completion f a s q2) "out" "pair" (fn [out d qv]
+        (complete f a s q2 out d (apply (n "post") out qv))))))
+   (lemma "partial_consequence" [sig... ["proof" (partial f a p q)]] (partial f a p2 q2)
+    (lambda_all [["S" (state)] ["out" (state)] ["p" (apply p2 s)] ["proof_exec" (execs f a s out)]]
+      (apply (n "post") out (apply proof s out start (n "proof_exec")))))])
+
+(fn write_rule [declaration : Bool] : Node
+  (let f (n "F"))
+  (let id (n "id"))
+  (let type (n "T"))
+  (let mut (n "m"))
+  (let e (n "e"))
+  (let s (n "S"))
+  (let v (n "v"))
+  (let p (n "P"))
+  (let q (n "Q"))
+  (let pp (apply p s))
+  (let cmd (if declaration (c "Syntax.declare" id type mut e) else (c "Syntax.assign" id e)))
+  (let side (if declaration (at "EqLookup" (at "State.lookup" id s) (at "State.missing"))
+                           else (at "EqBool" (c "state_has" s id) (at "Bool.true"))))
+  (let check_e (evals f s e v))
+  (let out (at "State.put" id v s))
+  (let qq (apply q out))
+  (let expr_post (and_p check_e qq))
+  (let obligation (forall "S" (state) (implies pp
+    (exists (c "Val") (lambda "v" (c "Val") (and_p side expr_post))))))
+  (let sv (n "write_proof"))
+  (let evidence (left side expr_post sv))
+  (let info (right side expr_post sv))
+  (let evaluated (left check_e qq info))
+  (let step (if declaration (c "Derives.s_declare" f s id type mut e v evidence evaluated)
+    else (c "Derives.s_assign" f s id e v evidence evaluated)))
+  (let binder (if declaration [["T" (c "Ty")] ["m" (c "Mut")]] else []))
+  (lemma (if declaration "total_declaration" else "total_assignment")
+    [(base)... ["id" (nat)] binder... ["e" (c "Syntax")] (pri "P") (pri "Q") ["step" obligation]]
+    (total f cmd p q)
+    (lambda_all [["S" (state)] ["pre_ok" pp]]
+      (apply (apply (n "step") s (n "pre_ok")) (completion f cmd s q)
+        (lambda_all [["v" (c "Val")] ["write_proof" (and_p side expr_post)]]
+          (complete f cmd s q out step (right check_e qq info)))))))
+
+(fn block_rule [] : Node
+  (let f (n "F"))
+  (let body (n "body"))
+  (let s (n "S"))
+  (let out (n "_body_exit"))
+  (let p (n "P"))
+  (let q (n "Q"))
+  (let block_cmd (c "Syntax.block" body))
+  (let projected (fn [st] (at "State.restrict" (c "state_has" s) st)))
+  (let body_post (lambda "_body_exit" (state) (apply q (projected out))))
+  (let step (forall "S" (state) (implies (apply p s) (total f body (entry_assertion s) body_post))))
+  (lemma "total_block" [(base)... (cmd "body") (pri "P") (pri "Q") ["step" step]] (total f block_cmd p q)
+    (lambda_all [["S" (state)] ["pre_ok" (apply p s)]]
+      (handle f body s body_post (apply (n "step") s (n "pre_ok") s (c "EqState.refl" s))
+        (completion f block_cmd s q) "out" "body_proof" (fn [out d qv]
+          (complete f block_cmd s q (projected out) (c "Derives.s_block" f s body out d) qv))))))
+
+(fn guarded [f test flag p]
+  (let st (n "_guard_input"))
+  (lambda "_guard_input" (state) (and_p (apply p st) (guard f st test flag))))
+
+(fn conditional_rule [] : Node
+  (let f (n "F"))
+  (let test (n "test"))
+  (let a (n "a"))
+  (let b (n "b"))
+  (let p (n "P"))
+  (let q (n "Q"))
+  (let s (n "S"))
+  (let flag (n "flag"))
+  (let branch (c "Syntax.branch" test a b))
+  (let goal (completion f branch s q))
+  (let pp (apply p s))
+  (let gt (guard f s test (at "Bool.true")))
+  (let gf (guard f s test (at "Bool.false")))
+  (let safe (forall "S" (state) (implies pp (exists (at "Bool") (lambda "flag" (at "Bool") (guard f s test flag))))))
+  (let true_branch (lambda "guard" gt
+    (handle f a s q (apply (n "yes") s (pair pp gt (n "pre_ok") (n "guard"))) goal "out" "one" (fn [out d qv]
+      (complete f branch s q out (c "Derives.s_if_true" f s test a b out (n "guard") d) qv)))))
+  (let false_branch (lambda "guard" gf
+    (handle f b s q (apply (n "no") s (pair pp gf (n "pre_ok") (n "guard"))) goal "out" "two" (fn [out d qv]
+      (complete f branch s q out (c "Derives.s_if_false" f s test a b out (n "guard") d) qv)))))
+  (let select (lambda_all [["flag" (at "Bool")] ["eval" (guard f s test flag)]]
+    (apply (at "Bool.ind" (lambda "flag" (at "Bool") (implies (guard f s test flag) goal))
+      false_branch true_branch flag) (n "eval"))))
+  (lemma "total_conditional" [(base)... (cmd "test") (cmd "a") (cmd "b") (pri "P") (pri "Q") ["safe" safe]
+    ["yes" (total f a (guarded f test (at "Bool.true") p) q)]
+    ["no" (total f b (guarded f test (at "Bool.false") p) q)]] (total f branch p q)
+    (lambda_all [["S" (state)] ["pre_ok" pp]] (apply (apply (n "safe") s (n "pre_ok")) goal select))))
+
+(fn hoare_library [] : (List Any)
+  (let skip (skip_rules))
+  (let weakening (consequence_rules))
+  [skip... (sequence_rule) weakening... (write_rule false) (write_rule true) (block_rule) (conditional_rule)])
