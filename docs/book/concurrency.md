@@ -45,7 +45,7 @@ finished without waiting:
 (scope
   (let task (spawn 5))
   [(task .join) task/.done?])
-# [#(TaskOutcome/ok 5) true]
+# [(TaskOutcome/ok 5) true]
 ```
 
 Tasks are concurrent, which is not the same as each running on its own OS
@@ -80,7 +80,7 @@ while it is empty:
 ```gene runnable
 (let box ($channel ^capacity 1))
 [(box .try_send 1) (box .try_send 2) box/.try_recv]
-# [true false #(TryRecv/value 1)]
+# [true false (TryRecv/value 1)]
 ```
 
 > **Watch out:** the capacity is a named argument. `($channel 2)` fails with

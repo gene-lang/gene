@@ -702,7 +702,7 @@ suite "errors — static catch or declare":
       (let task (spawn 1))
       (await task)
       [(await task) (task .join)]
-    """).print() == "[1 #(TaskOutcome/ok 1)]"
+    """).print() == "[1 (TaskOutcome/ok 1)]"
     check gradualErrorEval("""
       (type Boom : Error)
       (let task (spawn (fail (Boom ^_msg "boom"))))
@@ -1218,7 +1218,7 @@ suite "errors — retained strict assumptions":
         ("(fn helper ^^private [] (spawn 1)) (fn factory ^^private [] (helper)) " &
            "(fn twice [] ^errors [] (let task (factory)) " &
            "[(await task) (await task) (task .join)])",
-         "(twice)", "[1 1 #(TaskOutcome/ok 1)]"),
+         "(twice)", "[1 1 (TaskOutcome/ok 1)]"),
         ("(fn client [task : (Task Int Never)] ^errors [] (await task))",
          "(do (var t (spawn 1)) (await t) (client t))", "1")]:
       let scope = newGlobalScope(newApplication())

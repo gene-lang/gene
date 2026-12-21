@@ -247,7 +247,7 @@ suite "native api — roots and trampoline":
     check full.value == FALSE
     let received = geneChannelTryRecv(channel, scope)
     check received.status == gsOk
-    check received.value.print() == "#(TryRecv/value 7)"
+    check received.value.print() == "(TryRecv/value 7)"
     let empty = geneChannelTryRecv(channel, scope)
     check empty.status == gsOk
     check empty.value.print() == "TryRecv/empty"

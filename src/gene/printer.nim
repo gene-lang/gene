@@ -483,7 +483,7 @@ proc printBody(v: Value): string =
     let pathSend = printPathSend(v)
     if pathSend.len > 0:
       return pathSend
-    var sb = if v.nodeImmutable: "#(" else: "("
+    var sb = if v.nodeImmutable and v.head.kind != vkEnumVariant: "#(" else: "("
     sb.add print(v.head)
     var bodyStart = 0
     if v.head.kind == vkSymbol and v.head.symVal == "type" and
