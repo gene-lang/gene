@@ -881,7 +881,12 @@ proc biMathAtan2(args: openArray[Value]): Value {.nimcall.} =
 
 proc biMathPow(args: openArray[Value]): Value {.nimcall.} =
   requireNumTwo("math/pow", args)
-  newFloat(pow(args[0].toFloat, args[1].toFloat))
+  let base = args[0].toFloat
+  let exponent = args[1].toFloat
+  # Zero to a negative power is `1 / 0`, which `/` refuses; so does this.
+  if base == 0.0 and exponent < 0.0:
+    raise newException(GeneError, "division by zero")
+  newFloat(pow(base, exponent))
 
 proc biMathHypot(args: openArray[Value]): Value {.nimcall.} =
   requireNumTwo("math/hypot", args)
@@ -8097,7 +8102,7 @@ proc serdeEmit(w: var SerdeWriter, v: Value) =
     if f != f:
       w.sb.add "(serde_float \"nan\")"
     elif f == Inf:
-      w.sb.add "(serde_float \"+inf\")"
+      w.sb.add "(serde_float \"inf\")"
     elif f == NegInf:
       w.sb.add "(serde_float \"-inf\")"
     elif f == 0.0 and 1.0 / f == NegInf:
@@ -8703,7 +8708,7 @@ proc serdeDecodeControl(r: var SerdeReader, v: Value, tag: string,
       raiseSerdeError(r.scope, "serde_float expects a Str", r.path)
     case v.body[0].strVal
     of "nan": newFloat(NaN)
-    of "+inf": newFloat(Inf)
+    of "inf", "+inf": newFloat(Inf)  # "+inf" is the pre-canonical spelling
     of "-inf": newFloat(NegInf)
     of "-0.0": newFloat(-0.0)
     else:

@@ -5475,6 +5475,12 @@ suite "spec — gene/math from design (§7.8)":
                "[4.0 4.0 1024.0]")
     check_eval("[($math/sin 0.0) ($math/cos 0.0) ($math/hypot 3 4)]",
                "[0.0 1.0 5.0]")
+  test "pow of zero to a negative power is a division by zero":
+    for base in ["0", "0.0", "-0.0"]:
+      check_eval_error("($math/pow " & base & " -1)", "division by zero")
+    check_eval_error("($math/pow 0 -0.5)", "division by zero")
+    check_eval("[($math/pow 0 0) ($math/pow 0 2) ($math/pow 2 -1)]",
+               "[1.0 0.0 0.5]")
   test "min, max, and clamp keep the winning argument":
     # Returning the argument rather than a rebuilt value keeps Int precision
     # past the Float mantissa, and keeps the result's kind predictable.
@@ -12621,8 +12627,15 @@ suite "spec — serde data core (archive/docs/stdlib.md stage 1)":
                " (!= nanv nanv)]",   # NaN != NaN
                "[true true]")
     check_eval("(import $serde/[write_data read_data]) " &
-               "(var inf (read_data \"(serde_v1 (serde_float \\\"+inf\\\"))\")) " &
-               "(== inf (read_data (write_data inf)))",
+               "(import $str/[contains?]) " &
+               "(var pos (read_data \"(serde_v1 (serde_float \\\"inf\\\"))\")) " &
+               "[(== pos (read_data (write_data pos))) " &
+               " (contains? (write_data pos) \"(serde_float \\\"inf\\\")\") " &
+               " (contains? (write_data (- pos)) \"(serde_float \\\"-inf\\\")\")]",
+               "[true true true]")
+    # Data written before `inf` became canonical spelled positive infinity "+inf".
+    check_eval("(import $serde/[read_data]) " &
+               "(== inf (read_data \"(serde_v1 (serde_float \\\"+inf\\\"))\"))",
                "true")
 
   test "symbols that do not re-read verbatim are escaped":

@@ -6598,7 +6598,7 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
     of "math/acos": "$gene_math_arc(" & arguments[0] & ", \"math/acos\", Math.acos)"
     of "math/atan": "Math.atan(" & arguments[0] & ")"
     of "math/atan2": "Math.atan2(" & arguments[0] & ", " & arguments[1] & ")"
-    of "math/pow": "Math.pow(" & arguments[0] & ", " & arguments[1] & ")"
+    of "math/pow": "$gene_math_pow(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/hypot": "Math.hypot(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/min": "Math.min(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/max": "Math.max(" & arguments[0] & ", " & arguments[1] & ")"
@@ -9484,6 +9484,14 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("function $gene_math_sqrt(" & numParam & ")" & numReturn &
       " { if (x < 0) throw new $gene_runtime_range_error(" &
       "\"math/sqrt expects a non-negative number\"); return Math.sqrt(x); }")
+  if moduleUsesBuiltin(module, ["math/pow"]):
+    # Zero to a negative power is `1 / 0`: the VM raises the division error
+    # (`biMathPow`) where `Math.pow` would return Infinity.
+    let powParams = if typescript: "x: number, y: number" else: "x, y"
+    let numReturn = if typescript: ": number" else: ""
+    emitter.line("function $gene_math_pow(" & powParams & ")" & numReturn &
+      " { if (x === 0 && y < 0) throw new $gene_runtime_fault(" &
+      "{ _msg: \"division by zero\" }, [], true); return Math.pow(x, y); }")
   if moduleUsesBuiltin(module, ["math/log", "math/log2", "math/log10"]):
     let logParams = if typescript: "x: number, where: string, op: (n: number) => number"
                     else: "x, where, op"

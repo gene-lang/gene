@@ -869,6 +869,34 @@
       }
     },
     {
+      "id": "math.pow_zero_negative_exponent",
+      "source": "(try ($math/pow 0.0 -1.0) catch RuntimeFault $err)",
+      "web_source": "(mod math_pow_zero_neg ^profile web) (fn run [] : Any (try ($math/pow 0.0 -1.0) catch RuntimeFault $err))",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "node",
+        "head": {
+          "kind": "sym",
+          "value": "RuntimeFault"
+        },
+        "props": [
+          {
+            "key": "_msg",
+            "value": {
+              "kind": "str",
+              "value": "division by zero"
+            }
+          }
+        ],
+        "body": []
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
       "id": "numeric.remainder_by_zero",
       "source": "(try (// 7 0) catch RuntimeFault $err)",
       "web_source": "(mod numeric_rem_zero ^profile web) (fn run [] : Any (try (// 7 0) catch RuntimeFault $err))",

@@ -64,6 +64,26 @@ Ints do not overflow:
 - `($to_float 2)` is `2.0`, and `($to_int 3.7)` truncates to `3`.
 - Dividing by zero, Int or F64, raises `division by zero`.
 
+F64 has three special values, written `inf`, `-inf`, and `nan`. Overflow
+gives an infinity, and an operation with no numeric answer gives `nan`:
+
+```gene runnable
+[(< -inf 0 inf) (* 1e308 10) (- inf inf) (== nan nan) (!= nan nan)]
+# [true inf nan false true]
+```
+
+- `nan` is not equal to anything, itself included, so `(!= x x)` is the test
+  for it. Comparisons such as `(< nan 1)` are false, and the default
+  ordering (`$order/compare`, `$order/sort`) raises `OrderFault`.
+- `$to_int` raises on all three, because an Int cannot hold them.
+- `serde` writes them as `(serde_float "inf")`, `(serde_float "-inf")`, and
+  `(serde_float "nan")`.
+
+> **Watch out:** `inf` and `nan` are number literals, not names, so
+> `(var inf 3)` is an error. Division is the exception to IEEE arithmetic:
+> `(/ 1.0 0.0)` and `(/ 0.0 0.0)` raise `division by zero` and do not give
+> `inf` or `nan`.
+
 ## Text
 
 A string is written in double quotes. An interpolated string starts with
