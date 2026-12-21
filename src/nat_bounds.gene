@@ -1,0 +1,100 @@
+# Checked order lemmas for the nonnegative summation bounds.
+(mod math_nat_bounds)
+(import at nat zero succ eq_nat le_nat prop_case theorem bind_all lambda_all ^from "./foundation")
+(import named lambda apply implies ^from "./build")
+(import add refl sym ap_succ induct nat_binders ^from "./nat_arithmetic")
+(import lt pred on_right ^from "./summation_laws")
+
+(fn nat_successor_order [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let k (named "k"))
+  (let h (named "h"))
+  (let ih (named "ih"))
+  (let z (zero))
+  (let ab (nat_binders ["a" "b"]))
+  (let le (le_nat a b))
+  (let succ_goal (le_nat (succ a) (succ b)))
+  (let pred_goal (le_nat (pred a) (pred b)))
+  (let pred_step (at "Nat.ind"
+    (lambda "b" (nat) (implies pred_goal (le_nat (pred a) b)))
+    (lambda "ih" (le_nat (pred a) z) ih)
+    (lambda_all [["k" (nat)] ["_" (implies (le_nat (pred a) (pred k)) (le_nat (pred a) k))]
+      ["ih" (le_nat (pred a) k)]] (at "LeNat.step" (pred a) k ih)) b))
+  [(theorem "Foundation.LeNat.zero_le"
+    (bind_all (nat_binders ["i"]) (le_nat z (named "i")))
+    (lambda "n" (nat)
+      (induct (le_nat z (named "i")) (at "LeNat.refl" z)
+        (at "LeNat.step" z (named "i") ih) (named "n"))))
+   (theorem "Foundation.LeNat.succ_mono"
+    (bind_all ab (implies le succ_goal))
+    (lambda_all [ab... ["h" le]]
+      (at "LeNat.ind" (lambda_all ab succ_goal)
+        (lambda "a" (nat) (at "LeNat.refl" (succ a)))
+        (lambda_all [ab... ["_" le] ["ih" succ_goal]] (at "LeNat.step" (succ a) (succ b) ih)) a b h)))
+   (theorem "Foundation.LeNat.pred_mono"
+    (bind_all ab (implies le pred_goal))
+    (lambda_all [ab... ["h" le]]
+      (at "LeNat.ind" (lambda_all ab pred_goal)
+        (lambda "a" (nat) (at "LeNat.refl" (pred a)))
+        (lambda_all [ab... ["_" le] ["ih" pred_goal]] (apply pred_step ih)) a b h)))
+   (theorem "Foundation.LeNat.succ_cancel"
+    (bind_all ab (implies succ_goal le))
+    (lambda_all [ab... ["h" succ_goal]] (at "LeNat.pred_mono" (succ a) (succ b) h)))
+   (theorem "Foundation.LtNat.advance"
+    (bind_all ab (implies (lt a b) (le_nat (succ a) b)))
+    (lambda_all ab
+      (at "Nat.ind" (lambda "b" (nat) (implies (lt a b) (le_nat (succ a) b)))
+        (lambda "h" (at "False") (apply h (le_nat (succ a) z)))
+        (lambda_all [["k" (nat)] ["_" (implies (lt a k) (le_nat (succ a) k))] ["h" (le_nat a k)]]
+          (at "LeNat.succ_mono" a k h)) b)))])
+
+(fn bridge_order [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let x (named "x"))
+  (let h (named "h"))
+  (let e (named "e"))
+  (let ab (nat_binders ["a" "b"]))
+  (let sa (succ a))
+  (let sb (succ b))
+  (let z (zero))
+  (let eq (eq_nat a b))
+  (let le (le_nat a b))
+  (let comp (lt a b))
+  (let anti (fn [a b] (implies (le_nat a b) (implies (le_nat b a) (eq_nat a b)))))
+  (let ih (bind_all [["b" (nat)]] (anti a b)))
+  (let inner_ih (anti sa b))
+  (let left (named "left"))
+  (let right (named "right"))
+  (let contra (at "EqNat.subst" z sa (lambda "x" (nat) (prop_case x (at "True") (at "False")))
+    (at "LeNat.zero_case" sa z left) (at "True.intro")))
+  [(theorem "Foundation.LeNat.antisym"
+    (bind_all ab (anti a b))
+    (lambda "a" (nat)
+      (at "Nat.ind" (lambda "a" (nat) ih)
+        (lambda_all [["b" (nat)] ["_" (le_nat z b)] ["right" (le_nat b z)]]
+          (at "LeNat.zero_case" b z right))
+        (lambda_all [["a" (nat)] ["ih" ih] ["x" (nat)]]
+          (at "Nat.ind" (lambda "b" (nat) inner_ih)
+            (lambda_all [["left" (le_nat sa z)] ["_" (le_nat z sa)]] (apply contra (eq_nat sa z)))
+            (lambda_all [["b" (nat)] ["_" inner_ih] ["left" (le_nat sa sb)] ["right" (le_nat sb sa)]]
+              (ap_succ a b (apply (named "ih") b
+                (at "LeNat.succ_cancel" a b left) (at "LeNat.succ_cancel" b a right)))) x)) a)))
+   (theorem "Foundation.LeNat.eq_at_exit"
+    (bind_all ab (implies le (implies (implies comp (at "False")) eq)))
+    (lambda_all [ab... ["h" le] ["exit" (implies comp (at "False"))]]
+      (at "Nat.ind"
+        (lambda "b" (nat) (implies le (implies (implies comp (at "False")) eq)))
+        (lambda_all [["h" (le_nat a z)] ["_" (implies (lt a z) (at "False"))]]
+          (sym z a (at "LeNat.zero_case" a z h)))
+        (lambda_all [["b" (nat)] ["_" (implies le (implies (implies comp (at "False")) eq))]
+          ["h" (le_nat a sb)] ["exit" (implies (lt a sb) (at "False"))]]
+          (apply (at "LeNat.split" a sb h) (eq_nat a sb)
+            (lambda "less" le (apply (apply (named "exit") (named "less")) (eq_nat a sb)))
+            (lambda "e" (eq_nat sb a) (sym sb a e)))) b h (named "exit"))))])
+
+(fn nat_bound_library [] : (List Any)
+  (let succ_laws (nat_successor_order))
+  (let bounds (bridge_order))
+  [succ_laws... bounds...])

@@ -193,10 +193,20 @@
       (apply (at "Nat.ind" (lambda "k" (nat) (through p (named "k"))) base advance n)
         n (at "LeNat.refl" n)))))
 
+(fn eq_nat_symmetry [] : Node
+  (let a (named "a"))
+  (let b (named "b"))
+  (let ab [["a" (nat)] ["b" (nat)]])
+  (let e (eq_nat a b))
+  (theorem "Foundation.EqNat.symm" (bind_all ab (implies e (eq_nat b a)))
+    (lambda_all [ab... ["eq" e]]
+      (at "EqNat.subst" a b (lambda "x" (nat) (eq_nat (named "x") a))
+        (named "eq") (at "EqNat.refl" a)))))
+
 (fn nat_library [] : (List Any)
   (let nat_decls (nat_data))
   (let order (order_library))
-  [nat_decls... order... (strong_induction)])
+  [nat_decls... order... (eq_nat_symmetry) (strong_induction)])
 
 (fn foundation_library [] : (List Any)
   (let logic (logic_library))

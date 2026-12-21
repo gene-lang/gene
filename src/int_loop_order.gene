@@ -1,0 +1,75 @@
+# Bridge checked comparisons to the summation-loop bounds and Nat measure.
+# The measure here is (to_nat n) - (to_nat i), not yet to_nat (n - i).
+(mod math_int_loop_order)
+(import at nat succ eq_nat le_nat theorem bind_all lambda_all ^from "./foundation")
+(import elaborate named lambda implies prop apply ^from "./build")
+(import congr sym ^from "./nat_arithmetic")
+(import lt sub decrease ^from "./summation_laws")
+(import integer nn to_nat ieq ^from "./nonnegative_model")
+(import next next_model ^from "./int_sum_step")
+(import order less equal greater fits compare_int ^from "./binary_order")
+
+(fn order_eq [a, b] (at "EqOrdering" a b))
+
+(fn comparison_rules [] : (List Any)
+  (let a (named "a"))
+  (let b (named "b"))
+  (let old (named "old"))
+  (let new (named "new"))
+  (let p (named "P"))
+  (let x (named "x"))
+  (let type (elaborate (order)))
+  (let ab [["old" (order)] ["new" (order)]])
+  (let pb [ab... ["P" (implies (order) (prop))] ["h" (order_eq old new)]])
+  [`(Inductive ^name "Foundation.EqOrdering" ^sort 0 ^indices [%type %type] ^constructors [
+      (Constructor ^name "Foundation.EqOrdering.refl" ^type
+        (Pi %type (App (App (Const "Foundation.EqOrdering") (Var 0)) (Var 0))))])
+   (theorem "Foundation.EqOrdering.subst"
+     (bind_all pb (implies (at_value p old) (at_value p new)))
+     (lambda_all pb
+       (at "EqOrdering.ind" (lambda_all ab (implies (at_value p old) (at_value p new)))
+         (lambda_all [["x" (order)] ["px" (at_value p x)]] (named "px")) old new (named "h"))))])
+
+(fn at_value [f, x] (apply f x))
+
+(fn transfer [a, b, ha, hb, result, e]
+  (let o (compare_int a b))
+  (let x (named "x"))
+  (at "EqOrdering.subst" o result (lambda "x" (order) (fits x (to_nat a) (to_nat b))) e
+    (at "MathInt.compare_model_nonnegative" a ha b hb)))
+
+(fn loop_order_laws [] : (List Any)
+  (let i (named "i"))
+  (let n (named "n"))
+  (let hi (named "hi"))
+  (let hn (named "hn"))
+  (let h (named "h"))
+  (let ni (to_nat i))
+  (let nnat (to_nat n))
+  (let inc (to_nat (next i)))
+  (let si (succ ni))
+  (let x (named "x"))
+  (let sig [["i" (integer)] ["n" (integer)] ["hi" (nn i)] ["hn" (nn n)]])
+  (let strictly [sig... ["h" (order_eq (compare_int i n) (less))]])
+  (let same [sig... ["h" (order_eq (compare_int i n) (equal))]])
+  (let hf (transfer i n hi hn (less) h))
+  (let equ (transfer i n hi hn (equal) h))
+  (let step (next_model i hi))
+  [(theorem "Foundation.MathInt.advance_nonnegative"
+    (bind_all strictly (le_nat inc nnat))
+    (lambda_all strictly
+      (at "EqNat.subst" si inc (lambda "x" (nat) (le_nat x nnat)) (sym inc si step)
+        (at "LtNat.advance" ni nnat hf))))
+   (theorem "Foundation.MathInt.equal_nonnegative_from_compare"
+    (bind_all same (ieq i n))
+    (lambda_all same (at "MathInt.to_nat_injective_nonnegative" i n hi hn equ)))
+   (theorem "Foundation.MathInt.projected_gap_decreases"
+    (bind_all strictly (lt (sub nnat inc) (sub nnat ni)))
+    (lambda_all strictly
+      (at "EqNat.subst" si inc (lambda "x" (nat) (lt (sub nnat x) (sub nnat ni)))
+        (sym inc si step) (at "Nat.sub_decreases" nnat ni hf))))])
+
+(fn int_loop_order_library [] : (List Any)
+  (let cmp (comparison_rules))
+  (let loop (loop_order_laws))
+  [cmp... loop...])

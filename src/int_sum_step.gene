@@ -1,0 +1,105 @@
+# The summation-loop arithmetic step over the actual binary MathInt operators.
+# A source verification must supply the nonnegative counter and accumulator
+# facts, and separately prove the bound and termination obligations.
+(mod math_int_sum_step)
+(import at nat succ eq_nat theorem bind_all lambda_all ^from "./foundation")
+(import named lambda ^from "./build")
+(import add mul twice sym trans congr chain nat_binders ^from "./nat_arithmetic")
+(import one bit0 add_one double_congr ^from "./positive_model")
+(import integer pos nn to_nat iadd imul ieq ^from "./nonnegative_model")
+
+(fn two [] (pos (bit0 (one))))
+(fn next [a] (iadd a (pos (one))))
+(fn scale [a] (imul (two) a))
+(fn nonnegative_add [a, b, pa, pb] (at "MathInt.add_nonnegative" a pa b pb))
+(fn nonnegative_mul [a, b, pa, pb] (at "MathInt.mul_nonnegative" a pa b pb))
+(fn add_model [a, b, pa, pb] (at "MathInt.to_nat_add_nonnegative" a pa b pb))
+(fn mul_model [a, b, pa, pb] (at "MathInt.to_nat_mul_nonnegative" a pa b pb))
+(fn next_model [a, ha]
+  (let b (pos (one)))
+  (let t (to_nat a))
+  (trans (to_nat (next a)) (add t (to_nat b)) (succ t)
+    (add_model a b ha (at "True.intro")) (add_one t)))
+
+(fn scale_model [a, ha]
+  (let t (to_nat a))
+  (let z (at "Nat.zero"))
+  (let middle (mul (to_nat (two)) t))
+  (trans (to_nat (scale a)) middle (twice t)
+    (mul_model (two) a (at "True.intro") ha)
+    (congr (lambda "arg" (nat) (add t (named "arg"))) (add t z) t (at "Nat.add_zero_right" t))))
+
+(fn product_model [i, j, hi, hj, m, n, p, q]
+  (let a (to_nat i))
+  (let b (to_nat j))
+  (chain (to_nat (imul i j))
+    [[(mul a b) (mul_model i j hi hj)]
+     [(mul m b) (congr (lambda "arg" (nat) (mul (named "arg") b)) a m p)]
+     [(mul m n) (congr (lambda "arg" (nat) (mul m (named "arg"))) b n q)]]))
+
+(fn projected_invariant [] : Node
+  (let i (named "i"))
+  (let s (named "s"))
+  (let ni (to_nat i))
+  (let ns (to_nat s))
+  (let next_i (next i))
+  (let step (succ ni))
+  (let hi (named "hi"))
+  (let hs (named "hs"))
+  (let tt (at "True.intro"))
+  (let left (scale s))
+  (let right (imul i next_i))
+  (let prev (ieq left right))
+  (theorem "Foundation.MathInt.sum_invariant_to_nat"
+    (bind_all [["i" (integer)] ["s" (integer)] ["hi" (nn i)] ["hs" (nn s)] ["prev" prev]]
+      (eq_nat (twice ns) (mul ni step)))
+    (lambda_all [["i" (integer)] ["s" (integer)] ["hi" (nn i)] ["hs" (nn s)] ["prev" prev]]
+      (chain (twice ns)
+        [[(to_nat left) (sym (to_nat left) (twice ns) (scale_model s hs))]
+         [(to_nat right) (at "EqMathInt.subst" left right
+           (lambda "arg" (integer) (eq_nat (to_nat left) (to_nat (named "arg"))))
+           (named "prev") (at "EqNat.refl" (to_nat left)))]
+         [(mul ni step) (product_model i next_i hi (nonnegative_add i (pos (one)) hi tt)
+           ni step (at "EqNat.refl" ni) (next_model i hi))]]))))
+
+(fn binary_sum_step [] : Node
+  (let i (named "i"))
+  (let s (named "s"))
+  (let ni (to_nat i))
+  (let ns (to_nat s))
+  (let i1 (next i))
+  (let i2 (next i1))
+  (let step (succ ni))
+  (let step2 (succ step))
+  (let tt (at "True.intro"))
+  (let hi (named "hi"))
+  (let hs (named "hs"))
+  (let hi1 (nonnegative_add i (pos (one)) hi tt))
+  (let hi2 (nonnegative_add i1 (pos (one)) hi1 tt))
+  (let s1 (iadd s i1))
+  (let hs1 (nonnegative_add s i1 hs hi1))
+  (let left (scale s1))
+  (let right (imul i1 i2))
+  (let inv (ieq (scale s) (imul i i1)))
+  (let ep (next_model i hi))
+  (let es (trans (to_nat s1) (add ns (to_nat i1)) (add ns step)
+    (add_model s i1 hs hi1)
+    (congr (lambda "arg" (nat) (add ns (named "arg"))) (to_nat i1) step ep)))
+  (let er (product_model i1 i2 hi1 hi2 step step2 ep
+    (trans (to_nat i2) (succ (to_nat i1)) step2
+      (next_model i1 hi1)
+      (congr (at "Nat.succ") (to_nat i1) step ep))))
+  (let binders [["i" (integer)] ["s" (integer)] ["hi" (nn i)] ["hs" (nn s)] ["prev" inv]])
+  (theorem "Foundation.MathInt.sum_step"
+    (bind_all binders (ieq left right))
+    (lambda_all binders
+      (at "MathInt.to_nat_injective_nonnegative" left right
+        (nonnegative_mul (two) s1 tt hs1) (nonnegative_mul i1 i2 hi1 hi2)
+        (chain (to_nat left)
+          [[(twice (to_nat s1)) (scale_model s1 hs1)]
+           [(twice (add ns step)) (double_congr (to_nat s1) (add ns step) es)]
+           [(mul step step2) (at "Nat.sum_step" ni ns (at "MathInt.sum_invariant_to_nat" i s hi hs (named "prev"))) ]
+           [(to_nat right) (sym (to_nat right) (mul step step2) er)]])))))
+
+(fn int_sum_library [] : (List Any)
+  [(projected_invariant) (binary_sum_step)])

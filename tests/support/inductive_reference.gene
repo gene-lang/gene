@@ -1,0 +1,191 @@
+# Test-only oracle for three fixed declarations. Reuse the named checker's
+# lambda-calculus operations; the signatures and ι equations below are written
+# by hand, with no import from src/ and no parsing of kernel declarations or
+# checked descriptors. This is not a declaration checker.
+(mod inductive_reference
+  @doc "Named reference equations for Nat and an indexed fork proposition")
+
+(import r_sort r_var r_const r_app r_lam r_pi r_tag r_binder r_subst
+        r_whnf r_infer r_sort_level r_pi_parts r_def_eq r_reset tick reject RReject
+        ^from "./reference_checker")
+
+(fn r_apply [head, args...] : Node
+  (var result head)
+  (for arg in args
+    (set result (r_app result arg)))
+  result)
+
+(let nat (r_const "Diff.Nat"))
+(let zero (r_const "Diff.zero"))
+(let succ (r_const "Diff.succ"))
+(let derives (r_const "Diff.Derives"))
+(let foreign (r_const "Diff.Other"))
+
+(fn nat_signature [level : Int] : Node
+  (let m (r_var "nat_motive"))
+  (let k (r_var "predecessor"))
+  (r_pi "nat_motive" (r_pi "subject" nat (r_sort level))
+    (r_pi "zero_case" (r_apply m zero)
+      (r_pi "succ_case"
+        (r_pi "predecessor" nat
+          (r_pi "previous" (r_apply m k) (r_apply m (r_apply succ k))))
+        (r_pi "number" nat (r_apply m (r_var "number")))))))
+
+# leaf n : D n
+# fork (a : Nat) (p : D a) (b : Nat) (q : D (succ b)) (out : Nat) : D out
+# The two recursive fields see different prefixes; neither index is `out`.
+(fn fork_signature [] : Node
+  (r_pi "a" nat
+    (r_pi "p" (r_apply derives (r_var "a"))
+      (r_pi "b" nat
+        (r_pi "q" (r_apply derives (r_apply succ (r_var "b")))
+          (r_pi "out" nat (r_apply derives (r_var "out"))))))))
+
+(fn derives_signature [] : Node
+  (let m (r_var "proof_motive"))
+  (let left (r_var "left_index"))
+  (let right (r_apply succ (r_var "right_seed")))
+  (let out (r_var "result_index"))
+  (let i (r_var "index"))
+  (let fork_case
+    (r_pi "left_index" nat
+      (r_pi "left_proof" (r_apply derives left)
+        (r_pi "right_seed" nat
+          (r_pi "right_proof" (r_apply derives right)
+            (r_pi "result_index" nat
+              (r_pi "first_ih" (r_apply m left)
+                (r_pi "second_ih" (r_apply m right) (r_apply m out)))))))))
+  (r_pi "proof_motive" (r_pi "motive_index" nat (r_sort 0))
+    (r_pi "leaf_case" (r_pi "leaf_index" nat (r_apply m (r_var "leaf_index")))
+      (r_pi "fork_case" fork_case
+        (r_pi "index" nat (r_pi "proof" (r_apply derives i) (r_apply m i)))))))
+
+(fn entry [name : Str, signature] : Map
+  {^name name ^type signature ^reducible false})
+
+(let reference_env
+  [(entry "Diff.Nat" (r_sort 1))
+   (entry "Diff.zero" nat)
+   (entry "Diff.succ" (r_pi "n" nat nat))
+   (entry "Diff.Nat.ind" (nat_signature 0))
+   (entry "Diff.Nat.rec" (nat_signature 1))
+   (entry "Diff.Derives" (r_pi "i" nat (r_sort 0)))
+   (entry "Diff.leaf" (r_pi "n" nat (r_apply derives (r_var "n"))))
+   (entry "Diff.fork" (fork_signature))
+   (entry "Diff.Derives.ind" (derives_signature))
+   (entry "Diff.Other" (r_pi "i" nat (r_sort 0)))
+   (entry "Diff.other" (r_pi "n" nat (r_apply foreign (r_var "n"))))])
+
+# Infer lambda argument types before comparing them, so branch annotations
+# need not use the binder names of the hand-written signatures. Types in
+# these fixtures need only the existing named checker's β conversion.
+(fn fragment_infer [context, term] : Node
+  (tick)
+  (let kids ($body term))
+  (match (r_tag term)
+    when "RLam"
+      (let label (r_binder term))
+      (let domain (kids .get 0))
+      (r_sort_level reference_env (fragment_infer context domain))
+      (r_pi label domain (fragment_infer [[label domain] context...] (kids .get 1)))
+    when "RApp"
+      (let info (r_pi_parts reference_env (fragment_infer context (kids .get 0))))
+      (let arg (kids .get 1))
+      (let actual (fragment_infer context arg))
+      (if (! (r_def_eq reference_env actual (info .get 1; .get 0)))
+        (reject "inductive reference: argument type mismatch"))
+      (r_subst (info .get 0) arg (info .get 1; .get 1))
+    else
+      (r_infer reference_env context term)))
+
+(fn inductive_reference_infer [term] : Node
+  (r_reset)
+  (fragment_infer [] term))
+
+(fn inductive_reference_accepts [term, expected = nil] : Bool
+  (try
+    (let inferred (inductive_reference_infer term))
+    (if ($absent? expected) true else (r_def_eq reference_env inferred expected))
+    catch RReject false))
+
+(fn named_spine [term] : (List Any)
+  (var head term)
+  (var args [])
+  (while (== (r_tag head) "RApp")
+    (tick)
+    (let kids ($body head))
+    (set args [(kids .get 1) args...])
+    (set head (kids .get 0)))
+  [head args])
+
+(fn const_name [term] : Str
+  (if (== (r_tag term) "RConst") (($body term) .get 0) else ""))
+
+# Equational model for the fixture constructors, not descriptor-driven. The
+# fork equation constructs the two IHs explicitly from the named actual fields.
+(fn nat_step [rec, args, major] : Node?
+  (let head (const_name (major .get 0)))
+  (let fields (major .get 1))
+  (if (&& (== head "Diff.zero") (== ($size fields) 0))
+    (args .get 1)
+  elif (&& (== head "Diff.succ") (== ($size fields) 1))
+    (let k (fields .get 0))
+    (let ih (r_apply rec (args .get 0) (args .get 1) (args .get 2) k))
+    (r_apply (args .get 2) k ih)
+  else
+    nil))
+
+(fn derives_step [rec, args, major] : Node?
+  (let head (const_name (major .get 0)))
+  (let fields (major .get 1))
+  (if (&& (== head "Diff.leaf") (== ($size fields) 1))
+    (r_apply (args .get 1) (fields .get 0))
+  elif (&& (== head "Diff.fork") (== ($size fields) 5))
+    (let motive (args .get 0))
+    (let leaf_case (args .get 1))
+    (let fork_case (args .get 2))
+    (let left (r_apply rec motive leaf_case fork_case (fields .get 0) (fields .get 1)))
+    (let right (r_apply rec motive leaf_case fork_case
+                  (r_apply succ (fields .get 2)) (fields .get 3)))
+    (r_apply (r_apply fork_case fields...) left right)
+  else
+    nil))
+
+(fn fragment_whnf [term] : Node
+  (tick)
+  (let reduced (r_whnf reference_env term))
+  (let spine (named_spine reduced))
+  (let rec (spine .get 0))
+  (let args (spine .get 1))
+  (let name (const_name rec))
+  (let arity
+    (match name
+      when "Diff.Nat.rec" 4
+      when "Diff.Nat.ind" 4
+      when "Diff.Derives.ind" 5
+      else 0))
+  (if (|| (== arity 0) (< ($size args) arity)) (return reduced))
+  (let major (named_spine (fragment_whnf (args .get (- arity 1)))))
+  (let next (if (== arity 4) (nat_step rec args major) else (derives_step rec args major)))
+  (if ($absent? next) (return reduced))
+  (var result next)
+  (var i arity)
+  (while (< i ($size args))
+    (set result (r_app result (args .get i)))
+    (set i (+ i 1)))
+  (fragment_whnf result))
+
+(fn fragment_normalize [term] : Node
+  (let reduced (fragment_whnf term))
+  (let kids ($body reduced))
+  (match (r_tag reduced)
+    when "RApp" (r_app (fragment_normalize (kids .get 0)) (fragment_normalize (kids .get 1)))
+    when "RLam" (r_lam (r_binder reduced)
+                  (fragment_normalize (kids .get 0)) (fragment_normalize (kids .get 1)))
+    when "RPi" (r_pi (r_binder reduced)
+                 (fragment_normalize (kids .get 0)) (fragment_normalize (kids .get 1)))
+    else reduced))
+
+(fn inductive_reference_normalize [term] : Node
+  (r_reset)
+  (fragment_normalize term))

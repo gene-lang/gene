@@ -350,12 +350,15 @@ the Gene VM changes.
 | ι-reduction | `inductive_spec`: recursive fields, stuck major premise, convertible indices; `foundation_spec`: dependent proof use and application of function-valued results |
 | Logic, Nat, and measure induction | `foundation_spec`: replay of `foundation_library`, proof using strong induction, invalid step rejection, binary-measure conversion |
 | Binary MathInt | `binary_int_spec`: signed arithmetic, ordering, wrong-result rejection, and selected independent vectors crossing 48-, 64-, and 128-bit boundaries |
-| Checked symbolic arithmetic and maps | `foundation_spec`: equality transport and starter integer identities from `int_laws`, map operations, same-key update theorem, concrete restriction checks |
+| Symbolic summation arithmetic | `nat_arithmetic_spec`: replay of `summation_foundation`, the binary invariant update, the actual `n - i` variant decrease, the `for` index offset, and wrong-premise rejection |
+| Finite-state laws | `foundation_spec` and `finite_map_laws_spec`: same/other-key updates, removal, restriction, domain and freshness, and congruence up to pointwise lookup equivalence |
 | Indexed judgment fit | `inductive_pilot_spec`: checked decreasing-count loop and call, mutated and missing premises, test-only index model, and proof-cost measurement |
+| Independent recursor comparison | `inductive_differential_spec`: structural comparison of generated signatures, normal forms for distinct recursive indices under binders, partial and trailing applications, and mutated proof rejection against a bounded named oracle |
 
-Remaining before closing 0a: derive the binary integer ring/order and measure
-laws needed by the full summation proof; finish general finite-map domain,
-freshness, and lookup-equivalence laws; and extend independent comparison to
-generated branch types and reduction beyond the pilot fragment. Large binary
-reductions may be `Inconclusive` with current fuel limits; fixture results do
-not establish a normalization or consistency theorem.
+The summation library checks the relevant nonnegative fragment, not a complete
+signed integer ring library. Its proof fixtures use explicit fuel of 3,000,000
+per judgment; the kernel default is unchanged. The finite-map laws are about
+lookup behavior, not structural equality or a uniqueness invariant for raw
+lists. The named recursor oracle is a bounded cross-check, not a normalization
+or consistency theorem. Program-level proofs and source correspondence belong
+to subsequent verification milestones.
