@@ -547,17 +547,17 @@ suite "fastLoop":
 
   test "integer map adjustments preserve proofs on a miss and retire them on a hit":
     let m = newMap()
-    let key = propKeyId("count")
-    m.putMapEntryById(key, newInt(140737488355327'i64))
+    let key = internStr("count")
+    m.putMapEntryByKey(key, newInt(140737488355327'i64))
     m.stampTypeProof(1)
     var updated: Value
-    check not m.tryAdjustMapInt(key, newInt(1), false, updated)
+    check not m.tryAdjustMapInt(key.bits, newInt(1), false, updated)
     check m.typeProofHit(1)
-    check m.tryAdjustMapInt(key, newInt(1), true, updated)
+    check m.tryAdjustMapInt(key.bits, newInt(1), true, updated)
     check not m.typeProofHit(1)
     check updated.intVal == 140737488355326'i64
-    check m.mapEntries.getById(key).intVal == updated.intVal
-    check not newMap(immutable = true).tryAdjustMapInt(key, newInt(1), false, updated)
+    check m.mapEntries.getByKeyBits(key.bits).intVal == updated.intVal
+    check not newMap(immutable = true).tryAdjustMapInt(key.bits, newInt(1), false, updated)
 
   test "field arithmetic falls back on mismatched keys, overflow and floats":
     let source = """(fn f [m]

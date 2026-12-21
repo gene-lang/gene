@@ -33,7 +33,7 @@
 ## fibers running against isolated captured-scope snapshots while unsafe
 ## shared-scope work stays on the cooperative root lane.
 
-import std/[locks, monotimes, sets, strutils, sysatomics, tables, times,
+import std/[hashes, locks, monotimes, sets, strutils, sysatomics, tables, times,
             unicode]
 import ./pending_exception
 import ./keyindex
@@ -297,29 +297,28 @@ proc ownedValueFromBits*(bits: uint64): Value {.inline.} =
   result.bits = bits
 
 type
-  ## Props and meta are symbol-keyed ordered maps. Keys are the bare symbol
-  ## text (without the leading `^`/`@`), stored as interned symbol ids —
-  ## `PropMap : (Map Sym Any)` (design §1.3), so the key id space is the
-  ## symbol intern table and a symbol Value's payload is directly a key id.
-  ## Insertion order is preserved for deterministic printing (design §18).
+  ## Props and meta are string-keyed ordered maps. Keys are canonical weakly-
+  ## interned `Str` values (`GeneString` with `interned = true`) — so every live
+  ## key with the same text has one unique `Value.bits` pointer identity, lookup
+  ## compares `uint64` bits directly, iteration returns the key `Value` with no
+  ## allocation, and when its last reference drops its entry is removed from the
+  ## intern table and freed. Insertion order is preserved for deterministic
+  ## printing (design §18).
   ##
   ## Representation: an insertion-ordered entry vector, linear-scanned by
-  ## int32 id while small; past `propSpillThreshold` a side index handles
-  ## lookup. String-keyed procs mirror the std Table API so existing call
-  ## sites keep working; they intern through the shared symbol table.
-  ## Note: interned key ids are never reclaimed, so keying a long-lived map
-  ## by unbounded distinct strings grows the intern table — use `HashMap`
-  ## ({{...}}) for arbitrary-key data (revisit with the planned arena work).
+  ## `key.bits` while small; past `propSpillThreshold` a side index handles
+  ## lookup. String-keyed shims mirror the std Table API so existing call sites
+  ## keep working.
   PropEntry* = object
-    keyId: int32
-    val: Value
+    key*: Value
+    val*: Value
 
   PropTable* = object
     data: seq[PropEntry]
     # Empty until data.len exceeds propSpillThreshold; when active it maps
-    # every key id to its data position. A plain value (not ref) so copied
-    # tables — detached snapshots — never share index state.
-    index: Table[int32, int]
+    # every interned key's bits to its data position. A plain value (not ref)
+    # so copied tables — detached snapshots — never share index state.
+    index: Table[uint64, int]
 
   PipelineSlotKind* = enum
     pskDefault
@@ -351,8 +350,9 @@ type
     refCount: int
     shared: int
     when defined(geneAtomicGenerationRetirementProbe): rawPublished: int
+    interned: bool
+    strHash: Hash  # cached content hash for interned strings
     s: string
-    keyId: int32  # interned key id of `s` plus one, once known; 0 = not probed
 
   GeneInt64 = object
     refCount: int
@@ -1412,7 +1412,7 @@ type
 
   TypeField* = object
     name*: string
-    nameId*: int32        # interned id of `name`; normalized by newType
+    nameKey*: Value       # canonical interned Str of `name`; normalized by newType
     optional*: bool       # nil-admitting type — may be omitted at construction
     typeExpr*: Value      # annotation syntax, or NIL for `Any`
     scope*: Scope         # strong only for future escaped-field anchoring
@@ -1591,9 +1591,24 @@ proc allocateFfiLibrary(): FfiLibraryData =
 var
   symbolNames: seq[string]              # symbol id -> text
   symbolIds: Table[string, int]         # text -> symbol id
-  internedNames: Table[string, string]  # deduped prop-key strings
   internLock: Lock
+  internStrTable: Table[string, ptr GeneString]
+  internStrLock: Lock
 initLock(internLock)
+initLock(internStrLock)
+
+proc internStr*(s: string): Value
+proc lookupInternedStr*(s: string): Value
+proc internStrValue*(v: Value): Value
+proc lookupInternedStrValue*(v: Value): Value
+
+proc internedStrCount*(): int =
+  ## How many distinct interned strings are currently live in the weak table.
+  acquire(internStrLock)
+  try:
+    result = internStrTable.len
+  finally:
+    release(internStrLock)
 
 proc internSymbolId(v: string): int32 =
   acquire(internLock)
@@ -1627,19 +1642,13 @@ proc lookupSymbolId*(v: string): int32 =
     release(internLock)
 
 # ---------------------------------------------------------------------------
-# PropTable operations (symbol-id keyed, insertion-ordered)
+# PropTable operations (interned-Str keyed, insertion-ordered)
 # ---------------------------------------------------------------------------
 
 const propSpillThreshold = 16
 
-proc propKeyId*(key: string): int32 {.inline.} =
-  ## Intern `key` and return its symbol id (also the PropTable key id).
-  internSymbolId(key)
-
-proc propKeyText*(id: int32): lent string {.inline.} =
-  ## Key id back to text. Ids are append-only, matching `symVal`'s
-  ## unlocked-read posture.
-  symbolNames[int(id)]
+template propKeyTextOf(v: Value): lent string =
+  cast[ptr GeneString](v.bits and PAYLOAD_MASK).s
 
 proc initPropTable*(initialSize = 0): PropTable {.inline.} =
   ## Zero state is a valid empty table; kept for std-Table-style call sites.
@@ -1650,60 +1659,59 @@ proc len*(t: PropTable): int {.inline.} = t.data.len
 proc rebuildPropIndex(t: var PropTable) =
   t.index.clear()
   for i in 0 ..< t.data.len:
-    t.index[t.data[i].keyId] = i
+    t.index[t.data[i].key.bits] = i
 
-proc findId*(t: PropTable, id: int32): int {.inline.} =
-  ## Entry position for a key id, or -1.
+proc findKeyBits*(t: PropTable, keyBits: uint64): int {.inline.} =
+  ## Entry position for an interned Str key's bits, or -1.
+  if keyBits == 0'u64:
+    return -1
   if t.index.len > 0:
-    result = t.index.getOrDefault(id, -1)
+    result = t.index.getOrDefault(keyBits, -1)
   else:
     for i in 0 ..< t.data.len:
-      if t.data[i].keyId == id: return i
+      if t.data[i].key.bits == keyBits: return i
     result = -1
 
-proc hasId*(t: PropTable, id: int32): bool {.inline.} =
-  t.findId(id) >= 0
+proc hasKeyBits*(t: PropTable, keyBits: uint64): bool {.inline.} =
+  t.findKeyBits(keyBits) >= 0
 
-proc getById*(t: PropTable, id: int32): lent Value {.inline.} =
-  let i = t.findId(id)
+proc getByKeyBits*(t: PropTable, keyBits: uint64): lent Value {.inline.} =
+  let i = t.findKeyBits(keyBits)
   if i < 0:
-    raise newException(KeyError, "key not found: " & propKeyText(id))
+    raise newException(KeyError, "key not found")
   t.data[i].val
 
-proc getOrDefaultById*(t: PropTable, id: int32): Value {.inline.} =
-  let i = t.findId(id)
+proc getOrDefaultByKeyBits*(t: PropTable, keyBits: uint64): Value {.inline.} =
+  let i = t.findKeyBits(keyBits)
   if i >= 0: t.data[i].val else: Value()
 
-proc getOrDefaultById*(t: PropTable, id: int32, default: Value): Value {.inline.} =
-  let i = t.findId(id)
+proc getOrDefaultByKeyBits*(t: PropTable, keyBits: uint64, default: Value): Value {.inline.} =
+  let i = t.findKeyBits(keyBits)
   if i >= 0: t.data[i].val else: default
 
-proc valueBitsById*(t: PropTable, id: int32, missing: uint64): uint64 {.inline.} =
-  ## The bits of the value stored under a key id, or `missing`, without taking
-  ## a reference: the table keeps the value alive while it holds it.
-  let i = t.findId(id)
+proc valueBitsByKeyBits*(t: PropTable, keyBits: uint64, missing: uint64): uint64 {.inline.} =
+  ## The bits of the value stored under an interned key's bits, or `missing`,
+  ## without taking a reference: the table keeps the value alive while it holds it.
+  let i = t.findKeyBits(keyBits)
   if i >= 0: t.data[i].val.bits else: missing
 
-proc tryGetById*(t: PropTable, id: int32, val: var Value): bool {.inline.} =
+proc tryGetByKeyBits*(t: PropTable, keyBits: uint64, val: var Value): bool {.inline.} =
   ## Presence-exact lookup (a stored nil Value is distinguishable from miss).
-  let i = t.findId(id)
+  let i = t.findKeyBits(keyBits)
   if i < 0: return false
   val = t.data[i].val
   true
 
-proc lookupPropKeyId*(key: string): int32 {.inline.} =
-  ## Lookup-only key-id probe: -1 when `key` was never interned (a miss for
-  ## every PropTable), without growing the intern table.
-  lookupSymbolId(key)
-
-proc putById*(t: var PropTable, id: int32, v: sink Value) =
-  let i = t.findId(id)
+proc putKey*(t: var PropTable, key: Value, v: sink Value) =
+  ## Store `v` under canonical interned Str `key`.
+  let keyBits = key.bits
+  let i = t.findKeyBits(keyBits)
   if i >= 0:
     t.data[i].val = v          # update in place; insertion order unchanged
   else:
-    t.data.add PropEntry(keyId: id, val: v)
+    t.data.add PropEntry(key: key, val: v)
     if t.index.len > 0:
-      t.index[id] = t.data.high
+      t.index[keyBits] = t.data.high
     elif t.data.len > propSpillThreshold:
       t.rebuildPropIndex()
 
@@ -1713,8 +1721,8 @@ proc reserve*(t: var PropTable, capacity: int) =
   if t.data.len == 0 and capacity > 0:
     t.data = newSeqOfCap[PropEntry](capacity)
 
-proc delById*(t: var PropTable, id: int32) =
-  let i = t.findId(id)
+proc delByKeyBits*(t: var PropTable, keyBits: uint64) =
+  let i = t.findKeyBits(keyBits)
   if i < 0: return
   t.data.delete(i)             # preserves insertion order
   if t.index.len > 0:
@@ -1727,64 +1735,58 @@ proc delById*(t: var PropTable, id: int32) =
 
 proc hasKey*(t: PropTable, key: string): bool =
   if t.data.len == 0: return false
-  let id = lookupSymbolId(key)
-  id >= 0 and t.hasId(id)
+  let k = lookupInternedStr(key)
+  k.bits != 0'u64 and t.hasKeyBits(k.bits)
 
 proc contains*(t: PropTable, key: string): bool {.inline.} =
   t.hasKey(key)
 
 proc `[]`*(t: PropTable, key: string): lent Value =
-  let id = lookupSymbolId(key)
-  let i = if id < 0: -1 else: t.findId(id)
+  let k = lookupInternedStr(key)
+  let i = if k.bits == 0'u64: -1 else: t.findKeyBits(k.bits)
   if i < 0:
     raise newException(KeyError, "key not found: " & key)
   t.data[i].val
 
 proc `[]=`*(t: var PropTable, key: string, v: sink Value) {.inline.} =
-  t.putById(propKeyId(key), v)
+  t.putKey(internStr(key), v)
 
 proc getOrDefault*(t: PropTable, key: string): Value =
   if t.data.len == 0: return Value()
-  let id = lookupSymbolId(key)
-  if id < 0: Value() else: t.getOrDefaultById(id)
+  let k = lookupInternedStr(key)
+  if k.bits == 0'u64: Value() else: t.getOrDefaultByKeyBits(k.bits)
 
 proc getOrDefault*(t: PropTable, key: string, default: Value): Value =
   if t.data.len == 0: return default
-  let id = lookupSymbolId(key)
-  if id < 0: return default
-  let i = t.findId(id)
+  let k = lookupInternedStr(key)
+  if k.bits == 0'u64: return default
+  let i = t.findKeyBits(k.bits)
   if i >= 0: t.data[i].val else: default
 
 proc del*(t: var PropTable, key: string) =
   if t.data.len == 0: return
-  let id = lookupSymbolId(key)
-  if id >= 0: t.delById(id)
+  let k = lookupInternedStr(key)
+  if k.bits != 0'u64: t.delByKeyBits(k.bits)
 
 iterator pairs*(t: PropTable): (string, Value) =
   for i in 0 ..< t.data.len:
-    yield (symbolNames[int(t.data[i].keyId)], t.data[i].val)
+    yield (propKeyTextOf(t.data[i].key), t.data[i].val)
 
-iterator idPairs*(t: PropTable): (int32, Value) =
+iterator keyPairs*(t: PropTable): (Value, Value) =
   for i in 0 ..< t.data.len:
-    yield (t.data[i].keyId, t.data[i].val)
+    yield (t.data[i].key, t.data[i].val)
 
 iterator keys*(t: PropTable): lent string =
   for i in 0 ..< t.data.len:
-    yield symbolNames[int(t.data[i].keyId)]
+    yield propKeyTextOf(t.data[i].key)
 
 proc propKeyAtCopy*(t: PropTable, index: int): string =
-  ## Stable insertion-order key read for a published frozen table. Copy while
-  ## the symbol table lock protects its backing sequence from reallocation.
+  ## Stable insertion-order key read for a published frozen table.
   if index < 0 or index >= t.data.len:
     raise newException(IndexDefect, "property index is out of bounds")
-  let id = t.data[index].keyId
-  acquire(internLock)
-  try:
-    let source = symbolNames[int(id)]
-    result = newStringOfCap(source.len)
-    result.add source
-  finally:
-    release(internLock)
+  let source = propKeyTextOf(t.data[index].key)
+  result = newStringOfCap(source.len)
+  result.add source
 
 iterator values*(t: PropTable): Value =
   for i in 0 ..< t.data.len:
@@ -1955,6 +1957,75 @@ proc nativeRootCount*(): int =
 proc createObj(T: typedesc): ptr T {.inline.} =
   trackAlloc(T)
   cast[ptr T](alloc0(sizeof(T)))
+
+proc tryRetainInternedString(p: ptr GeneString): bool {.inline.} =
+  ## Retain an interned GeneString only if its refCount is still > 0; never
+  ## revive an object whose last reference already dropped.
+  when compileOption("threads"):
+    var cur = atomicLoadN(addr p.refCount, ATOMIC_RELAXED)
+    while cur > 0:
+      if atomicCompareExchangeN(addr p.refCount, addr cur, cur + 1,
+                                true, ATOMIC_ACQ_REL, ATOMIC_RELAXED):
+        return true
+    false
+  else:
+    if p.refCount > 0:
+      inc p.refCount
+      return true
+    false
+
+proc internStr*(s: string): Value =
+  ## Return the canonical weakly-interned `Str` Value for `s`. Its entry is
+  ## removed from `internStrTable` and freed automatically when its RC hits 0.
+  acquire(internStrLock)
+  try:
+    let existing = internStrTable.getOrDefault(s, nil)
+    if existing != nil and tryRetainInternedString(existing):
+      return boxPtr(STRING_TAG, existing)
+    let p = createObj(GeneString)
+    p.refCount = 1
+    p.shared = 1
+    p.interned = true
+    p.strHash = hash(s)
+    p.s = s
+    internStrTable[s] = p
+    boxPtr(STRING_TAG, p)
+  finally:
+    release(internStrLock)
+
+proc lookupInternedStr*(s: string): Value =
+  ## Return a retained reference to the live interned `Str` Value for `s`, or
+  ## NIL when `s` is not currently interned. Never allocates or grows the table.
+  acquire(internStrLock)
+  try:
+    let existing = internStrTable.getOrDefault(s, nil)
+    if existing != nil and tryRetainInternedString(existing):
+      return boxPtr(STRING_TAG, existing)
+    Value(bits: 0)
+  finally:
+    release(internStrLock)
+
+proc isInternedStr*(v: Value): bool {.inline.} =
+  v.tagOf == STRING_TAG and cast[ptr GeneString](v.bits and PAYLOAD_MASK).interned
+
+proc internedStrHash*(v: Value): Hash {.inline.} =
+  cast[ptr GeneString](v.bits and PAYLOAD_MASK).strHash
+
+proc internStrValue*(v: Value): Value =
+  if v.tagOf != STRING_TAG:
+    raise newException(FieldDefect, "value is not a String")
+  let p = cast[ptr GeneString](v.bits and PAYLOAD_MASK)
+  if p.interned:
+    return v
+  internStr(p.s)
+
+proc lookupInternedStrValue*(v: Value): Value =
+  if v.tagOf != STRING_TAG:
+    raise newException(FieldDefect, "value is not a String")
+  let p = cast[ptr GeneString](v.bits and PAYLOAD_MASK)
+  if p.interned:
+    return v
+  lookupInternedStr(p.s)
 
 proc encodeSmallInt(v: int64): uint64 {.inline.} =
   uint64(v) and PAYLOAD_MASK
@@ -5236,6 +5307,13 @@ proc rcReleaseFull(bits: uint64) =
   of STRING_TAG:
     let p = cast[ptr GeneString](payload)
     releaseManual(p):
+      if p.interned:
+        acquire(internStrLock)
+        try:
+          if internStrTable.getOrDefault(p.s, nil) == p:
+            internStrTable.del(p.s)
+        finally:
+          release(internStrLock)
       reset(p[]); dealloc(p); trackFree(GeneString)
   of INT64_TAG:
     let p = cast[ptr GeneInt64](payload)
@@ -5585,44 +5663,6 @@ proc strVal*(v: Value): lent string =
   if v.tagOf != STRING_TAG:
     raise newException(FieldDefect, "value is not a String")
   cast[ptr GeneString](v.bits and PAYLOAD_MASK).s
-
-# A Str used as a map or property key is resolved to its interned key id, which
-# costs a lock and a hash of the text. A Str's text never changes, so the id is
-# remembered on the object: the same key object — a constant in code, or a
-# value reused across calls — resolves once. Only a positive answer is stored;
-# "never interned" can stop being true. Racing writers store the same id.
-
-template loadCachedKeyId(p: ptr GeneString): int32 =
-  when threadedRc: atomicLoadN(addr p.keyId, ATOMIC_RELAXED)
-  else: p.keyId
-
-template storeCachedKeyId(p: ptr GeneString, id: int32) =
-  when threadedRc: atomicStoreN(addr p.keyId, id, ATOMIC_RELAXED)
-  else: p.keyId = id
-
-proc strKeyId*(v: Value): int32 =
-  ## Key id of a Str's text, interning it.
-  if v.tagOf != STRING_TAG:
-    raise newException(FieldDefect, "value is not a String")
-  let p = cast[ptr GeneString](v.bits and PAYLOAD_MASK)
-  let cached = loadCachedKeyId(p)
-  if cached != 0:
-    return cached - 1
-  result = internSymbolId(p.s)
-  storeCachedKeyId(p, result + 1)
-
-proc strLookupKeyId*(v: Value): int32 =
-  ## Key id of a Str's text, or -1 when that text was never interned (so it is
-  ## a miss for every PropTable). Never grows the intern table.
-  if v.tagOf != STRING_TAG:
-    raise newException(FieldDefect, "value is not a String")
-  let p = cast[ptr GeneString](v.bits and PAYLOAD_MASK)
-  let cached = loadCachedKeyId(p)
-  if cached != 0:
-    return cached - 1
-  result = lookupSymbolId(p.s)
-  if result >= 0:
-    storeCachedKeyId(p, result + 1)
 
 proc bytesVal*(v: Value): lent string =
   if v.tagOf != OBJECT_TAG or objData(v).objKind != okBytes:
@@ -6190,38 +6230,26 @@ proc isSpecialPathText*(s: string): bool {.inline.} =
   if s.len == 1: return s[0] in {'?', '!', '*'}
   s[0] == '?' and s[1] == '.'
 
-proc plainPathKeyId*(selector: Value): int32 {.inline.} =
+proc plainPathKeyBits*(selector: Value): uint64 {.inline.} =
   ## For the selector of a plain one-key read (`row/amount`) — a Node with no
-  ## props whose single segment is a Sym or Str that is a plain key (not a
-  ## `.msg` / `?.msg` send and not `?`, `!`, `*`) — that key's PropTable id, or
-  ## -1 when its text was never interned and so is absent from every table.
-  ## -2 for any other value.
+  ## props whose single segment is an interned Str that is a plain key (not a
+  ## `.msg` / `?.msg` send and not `?`, `!`, `*`) — that key's canonical bits,
+  ## or `0` for any other value.
   if selector.tagOf != NODE_TAG:
-    return -2
+    return 0'u64
   let node = cast[ptr GeneNode](selector.bits and PAYLOAD_MASK)
   if node.body.len != 1 or node.props.data.len != 0:
-    return -2
+    return 0'u64
   let segment = node.body[0].bits
-  case segment shr TAG_SHIFT
-  of SYMBOL_TAG:
-    if node.body[0].symVal.isSpecialPathText:
-      return -2
-    result = int32(segment and PAYLOAD_MASK)
-  of STRING_TAG:
-    let str = cast[ptr GeneString](segment and PAYLOAD_MASK)
-    if str.s.isSpecialPathText:
-      return -2
-    let cached = loadCachedKeyId(str)
-    if cached != 0:
-      return cached - 1
-    result = lookupSymbolId(str.s)
-    if result >= 0:
-      storeCachedKeyId(str, result + 1)
-  else:
-    result = -2
+  if (segment shr TAG_SHIFT) != STRING_TAG:
+    return 0'u64
+  let str = cast[ptr GeneString](segment and PAYLOAD_MASK)
+  if not str.interned or str.s.isSpecialPathText:
+    return 0'u64
+  segment
 
-proc putMapEntryById*(v: Value, keyId: int32, value: Value) =
-  ## `putMapEntry` for a caller that already holds the key id.
+proc putMapEntryByKey*(v: Value, key: Value, value: Value) =
+  ## `putMapEntry` for a caller that already holds the interned Str key.
   if v.tagOf != MAP_TAG:
     raise newException(FieldDefect, "value is not a Map")
   let p = cast[ptr GeneMap](v.bits and PAYLOAD_MASK)
@@ -6229,7 +6257,7 @@ proc putMapEntryById*(v: Value, keyId: int32, value: Value) =
     raise newException(GeneError, "cannot mutate immutable Map")
   noteInertStore(p.inertEpoch, value)
   noteTypeProofStore(p)
-  p.entries.putById(keyId, value)
+  p.entries.putKey(key, value)
 
 proc setNodeProp*(v: Value, key: string, value: Value) =
   if v.tagOf != NODE_TAG:
@@ -6241,8 +6269,8 @@ proc setNodeProp*(v: Value, key: string, value: Value) =
   p.partsChecked = false
   p.props[key] = value
 
-proc setNodePropById*(v: Value, keyId: int32, value: Value) =
-  ## `setNodeProp` for a caller that already holds the key id.
+proc setNodePropByKey*(v: Value, key: Value, value: Value) =
+  ## `setNodeProp` for a caller that already holds the interned Str key.
   if v.tagOf != NODE_TAG:
     raise newException(FieldDefect, "value is not a Node")
   let p = cast[ptr GeneNode](v.bits and PAYLOAD_MASK)
@@ -6250,7 +6278,7 @@ proc setNodePropById*(v: Value, keyId: int32, value: Value) =
     raise newException(GeneError, "cannot mutate immutable Node")
   noteInertStore(p.inertEpoch, value)
   p.partsChecked = false
-  p.props.putById(keyId, value)
+  p.props.putKey(key, value)
 
 proc deleteNodeProp*(v: Value, key: string): Value =
   ## Remove prop `key` from a Node and return what was stored, or nil when the
@@ -8603,15 +8631,15 @@ proc smallIntSub*(a, b: Value, outValue: var Value): bool {.inline.} =
     return false
   smallIntSubKnown(a, b, outValue)
 
-proc tryAdjustMapInt*(v: Value, keyId: int32, delta: Value,
+proc tryAdjustMapInt*(v: Value, keyBits: uint64, delta: Value,
                       subtract: bool, updated: var Value): bool =
   ## A read-modify-write of an existing small Int, with one table probe.
   ## Nothing changes on a miss, including overflow and stored nil: the VM
   ## can still run the original read, default, arithmetic and write.
-  if v.tagOf != MAP_TAG or keyId < 0 or not delta.isSmallInt: return false
+  if v.tagOf != MAP_TAG or keyBits == 0'u64 or not delta.isSmallInt: return false
   let p = cast[ptr GeneMap](v.bits and PAYLOAD_MASK)
   if p.immutable: return false
-  let i = p.entries.findId(keyId)
+  let i = p.entries.findKeyBits(keyBits)
   if i < 0: return false
   let current {.cursor.} = p.entries.data[i].val
   if not current.isSmallInt: return false
@@ -8856,11 +8884,6 @@ proc newChar*(r: Rune): Value {.inline.} =
 
 proc newSym*(v: string): Value =
   mkImm(SYMBOL_TAG, uint64(internSymbolId(v)))
-
-proc newSymFromKeyId*(id: int32): Value {.inline.} =
-  ## The symbol for an existing PropTable key id (see `symbolId`): the same
-  ## value `newSym(propKeyText(id))` returns, without re-interning the text.
-  mkImm(SYMBOL_TAG, uint64(id))
 
 proc newBool*(v: bool): Value {.inline.} =
   if v: TRUE else: FALSE
@@ -11452,10 +11475,10 @@ proc newType*(name: string, parent: Value, ownFields: seq[TypeField],
         raise newException(GeneError,
           "type " & name & " redeclares inherited field: " & f.name)
     var owned = f
-    # Normalize the cached key id here so every construction site (compiler,
-    # stdlib type registrations, runtime types) flows through one funnel and
-    # runtime construction/validation can trust `nameId` unconditionally.
-    owned.nameId = propKeyId(owned.name)
+    # Normalize the cached interned Str key here so every construction site
+    # (compiler, stdlib type registrations, runtime types) flows through one
+    # funnel and runtime construction/validation can trust `nameKey` directly.
+    owned.nameKey = internStr(owned.name)
     if owned.scope == nil and owned.weakScope == nil:
       owned.weakScope = cast[pointer](scope)
     fields.add owned
@@ -11928,16 +11951,10 @@ proc typeDeclaresMessageFreeProtocol*(typ, protocol: Value): bool =
     current = TypeData(objData(current)).parent
   false
 
-proc internName*(v: string): string =
-  ## Deduplicate a prop-key string so identical keys share storage.
-  acquire(internLock)
-  try:
-    result = internedNames.getOrDefault(v)
-    if result.len == 0 and v.len != 0:
-      internedNames[v] = v
-      result = v
-  finally:
-    release(internLock)
+proc internName*(v: string): string {.inline.} =
+  ## Pass through a prop-key string; PropTable keys are weakly interned as
+  ## reclaimable GeneStrings on insertion.
+  v
 
 # ---------------------------------------------------------------------------
 # Truthiness (design Section 1.6): false and nil are falsy.

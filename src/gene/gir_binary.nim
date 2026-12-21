@@ -335,7 +335,11 @@ proc getSyntax(r: var BinReader): Value =
   of tagNode:
     let head = r.getSyntax()
     let props = r.getSyntaxProps()
-    let body = r.getSyntaxItems()
+    var body = r.getSyntaxItems()
+    if head.isSymbolValue and head.symVal == "Path":
+      for i in 0 ..< body.len:
+        if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+          body[i] = internStrValue(body[i])
     let meta = r.getSyntaxProps()
     result = newNode(head, props, body, meta, r.getByte() != 0)
   of tagSet:

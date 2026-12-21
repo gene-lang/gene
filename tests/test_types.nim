@@ -1997,12 +1997,14 @@ suite "types — function boundaries":
     ck "(fn size [xs : (List Int)] xs/.size) (size [1 2 3])", "3"
     ck "(try (fn size [xs : (List Int)] xs/.size) (size [1 \"bad\"]) " &
        "catch TypeFault $err/expected)", "\"(List Int)\""
-    ck "(fn value [m : (Map Sym Int)] m/a) (value {^a 3})", "3"
+    ck "(fn value [m : (Map Str Int)] m/a) (value {^a 3})", "3"
     ck "(var routes ($into ($to_stream [[\"handler\" (fn [] 7)]]) {})) " &
        "(fn run [m : (Map Str Fn)] ((/handler m))) " &
        "(run routes)",
        "7"
-    ck "(try (fn value [m : (Map Sym Int)] m) (value {^a \"bad\"}) " &
+    ck "(try (fn value [m : (Map Str Int)] m) (value {^a \"bad\"}) " &
+       "catch TypeFault $err/expected)", "\"(Map Str Int)\""
+    ck "(try (fn value [m : (Map Sym Int)] m) (value {^a 3}) " &
        "catch TypeFault $err/expected)", "\"(Map Sym Int)\""
     ck "(try (fn value [m : (Map Int Str)] m) (value {^a \"ok\"}) " &
        "catch TypeFault $err/expected)", "\"(Map Int Str)\""

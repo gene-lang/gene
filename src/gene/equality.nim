@@ -67,9 +67,9 @@ proc containersEqual(a, b: Value): bool =
 
 proc tablesEqual(a, b: PropTable): bool =
   if a.len != b.len: return false
-  for id, va in a.idPairs:
+  for key, va in a.keyPairs:
     var vb: Value
-    if not b.tryGetById(id, vb): return false
+    if not b.tryGetByKeyBits(key.bits, vb): return false
     if not equal(va, vb): return false
   true
 
@@ -101,7 +101,10 @@ proc containerBodyEqual(a, b: Value): bool =
   of vkBool:   a.boolVal == b.boolVal
   of vkInt:    intCompare(a, b) == 0
   of vkFloat:  a.floatVal == b.floatVal
-  of vkString: a.strVal == b.strVal
+  of vkString:
+    if a.bits == b.bits: true
+    elif a.isInternedStr and b.isInternedStr: false
+    else: a.strVal == b.strVal
   of vkBytes:  a.bytesVal == b.bytesVal
   of vkRegex:  a.regexPattern == b.regexPattern and a.regexFlags == b.regexFlags
   of vkRange:
@@ -276,8 +279,8 @@ proc hash*(v: Value): Hash =
     for it in v.listItems: h = h !& hash(it)
   of vkMap:
     var acc: Hash = 0
-    for id, val in v.mapEntries.idPairs:
-      acc = acc xor (hash(id) !& hash(val))   # order-independent
+    for key, val in v.mapEntries.keyPairs:
+      acc = acc xor (key.internedStrHash !& hash(val))   # order-independent
     h = h !& acc
   of vkSet:
     var acc: Hash = 0
@@ -293,8 +296,8 @@ proc hash*(v: Value): Hash =
     h = h !& hash(v.head)
     for it in v.body: h = h !& hash(it)
     var acc: Hash = 0
-    for id, val in v.props.idPairs:
-      acc = acc xor (hash(id) !& hash(val))
+    for key, val in v.props.keyPairs:
+      acc = acc xor (key.internedStrHash !& hash(val))
     h = h !& acc
   of vkPipeline:
     h = h !& hash(v.pipelineInitial)
@@ -304,8 +307,8 @@ proc hash*(v: Value): Hash =
       for item in stage.body:
         h = h !& hash(item)
       var acc: Hash = 0
-      for id, val in stage.props.idPairs:
-        acc = acc xor (hash(id) !& hash(val))
+      for key, val in stage.props.keyPairs:
+        acc = acc xor (key.internedStrHash !& hash(val))
       h = h !& acc
   of vkFunction:
     h = h !& hash(v.fnIdentity)

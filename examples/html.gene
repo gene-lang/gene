@@ -1,5 +1,5 @@
 (alias Child (| Tag Str))
-(alias Attrs (Map Sym Str))
+(alias Attrs (Map Str Str))
 
 (type Tag
   ^props {^name Str ^attrs Attrs?}
@@ -23,7 +23,7 @@
       else
         (var s (StrBuilder))
         (map_for [name value] in self/attrs
-          (s .append " " ($to_str name) "=\"" value "\"")
+          (s .append " " name "=\"" value "\"")
         )
         s/.to_str)))
 

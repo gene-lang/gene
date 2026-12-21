@@ -1412,16 +1412,14 @@ proc addDirectProtocolCall*(chunk: Chunk,
   chunk.directProtocolCalls.add spec
 
 proc isStaticPathSegment*(part: Value): bool {.inline.} =
-  ## Symbols serialize by name and recover their local key IDs on load.
-  part.isSmallInt or (part.isSymbolValue and not part.symVal.isSpecialPathText)
+  ## Static Path segments in GIR are small Ints or interned plain Strs.
+  part.isSmallInt or (part.isStrValue and not part.strVal.isSpecialPathText)
 
 proc protectPathKey*(part: var Value) =
-  ## Only text that could be mistaken for syntax needs the same wrapper as
-  ## $path/as_key. A spliced Symbol names a Str key, even on a HashMap.
+  ## Only Str text that could be mistaken for syntax needs the same wrapper as
+  ## $path/as_key. Symbols are not valid Path key segments.
   if part.isStrValue and part.strVal.isSpecialPathText:
-    part = newNode(newSym("selector_key"), body = @[part])
-  elif part.isSymbolValue and part.symVal.isSpecialPathText:
-    part = newNode(newSym("selector_key"), body = @[newStr(part.symVal)])
+    part = newNode(newSym("selector_key"), body = @[internStrValue(part)])
 
 proc addConst*(chunk: Chunk, value: Value): int =
   result = chunk.constants.len
@@ -4319,7 +4317,7 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
       # `scopelessReadsFields`). A message segment or a longer path can
       # dispatch through the scope, so it keeps the classic convention.
       if inst.flag or i == 0 or chunk.instructions[i - 1].op != opPushConst or
-          chunk.constants[chunk.instructions[i - 1].intArg].plainPathKeyId == -2:
+          chunk.constants[chunk.instructions[i - 1].intArg].plainPathKeyBits == 0'u64:
         return
       readsFields = true
       continue

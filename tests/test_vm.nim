@@ -640,7 +640,7 @@ suite "VM — proper tail calls":
     beginTailCallStats()
     let sendValue = runStr(
       "(type Box ^props {^n Int} " &
-      "  (ctor [n] (self .put `n n)) " &
+      "  (ctor [n] (self .put \"n\" n)) " &
       "  (message down [] " &
       "    (if (== self/n 0) 0 " &
       "      else ((new Box (- self/n 1)) .down)))) " &
@@ -4318,7 +4318,8 @@ suite "vm — Paths":
 suite "vm — dynamic Paths":
   test "dynamic Path keys are evaluated":
     ck "(var field \"name\") (var user {^name \"Ada\"}) user/%field", "\"Ada\""
-    ck "(var field (quote name)) (var user {^name \"Ada\"}) user/%field", "\"Ada\""
+    expect GeneError:
+      discard runStr("(var field (quote name)) (var user {^name \"Ada\"}) user/%field")
   test "dynamic segments are captured before path message traversal":
     ck "(var field \"value\") " &
        "(type Carrier ^props {} " &
@@ -4388,9 +4389,9 @@ suite "vm — node projection built-ins":
     ck "(var child [1]) " &
        "(var n `(user @note %child ^data %child %child)) " &
        "(var ps ($props n)) (var bs ($body n)) (var ms ($meta n)) " &
-       "(ps .put `extra 2) " &
+       "(ps .put \"extra\" 2) " &
        "(bs .set 0 3) " &
-       "(ms .put `other 4) " &
+       "(ms .put \"other\" 4) " &
        "[($absent? n/extra) n/0 ($absent? n/%$meta/other)]",
        "[true [1] true]"
     ck "(var child [1]) " &
@@ -4473,10 +4474,9 @@ suite "vm — container update built-ins":
     # Absent key is `void`, so a caller can tell "removed something" from
     # "there was nothing" without a second lookup.
     ck "(var m {^a 1}) [(m .delete \"zz\") m]", "[nil {^a 1}]"
-    # Symbol and string keys both work: the key is converted before comparing,
-    # the same normalization `get` and `put` use. Map iteration yields symbols,
-    # so an iterated key can be deleted directly.
-    ck "(var m {^a 1 ^b 2}) (m .delete (quote a)) m", "{^b 2}"
+    # Property-map keys are Str-only; map_for yields Str keys directly.
+    expect GeneError:
+      discard runStr("(var m {^a 1 ^b 2}) (m .delete (quote a))")
     ck "(var m {^a 1 ^b 2}) (map_for [k v] in {^a 1} (m .delete k)) m", "{^b 2}"
     expect GeneError:
       discard runStr("(#{^a 1} .delete \"a\")")
@@ -4500,7 +4500,7 @@ suite "vm — container update built-ins":
   test "Map/get reads entries without selector staging":
     ck "(var m {^a 1}) [(m .get \"a\") (m .get \"missing\")]",
        "[1 nil]"
-    ck "(var m {^a 1}) (m .get (quote a))", "1"
+    expect GeneError: discard runStr("(var m {^a 1}) (m .get (quote a))")
     expect GeneError: discard runStr("([1] .get \"a\")")
 
   test "Node/put mutates mutable node props":
@@ -4697,7 +4697,7 @@ suite "vm — named rest and property spread":
        "(let d (D attrs...)) [d/a d/b]",
        "[1 2]"
     ck "(type C ^props {^a Int} " &
-       "(ctor [^opts...] (self .put `a opts/a))) " &
+       "(ctor [^opts...] (self .put \"a\" opts/a))) " &
        "(let c (new C ^a 5)) c/a",
        "5"
 
@@ -4709,7 +4709,7 @@ suite "vm — named rest and property spread":
       syntaxFnExports: @[], compileInterface: CompileNamespaceInterface(
         entries: initTable[string, CompileInterfaceEntry]()))
     check run(cloneCompiledModule(module).chunk,
-              newGlobalScope()).print() == "[[a 1]]"
+              newGlobalScope()).print() == "[[\"a\" 1]]"
 
   test "named rest survives GIR cloning":
     let chunk = compileSource(
@@ -6157,11 +6157,11 @@ suite "vm — streams":
   test "map pairs can be streamed":
     ck "(var s ($to_pairs_stream {^a 1 ^b 2})) " &
        "[(s .next) (s .next) (s .has_next)]",
-       "[[a 1] [b 2] false]"
+       "[[\"a\" 1] [\"b\" 2] false]"
     ck "(var s ($to_pairs_stream {^a 1})) " &
        "(var pair (s .next)) " &
-       "(fn key [x : Sym] x) (key pair/0)",
-       "a"
+       "(fn key [x : Str] x) (key pair/0)",
+       "\"a\""
 
   test "stream map transforms pulled values":
     ck "(var s ($map ($to_stream [1 2 3]) (fn [x] (* x 2)))) " &
@@ -6394,3 +6394,32 @@ suite "vm — printer view of callables":
     check runStr("+").print() == "(native-fn +)"
   test "namespaces print a display form":
     ck "(ns math (var pi 3))", "(ns math)"
+
+suite "vm — Str-only PropMap keys and Path segments":
+  test "PropMap iteration yields Str keys equal to string literals":
+    ck "(var out []) (map_for [k v] in {^name \"Ada\" ^role \"admin\"} " &
+       "  (out .push [(== k \"name\") k v])) out",
+       "[[true \"name\" \"Ada\"] [false \"role\" \"admin\"]]"
+    ck "($map_keys {^a 1 ^b 2})", "[\"a\" \"b\"]"
+    ck "($into ($to_pairs_stream {^a 1 ^b 2}) [])", "[[\"a\" 1] [\"b\" 2]]"
+    ck "($into ($to_pairs_stream {^a 1 ^b 2}) {})", "{^a 1 ^b 2}"
+
+  test "PropMap operations reject Sym keys":
+    expect GeneError: discard runStr("({^a 1} .get (quote a))")
+    expect GeneError: discard runStr("({} .set (quote a) 1)")
+    expect GeneError: discard runStr("({} .put (quote a) 1)")
+    expect GeneError: discard runStr("({^a 1} .delete (quote a))")
+    expect GeneError: discard runStr("({^a 1} .assoc (quote b) 2)")
+    expect GeneError: discard runStr("({^a 1} .dissoc (quote a))")
+    expect GeneError: discard runStr("($has_key? {^a 1} (quote a))")
+    expect GeneError: discard runStr("($into ($to_stream [[(quote a) 1]]) {})")
+
+  test "Path segments reject Sym while static keys, dynamic Str, and HashMap as_key work":
+    ck "(let d {^a 1}) (let k \"a\") [d/a d/%k ((Path \"a\") d)]", "[1 1 1]"
+    ck "(let hm {{(quote a) : 1 \"a\" : 2}}) " &
+       "[((Path ($path/as_key (quote a))) hm) ((Path ($path/as_key \"a\")) hm) hm/a]",
+       "[1 2 2]"
+    expect GeneError: discard runStr("(let d {^a 1}) (let s (quote a)) d/%s")
+    expect GeneError: discard runStr("(Path (quote a))")
+    expect GeneError: discard runStr("(Path [(quote a)])")
+    expect GeneError: discard runStr("(var d {^a 1}) (let s (quote a)) (set d/%s 2)")

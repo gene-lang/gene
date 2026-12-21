@@ -330,3 +330,25 @@ suite "web paths: composition and lazy traversal":
       }
       assert.throws(() => m.use_path(() => 1n, d), {name: 'TypeFault'});
     """)
+
+  test "Str-only PropMap keys and Path segments match the VM":
+    checkPaths("""
+      (fn run [] : (List Any)
+        (let d {^a 1 ^b 2})
+        (var keys : (List Str) [])
+        (var matched : (List Bool) [])
+        (map_for [k v] in d
+          (keys .push k)
+          (matched .push (== k "a")))
+        (let hm : (Map Any Int) {{(quote a) : 10 "a" : 20}})
+        (let sym (quote a))
+        (let str_k "a")
+        [keys
+         matched
+         d/%str_k
+         ((Path ($path/as_key (quote a))) hm)
+         ((Path ($path/as_key "a")) hm)
+         (try (do d/%sym "ok") catch Fault "path-sym-rejected")
+         (try (do (Path sym) "ok") catch Fault "ctor-sym-rejected")
+         (try (do (d .delete sym) "ok") catch Fault "delete-sym-rejected")])
+    """, "assert.deepEqual(m.run(), vm);", "(run)")

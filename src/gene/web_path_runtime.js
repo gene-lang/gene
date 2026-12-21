@@ -6,8 +6,8 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
   const order = Symbol.for('gene.prop-order');
   const record = Symbol.for('gene.record');
   const isPath = (v /*: any*/) => v?.[Symbol.for('gene.path_value')] === true;
-  const isText = (v /*: any*/) => typeof v === 'string' || typeof v === 'symbol';
-  const text = (v /*: any*/) => typeof v === 'symbol' ? v.description ?? '' : v;
+  const isText = (v /*: any*/) => typeof v === 'string';
+  const text = (v /*: any*/) => v;
   const own = (v /*: any*/, k /*: any*/) => Object.prototype.hasOwnProperty.call(v, k);
   const isHash = (v /*: any*/) => v?.$gene_map === true && !v[order];
   const isRecord = (v /*: any*/) => v?.[record] === true;
@@ -109,7 +109,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
         default: fault(`Path segment ${at}: a List of segments holds Ints and Ranges, or names and Regexes`);
       }
     }
-    if (positions && names) fault(`Path segment ${at}: a List of segments is all positions (Ints, Ranges) or all names (Strs, Symbols, Regexes), not both`);
+    if (positions && names) fault(`Path segment ${at}: a List of segments is all positions (Ints, Ranges) or all names (Strs, Regexes), not both`);
   }
 
   function plan(body /*: any[]*/) {
@@ -329,7 +329,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
       case 'first': if (body) return body[0] ?? null; break;
       case 'last': if (body) return body[body.length - 1] ?? null; break;
       case 'nil?': return v == null;
-      case 'to_str': return v == null ? 'nil' : String(text(v));
+      case 'to_str': return v == null ? 'nil' : typeof v === 'symbol' ? (Symbol.keyFor(v) ?? v.description ?? '') : String(v);
       case 'upper': if (typeof v === 'string') return v.toUpperCase(); break;
       case 'lower': if (typeof v === 'string') return v.toLowerCase(); break;
     }
@@ -511,7 +511,10 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
   // caller chooses a default: a stored null is a hit, not a missing slot.
   function $gene_path_step(parent /*: any*/, key /*: any*/) /*: any*/ {
     if (parent == null) return undefined;
-    if (typeof key !== 'bigint') return read(parent, text(key));
+    if (typeof key !== 'bigint') {
+      if (typeof key !== 'string') fault(`Unsupported Path segment: ${label(key)}`);
+      return read(parent, key);
+    }
     const body = positions(parent);
     if (!body) fault(`${label(parent)} cannot be indexed through a path`);
     const at = key < 0n ? body.length + Number(key) : Number(key);
@@ -526,10 +529,11 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
       if (parent == null) missing(path ?? $gene_path(parts.map($gene_path_splice)), i, 'nil',
         `Path set: the parent of segment ${i + 1} is nil`);
       const key = parts[i];
+      if (typeof key !== 'bigint' && typeof key !== 'string') fault(`Unsupported Path segment: ${label(key)}`);
       const child = $gene_path_step(parent, key);
       if (i === last) {
         if (typeof key === 'bigint' && child === undefined) fault(`set index out of range: ${key}`);
-        return store(parent, text(key), value);
+        return store(parent, key, value);
       }
       if (child === undefined) missing(path ?? $gene_path(parts.map($gene_path_splice)), i, 'missing',
         `Path write: segment ${i + 1} found nothing; the parent of a write must exist (guard it with ? to skip)`);

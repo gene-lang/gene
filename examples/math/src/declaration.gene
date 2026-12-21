@@ -85,7 +85,7 @@
 (fn check_required_term [field : Str, props, term] : Nil
   (if ($present? term)
     nil
-  elif ($has_key? props ($to_sym field))
+  elif ($has_key? props field)
     (fail
       (KernelRejection ^_msg $"declaration property ^${field} is nil" ^code "E_DECLARATION_FIELD" ^stage "declaration" ^path [] ^detail field ^expected "a term" ^actual "nil"))
   else

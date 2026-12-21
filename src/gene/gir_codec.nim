@@ -259,7 +259,12 @@ proc fromJsonHook(value: var Value, node: JsonNode) =
           raise newException(ValueError, "encoded GIR syntax node is invalid")
         var head: Value
         fromJsonHook(head, parts[0])
-        value = newNode(head, decodeSyntaxProps(parts[1]), decodeSyntaxItems(parts[2]),
+        var body = decodeSyntaxItems(parts[2])
+        if head.isSymbolValue and head.symVal == "Path":
+          for i in 0 ..< body.len:
+            if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+              body[i] = internStrValue(body[i])
+        value = newNode(head, decodeSyntaxProps(parts[1]), body,
           decodeSyntaxProps(parts[3]), immutable)
         validateDecodedSyntax(value)
         return

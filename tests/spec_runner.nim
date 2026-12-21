@@ -4823,7 +4823,7 @@ suite "spec — nominal types from design":
 suite "spec — direct construction, new, and ctor (design §7.1.1)":
   test "new invokes the type constructor unless its head collides":
     check_eval("(type Point ^props {^x Int} " &
-               "  (ctor [x : Int] (self .put `x x))) " &
+               "  (ctor [x : Int] (self .put \"x\" x))) " &
                "(var point (new Point 42)) point/x",
                "42")
     check_compile_error("(let new (fn [_] \"shadowed\")) (new Point 42)",
@@ -4832,17 +4832,17 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
   test "ctor mutates pre-created self and returns the validated instance":
     check_eval("(type Point ^props {^x F64 ^y F64} " &
                "  (ctor [x : F64, y : F64] " &
-               "    (self .put `x x) " &
-               "    (self .put `y y))) " &
+               "    (self .put \"x\" x) " &
+               "    (self .put \"y\" y))) " &
                "(var p (new Point 10.0 20.0)) [p/x p/y]",
                "[10.0 20.0]")
 
   test "ctor uses function-style argument matching with named defaults":
     check_eval("(type User ^props {^name Str ^age Int ^active Bool} " &
                "  (ctor [name : Str, ^age : Int = 0, ^active : Bool = true] " &
-               "    (self .put `name name) " &
-               "    (self .put `age age) " &
-               "    (self .put `active active))) " &
+               "    (self .put \"name\" name) " &
+               "    (self .put \"age\" age) " &
+               "    (self .put \"active\" active))) " &
                "(var u (new User \"Ada\" ^age 37)) [u/name u/age u/active]",
                "[\"Ada\" 37 true]")
 
@@ -4852,7 +4852,7 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
                "(type Port ^props {^value Int} " &
                "  (ctor [n : Int] ^errors [ValidationError] " &
                "    (if (&& (>= n 0) (<= n 65535)) " &
-               "      (self .put `value n) " &
+               "      (self .put \"value\" n) " &
                "      else (fail (ValidationError ^_msg \"invalid port\"))))) " &
                "(var ok (new Port 8080)) " &
                "[(try (new Port 99999) catch ValidationError $err/.message) " &
@@ -4864,18 +4864,18 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
                "(try (new Bad) catch Fault \"required field unset\")",
                "\"required field unset\"")
     check_eval("(type Sneaky ^props {^a Int} " &
-               "  (ctor [] (self .put `a 1) " &
-               "           (self .put `zzz 9))) " &
+               "  (ctor [] (self .put \"a\" 1) " &
+               "           (self .put \"zzz\" 9))) " &
                "(try (new Sneaky) catch Fault \"unknown field\")",
                "\"unknown field\"")
     check_eval("(type Typed ^props {^a Int} " &
-               "  (ctor [] (self .put `a \"nope\"))) " &
+               "  (ctor [] (self .put \"a\" \"nope\"))) " &
                "(try (new Typed) catch TypeFault $err/where)",
                "\"field 'a' for Typed\"")
 
   test "(T ...) is direct data construction and never runs the ctor":
     check_eval("(type Port2 ^props {^value Int} " &
-               "  (ctor [n : Int] (self .put `value (* n 2)))) " &
+               "  (ctor [n : Int] (self .put \"value\" (* n 2)))) " &
                "(var direct (Port2 ^value 8080)) " &
                "(var made (new Port2 8080)) " &
                "[direct/value made/value]",
@@ -4883,28 +4883,28 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
 
   test "direct construction still schema-validates on a ctor type":
     check_eval("(type Port3 ^props {^value Int} " &
-               "  (ctor [n : Int] (self .put `value n))) " &
+               "  (ctor [n : Int] (self .put \"value\" n))) " &
                "(try (Port3 ^value \"nope\") catch TypeFault $err/where)",
                "\"field 'value' for Port3\"")
     check_eval("(type Port4 ^props {^value Int} " &
-               "  (ctor [n : Int] (self .put `value n))) " &
+               "  (ctor [n : Int] (self .put \"value\" n))) " &
                "(try (Port4) catch Fault \"missing field\")",
                "\"missing field\"")
 
   test "typed instance property writes preserve field types":
     check_eval("(type Counter ^props {^n Int}) " &
                "(var counter (Counter ^n 1)) " &
-               "[(try (counter .put `n \"bad\") " &
+               "[(try (counter .put \"n\" \"bad\") " &
                "  catch TypeFault $err/where) counter/n]",
                "[\"field 'n' for Counter\" 1]")
     check_eval("(type Counter ^props {^n Int}) " &
                "(var counter (Counter ^n 1)) " &
-               "[(try (counter .delete `n) " &
+               "[(try (counter .delete \"n\") " &
                "  catch Fault $err/.message) counter/n]",
                "[\"cannot remove required field 'n' from Counter\" 1]")
     check_eval("(type MaybeCounter ^props {^n Int?}) " &
                "(var counter (MaybeCounter ^n 1)) " &
-               "(counter .delete `n) (counter .props)",
+               "(counter .delete \"n\") (counter .props)",
                "{}")
 
   test "functional updates preserve typed instance schemas":
@@ -4938,7 +4938,7 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
   test "the immutable node reader preserves typed-instance immutability":
     check_eval("(type Counter ^props {^n Int}) " &
                "(var counter #(Counter ^n 1)) " &
-               "[(try (counter .put `n 2) " &
+               "[(try (counter .put \"n\" 2) " &
                "  catch Fault $err/.message) counter]",
                "[\"cannot mutate immutable Node\" #((type Counter) ^n 1)]")
 
@@ -4971,14 +4971,14 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
     check_eval("(type Animal ^props {^name Str}) " &
                "(type Dog : Animal ^props {^breed Str} " &
                "  (ctor [name : Str, breed : Str] " &
-               "    (self .put `name name) " &
-               "    (self .put `breed breed))) " &
+               "    (self .put \"name\" name) " &
+               "    (self .put \"breed\" breed))) " &
                "(var d (new Dog \"Rex\" \"Lab\")) [d/name d/breed]",
                "[\"Rex\" \"Lab\"]")
 
   test "new inherits the nearest ancestor ctor":
     check_eval("(type Animal ^props {^name Str} " &
-               "  (ctor [name : Str] (self .put `name name))) " &
+               "  (ctor [name : Str] (self .put \"name\" name))) " &
                "(type Dog : Animal) " &
                "(var dog (new Dog \"Rex\")) dog",
                "((type Dog) ^name \"Rex\")")
@@ -5051,7 +5051,7 @@ suite "spec — direct construction, new, and ctor (design §7.1.1)":
 
   test "successful construction clears the publication guard":
     check_eval("(type T ^props {^x Int} ^impl [Send] " &
-               "  (ctor [] (self .put `x 1))) " &
+               "  (ctor [] (self .put \"x\" 1))) " &
                "(impl Send for T) " &
                "(var ch ($channel ^capacity 1)) (var value (new T)) " &
                "(ch .send value) " &
@@ -5653,7 +5653,7 @@ suite "spec — proper tail calls from design §3.1":
       "(fn count_down [n] : F64 " &
       "  (if (== n 0) 0.0 else (count_down (- n 1)))) " &
       "(type Box ^props {^n Int} " &
-      "  (ctor [n] (self .put `n n)) " &
+      "  (ctor [n] (self .put \"n\" n)) " &
       "  (message down [] " &
       "    (if (== self/n 0) 0 " &
       "      else ((new Box (- self/n 1)) .down)))) " &
@@ -6015,7 +6015,7 @@ suite "spec — pattern destructuring from design":
     check_eval("(var acc []) " &
                "(map_for [k v] in {^a 1 ^b 2} (set acc [acc... [k v]])) " &
                "acc",
-               "[[a 1] [b 2]]")
+               "[[\"a\" 1] [\"b\" 2]]")
     check_eval("(var acc []) " &
                "(map_for [k v] in {{\"x\" : 1 \"y\" : 2}} (set acc [acc... [k v]])) " &
                "acc",
@@ -6375,7 +6375,7 @@ suite "spec — implicit self in message bodies from design §10":
                "[({^a 1} .Sz:sz) ({{\"a\" : 1}} .Sz:sz) " &
                " ({{\"a\" : 1}} .get \"a\") " &
                " ((fn [m : PropMap] 1) {^a 1}) " &
-               " ((fn [m : (Map Sym Any)] 2) {^a 1})]",
+               " ((fn [m : (Map Str Any)] 2) {^a 1})]",
                "[7 7 1 1 2]")
     check_eval("[(Cell .name) (Cell .fields)]", "[\"Cell\" []]")
     # A generic annotation on a built-in stays on the symbolic matching path,
@@ -7483,7 +7483,10 @@ suite "spec — binding forms from design §12.1":
     # Ordinary selector evaluation *applies* a callable segment; that is
     # incoherent as an assignment target, so `set` takes keys only.
     check_eval("(type T ^props {^n Int}) (var t (T ^n 1)) " &
-               "(var k `n) (set t/%k 7) t/n", "7")
+               "(var k \"n\") (set t/%k 7) t/n", "7")
+    check_runtime_error("(type T ^props {^n Int}) (var t (T ^n 1)) " &
+                        "(var k `n) (set t/%k 7)",
+                        "is not supported")
     check_runtime_error("(type T ^props {^n Int}) (var t (T ^n 1)) " &
                         "(fn f [x] x) (set t/%f 1)",
                         "set path segment must be a name")
@@ -7676,7 +7679,7 @@ suite "spec — mutable containers from design":
                "[30 40 50]")
     check_eval("((($range 0 3) .to_stream) .into [])", "[0 1 2]")
     check_eval("(var m {^a 1 ^b 2}) ((m .to_pairs_stream) .into [])",
-               "[[a 1] [b 2]]")
+               "[[\"a\" 1] [\"b\" 2]]")
     # `each` lives only in gene/stream, the rest are reachable directly from the
     # library root — both tiers resolve through `gene`, never the bare surface.
     check_eval("(var acc ($cell 0)) " &
@@ -8019,11 +8022,11 @@ suite "spec — streams from design":
                " (do (var pairs ($to_pairs_stream {^a 1})) " &
                "     (pairs .next)) " &
                " ($into ($to_pairs_stream {^a 1}) {})]",
-               "[3 4 false [a 1] {^a 1}]")
+               "[3 4 false [\"a\" 1] {^a 1}]")
     check_eval("(var pairs ($to_pairs_stream {^a 1})) " &
                "(var pair (pairs .next)) " &
-               "(fn key [x : Sym] x) (key pair/0)",
-               "a")
+               "(fn key [x : Str] x) (key pair/0)",
+               "\"a\"")
 
   test "closing downstream stream helpers closes upstream":
     check_eval("(var source ($to_stream [1 2])) " &
@@ -8460,11 +8463,12 @@ suite "spec — generic collection operations from design (§6.2)":
 
   test "has_key distinguishes missing keys from stored nil":
     check_eval("(let m {^a nil}) " &
-               "[($has_key? m \"a\") (m .has_key? (quote a)) (m .has_key? \"b\") " &
+               "[($has_key? m \"a\") (m .has_key? \"a\") (m .has_key? \"b\") " &
                " ($has_key? {{\"a\" : nil}} \"a\") " &
                " ($has_key? {{#[1 2] : nil}} #[1 2]) " &
                " ($has_key? {{#[1 2] : nil}} #[2 1])]",
                "[true true false true true false]")
+    check_eval_error("($has_key? {^a 1} (quote a))", "expects a Str key")
     check_eval("(try ($has_key? [] \"a\") catch TypeFault $err/expected)", "\"Map or Node\"")
     check_eval_error("($contains? {} \"a\")", "use has_key? for Map keys")
     check_eval_error("($has_key? {{#[1] : 2}} [1])", "HashStable")
@@ -8487,7 +8491,7 @@ suite "spec — generic collection operations from design (§6.2)":
 
   test "a Map callback sees the value, not the pair":
     check_eval("(var pairs (($to_pairs_stream {^a 1 ^b 2}) .into [])) pairs",
-               "[[a 1] [b 2]]")
+               "[[\"a\" 1] [\"b\" 2]]")
 
   test "take slices a List and bounds a Stream":
     check_eval("([1 2 3 4] .take 2)", "[1 2]")
@@ -13939,8 +13943,9 @@ suite "spec — runtime fast paths keep ordinary semantics":
                """[20 30 nil nil]""")
 
   test "a dynamic one-segment path reads text keys without sending":
-    check_eval("""(var m {^a 1 ^c nil ^".size" 9}) (var k "a") (var z "zz") (var s (quote a)) (var msg ".size") [m/%k m/%z m/%s m/c m/%msg m/.size]""",
-               """[1 nil 1 nil 9 3]""")
+    check_eval("""(var m {^a 1 ^c nil ^".size" 9}) (var k "a") (var z "zz") (var msg ".size") [m/%k m/%z m/c m/%msg m/.size]""",
+               """[1 nil nil 9 3]""")
+    check_runtime_error("""(var m {^a 1}) (var s (quote a)) m/%s""", "is not supported")
 
   test "a held Self message still sends through a splice":
     check_eval("""
@@ -13981,13 +13986,15 @@ suite "spec — runtime fast paths keep ordinary semantics":
     check_eval("""(fn probe [text] ($str/upper text)) (var out []) (repeat i in 3 (out .push (probe $"v${i}"))) out""",
                """["V0" "V1" "V2"]""")
 
-  test "Map get and put accept Str and Sym keys without interning a missed key":
-    check_eval("""(var m {}) (m .put "alpha" 1) (m .put (quote beta) 2) (m .put "gamma" nil) (var before [(m .get "alpha") (m .get (quote alpha)) (m .get "beta") (m .get "gamma") (m .get "spec_key_never_interned")]) (m .delete "alpha") [before (m .get "alpha") ($map_size m)]""",
-               """[[1 1 2 nil nil] nil 2]""")
+  test "Map get and put accept Str keys only without interning a missed key":
+    check_eval("""(var m {}) (m .put "alpha" 1) (m .put "beta" 2) (m .put "gamma" nil) (var before [(m .get "alpha") (m .get "beta") (m .get "gamma") (m .get "spec_key_never_interned")]) (m .delete "alpha") [before (m .get "alpha") ($map_size m)]""",
+               """[[1 2 nil nil] nil 2]""")
+    check_runtime_error("""(var m {^a 1}) (m .get (quote a))""", "expects a Str key")
+    check_runtime_error("""(var m {}) (m .put (quote a) 1)""", "expects a Str key")
 
-  test "Map iteration yields Sym keys in insertion order":
-    check_eval("""(var out []) (map_for [k v] in {^b 2 ^a 1} (out .push [k v ($to_str k)])) out""",
-               """[[b 2 "b"] [a 1 "a"]]""")
+  test "Map iteration yields Str keys in insertion order":
+    check_eval("""(var out []) (map_for [k v] in {^b 2 ^a 1} (out .push [k v (== k "b")])) out""",
+               """[["b" 2 true] ["a" 1 false]]""")
 
   test "a Map literal keeps nil entries":
     check_eval("""{^a 1 ^b nil ^c 3}""",
@@ -14171,9 +14178,10 @@ suite "spec — node collection families":
 
   test "keyed node messages use stored props and body indices":
     check_eval(nodeFixture &
-      "[(p .get \"x\") (p .get \"y\") (p .get (quote x)) " &
+      "[(p .get \"x\") (p .get \"y\") " &
       " (b .get 0) (b .get -1) (b .get 9) (q .get 0) (q .get \"k\")]",
-      "[1 nil 1 10 30 nil b 1]")
+      "[1 nil 10 30 nil b 1]")
+    check_runtime_error(nodeFixture & "(p .get (quote x))", "expects a Str or Int key")
     check_eval(nodeFixture &
       "[(p .assoc \"x\" 2) p (b .assoc 0 5) " &
       " ((P ^x 1 ^y 2) .dissoc \"y\")]",
@@ -14190,7 +14198,7 @@ suite "spec — node collection families":
     check_eval(nodeFixture &
       "($map_map p (fn [v] (* v 10)))", "{^x 10}")
     check_eval(nodeFixture &
-      "(var out []) (map_for [k v] in p (out .push [k v])) out", "[[x 1]]")
+      "(var out []) (map_for [k v] in p (out .push [k v])) out", "[[\"x\" 1]]")
     check_runtime_error(nodeFixture & "(for v in b nil)", "/.body")
     check_runtime_error(nodeFixture & "($size p)", "/.body")
     check_runtime_error(nodeFixture & "(b .map (fn [x] x))", "/.body")
@@ -14267,7 +14275,7 @@ suite "spec — node collection families":
       "      (map_for [k v] in {^x 1} (out .push [k v])) out)) C) " &
       "(let C1 (make A)) (let C2 (make B)) " &
       "[((C1) .entries) ((C2) .entries)]",
-      "[[[x 1]] [[x 1]]]")
+      "[[[\"x\" 1]] [[\"x\" 1]]]")
 
   test "typed node JSON writes props only when the body has no items":
     check_eval("(type P ^props {^x Int ^y Int?}) " &

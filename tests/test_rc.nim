@@ -1708,5 +1708,33 @@ when defined(geneRcStats):
         "(while (< round 20) " &
         "(for b in boxes (set total (+ total ($size b/value)))) " &
         "(set round (+ round 1))) total") == 0
+
+  suite "rc — weak interned PropMap string keys":
+    test "dynamic PropMap keys are interned while live and reclaimed when dropped":
+      discard run(compileSource("nil"), newGlobalScope())
+      GC_fullCollect()
+      let baseInterned = internedStrCount()
+      let baseLive = liveManaged
+      block:
+        let m = newMap()
+        for i in 0 ..< 200:
+          m.putMapEntry("ephemeral_weak_key_" & $i, newInt(i))
+        check internedStrCount() >= baseInterned + 200
+        # Missing lookups must not insert into the intern table.
+        let scope = newGlobalScope()
+        scope.define("m", m)
+        let missChunk = compileSource("""
+          (repeat i in 50
+            (let miss $"never_inserted_miss_${i}")
+            (m .get miss)
+            ($has_key? m miss)
+            m/%miss)
+        """)
+        let afterInsert = internedStrCount()
+        discard run(missChunk, scope)
+        check internedStrCount() == afterInsert
+      GC_fullCollect()
+      check internedStrCount() == baseInterned
+      check liveManaged == baseLive
 else:
   echo "test_rc: compile with -d:geneRcStats to run leak assertions; skipping."

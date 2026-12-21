@@ -6870,8 +6870,7 @@ const jsonKeyCacheSize = 32
 
 type
   JsonKeyCacheEntry = object
-    text: string
-    id: int32       # key id plus one; 0 marks an empty entry
+    key: Value      # cached interned Str key; nil marks an empty entry
 
   JsonParser = object
     input: string
@@ -6970,9 +6969,9 @@ proc parseJsonString(p: var JsonParser): string =
       s.add c
       inc p.pos
 
-proc parseJsonKeyId(p: var JsonParser): int32 =
-  ## The key id of the object key at `p.pos` (an opening quote), leaving
-  ## `p.pos` after its closing quote.
+proc parseJsonKey(p: var JsonParser): Value =
+  ## The interned Str key of the object key at `p.pos` (an opening quote),
+  ## leaving `p.pos` after its closing quote.
   let keyStart = p.pos + 1
   var keyEnd = keyStart
   while keyEnd < p.input.len:
@@ -6982,20 +6981,21 @@ proc parseJsonKeyId(p: var JsonParser): int32 =
     inc keyEnd
   if keyEnd >= p.input.len or p.input[keyEnd] != '"':
     # Escaped, malformed, or unterminated: the general string path.
-    return propKeyId(parseJsonString(p))
+    return internStr(parseJsonString(p))
   let n = keyEnd - keyStart
   var slot = n
   if n > 0:
     slot = n * 31 + ord(p.input[keyStart]) * 7 + ord(p.input[keyEnd - 1])
   slot = slot and (jsonKeyCacheSize - 1)
   p.pos = keyEnd + 1
-  if p.keyCache[slot].id != 0 and p.keyCache[slot].text.len == n and
-      (n == 0 or equalMem(unsafeAddr p.keyCache[slot].text[0],
-                          unsafeAddr p.input[keyStart], n)):
-    return p.keyCache[slot].id - 1
-  let key = p.input[keyStart ..< keyEnd]
-  result = propKeyId(key)
-  p.keyCache[slot] = JsonKeyCacheEntry(text: key, id: result + 1)
+  if not p.keyCache[slot].key.isNil:
+    let cached = p.keyCache[slot].key.strVal
+    if cached.len == n and
+        (n == 0 or equalMem(unsafeAddr cached[0],
+                            unsafeAddr p.input[keyStart], n)):
+      return p.keyCache[slot].key
+  result = internStr(p.input[keyStart ..< keyEnd])
+  p.keyCache[slot] = JsonKeyCacheEntry(key: result)
 
 proc parseJsonNumber(p: var JsonParser): Value =
   let start = p.pos
@@ -7072,14 +7072,14 @@ proc parseJsonValue(p: var JsonParser, depth: int): Value =
       jsonSkipWs(p)
       if p.pos >= p.input.len or p.input[p.pos] != '"':
         raiseJsonError(p, "expected object key string")
-      let keyId = parseJsonKeyId(p)
+      let key = parseJsonKey(p)
       jsonSkipWs(p)
       if p.pos >= p.input.len or p.input[p.pos] != ':':
         raiseJsonError(p, "expected ':' after object key")
       inc p.pos
-      if p.strict and entries.hasId(keyId):
-        raiseJsonError(p, "duplicate object key " & propKeyText(keyId))
-      entries.putById(keyId, parseJsonValue(p, depth + 1))
+      if p.strict and entries.hasKeyBits(key.bits):
+        raiseJsonError(p, "duplicate object key " & key.strVal)
+      entries.putKey(key, parseJsonValue(p, depth + 1))
       jsonSkipWs(p)
       if p.pos >= p.input.len:
         raiseJsonError(p, "unterminated object")
@@ -7279,8 +7279,8 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
   of vkMap:
     into.add '{'
     var first = true
-    # By key id: the text is read in place instead of copied out per entry.
-    for keyId, item in value.mapEntries.idPairs:
+    # By interned key: the text is read in place instead of copied out per entry.
+    for key, item in value.mapEntries.keyPairs:
       # `^^omit_nil` leaves out every nil-valued key at every depth; list
       # elements are positional, so a nil element is always written as null.
       if omitNil and item.kind == vkNil: continue
@@ -7291,7 +7291,7 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
         into.add '\n'
       first = false
       if indent > 0: jsonIndentInto(into, indent * (depth + 1))
-      jsonEscapeInto(propKeyText(keyId), into)
+      jsonEscapeInto(key.strVal, into)
       into.add ':'
       if indent > 0: into.add ' '
       jsonStringifyInto(item, into, scope, depth + 1, omitNil, indent)
@@ -7313,7 +7313,7 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
     into.add '{'
     var first = true
     let props = projectProps(value)
-    for keyId, item in props.idPairs:
+    for key, item in props.keyPairs:
       if omitNil and item.kind == vkNil: continue
       if not first:
         into.add ','
@@ -7322,7 +7322,7 @@ proc jsonStringifyInto(value: Value, into: var string, scope: Scope,
         into.add '\n'
       first = false
       if indent > 0: jsonIndentInto(into, indent * (depth + 1))
-      jsonEscapeInto(propKeyText(keyId), into)
+      jsonEscapeInto(key.strVal, into)
       into.add ':'
       if indent > 0: into.add ' '
       jsonStringifyInto(item, into, scope, depth + 1, omitNil, indent)
@@ -7728,15 +7728,16 @@ type PathSeg = object
   ## Int and formatted only when an error is raised, because writing or reading
   ## a payload pushes one step per item and almost none of them is ever shown.
   name: string
-  index: int      # empty `name`: >= 0 a list index, <= -2 a prop key id, -1 none
+  key: Value      # interned Str key when non-nil
+  index: int      # empty `name` and nil `key`: >= 0 a list index, -1 none
 
 converter toPathSeg(name: string): PathSeg = PathSeg(name: name, index: -1)
 
 proc pathIndex(index: int): PathSeg {.inline.} =
   PathSeg(name: "", index: index)
 
-proc pathKey(id: int32): PathSeg {.inline.} =
-  PathSeg(name: "", index: -2 - int(id))
+proc pathKey(key: Value): PathSeg {.inline.} =
+  PathSeg(name: "", key: key, index: -1)
 
 type SerdeWriter = object
   sb: string
@@ -7768,11 +7769,10 @@ proc serdePathText(path: seq[PathSeg]): string =
   for step in path:
     if step.name.len > 0:
       parts.add step.name
+    elif not step.key.isNil:
+      parts.add step.key.strVal
     elif step.index >= 0:
       parts.add $step.index
-    elif step.index <= -2:
-      let id = int32(-2 - step.index)
-      parts.add propKeyText(id)
     else:
       parts.add ""
   parts.join("/")
@@ -8987,14 +8987,14 @@ proc serdeDecode(r: var SerdeReader, v: Value, depth: int): Value =
   of vkMap:
     var entries: PropTable
     var changed = false
-    for id, val in v.mapEntries.idPairs:
-      r.path.add pathKey(id)
+    for key, val in v.mapEntries.keyPairs:
+      r.path.add pathKey(key)
       let decoded = serdeDecode(r, val, depth + 1)
       discard r.path.pop()
       if not changed and decoded.bits != val.bits:
         changed = true
         entries = v.mapEntries
-      if changed: entries.putById(id, decoded)
+      if changed: entries.putKey(key, decoded)
     if not changed: return v
     newMap(entries, immutable = v.mapImmutable)
   of vkHashMap:
@@ -9024,14 +9024,14 @@ proc serdeDecode(r: var SerdeReader, v: Value, depth: int): Value =
     let head = serdeDecode(r, v.head, depth + 1)
     discard r.path.pop()
     var props = initPropTable()
-    for id, val in v.props.idPairs:
-      r.path.add pathKey(id)
-      props.putById(id, serdeDecode(r, val, depth + 1))
+    for key, val in v.props.keyPairs:
+      r.path.add pathKey(key)
+      props.putKey(key, serdeDecode(r, val, depth + 1))
       discard r.path.pop()
     var meta = initPropTable()
-    for id, val in v.meta.idPairs:
-      r.path.add pathKey(id)
-      meta.putById(id, serdeDecode(r, val, depth + 1))
+    for key, val in v.meta.keyPairs:
+      r.path.add pathKey(key)
+      meta.putKey(key, serdeDecode(r, val, depth + 1))
       discard r.path.pop()
     var children: seq[Value]
     for i, it in v.body:

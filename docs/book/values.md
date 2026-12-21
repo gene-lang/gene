@@ -158,8 +158,7 @@ A symbol (`Sym`) is a name used as a value. `(quote ready)` makes one, and
 ```
 
 > **Watch out:** a symbol never equals a string: `(== (quote a) "a")` is
-> `false`. Iterating over a Map gives its keys as symbols, so convert with
-> `$to_str` before comparing a key with a string.
+> `false`.
 
 ## Booleans and truthiness
 

@@ -46,7 +46,7 @@ allocates `n` packed zero bytes.
 
 ## Maps
 
-A property map, `{^name "Ada"}`, has symbols for keys. A general Map,
+A property map, `{^name "Ada"}`, has string (`Str`) keys. A general Map,
 `{{"red" : 1 2 : "two"}}`, takes keys of any type. Both answer the same
 messages:
 
@@ -60,14 +60,9 @@ messages:
 - `get` reads a key and `set` writes one (`put` is the older name for the
   same message). `delete` removes a key and returns the removed value.
 - `assoc` and `dissoc` return a new Map and leave the original alone.
-- A property map takes its key as a string or a symbol.
+- A property map takes and yields `Str` keys (a general Map takes keys of
+  any type).
 - `$has_key?` tells a stored `nil` from a missing key.
-
-> **Watch out:** a property map's keys are symbols, and a symbol never
-> equals a string. When you iterate over a Map, convert a key with
-> `$to_str` before comparing it with a string. A path segment is the
-> exception: it compares by text, so `m/name` and `(Path "name")` read the
-> same key ([Names, bindings, and paths](names.md)).
 
 ## Two families of operations
 
@@ -128,7 +123,7 @@ function of the value:
  ($map_map scores (fn [score] (* score 10)))
  ($map_filter scores (fn [score] (> score 8)))
  ($into ($to_pairs_stream scores) [])]
-# [["Ada: 7" "Grace: 9"] {^Ada 70 ^Grace 90} {^Grace 9} [[Ada 7] [Grace 9]]]
+# [["Ada: 7" "Grace: 9"] {^Ada 70 ^Grace 90} {^Grace 9} [["Ada" 7] ["Grace" 9]]]
 ```
 
 Like `for`, `map_for` is a statement whose value is `nil`, so collect results

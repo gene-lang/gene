@@ -18,7 +18,7 @@
   (if (|| (!= ($size ($body raw)) 0) (!= ($map_size props) ($size keys)))
     (bad ($to_str "unexpected fields on " tag)))
   (for key in keys
-    (if (! ($has_key? props ($to_sym key))) (bad ($to_str "missing field ^" key " on " tag))))
+    (if (! ($has_key? props key)) (bad ($to_str "missing field ^" key " on " tag))))
   props)
 
 (fn validate_inductive_form [raw] : Map

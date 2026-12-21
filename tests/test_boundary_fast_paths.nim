@@ -190,12 +190,14 @@ suite "field writes by key id":
     (let p (P ^x 1 ^y 2.0 ^tags ["a"] ^any nil))
     """
 
-  test "writes through a path, put with a string, and put with a symbol":
+  test "writes through a path and put with a string (rejecting a symbol)":
     fastCk fieldPrelude & """
       (set p/x 5) (set p/y 1.5) (set p/name "n") (set p/any [1 2])
-      (let a (p .put "x" 7)) (let b (p .put (quote x) 8)) (let c (set p/x 9))
-      [a b c p]""",
-      """[7 8 9 ((type P) ^x 9 ^y 1.5 ^tags ["a"] ^any [1 2] ^name "n")]"""
+      (let a (p .put "x" 7))
+      (let err (try (p .put (quote x) 8) catch Fault $err/.message))
+      (let c (set p/x 9))
+      [a err c p]""",
+      """[7 "Node/put expects a Str key, got Sym" 9 ((type P) ^x 9 ^y 1.5 ^tags ["a"] ^any [1 2] ^name "n")]"""
 
   test "a value the field rejects, and a field that does not exist":
     fastCk fieldPrelude & """

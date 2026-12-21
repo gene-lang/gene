@@ -290,7 +290,6 @@ proc pathSegmentNeedsWriteEngine(seg: Value): bool =
   case seg.kind
   of vkInt, vkFloat: false
   of vkString: seg.strVal.isSpecialPathText
-  of vkSymbol: seg.symVal.isSpecialPathText
   else: true
 
 proc runSetPathThroughEngine(stack: var seq[Value], baseIndex,

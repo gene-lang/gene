@@ -4790,7 +4790,7 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
         not (pairParts[1].kind == vkSymbol and
              pairParts[1].symVal.endsWith("...")) and
         not (pairParts[1].kind == vkNode and pairParts[1].head.isSym("...")):
-      let keyType = if iterable.typ.kind == wtkPropMap: webType(wtkSym)
+      let keyType = if iterable.typ.kind == wtkPropMap: webType(wtkStr)
                     else: iterable.typ.params[0]
       let valueType = if iterable.typ.kind == wtkPropMap: webType(wtkAny)
                       else: iterable.typ.params[1]
@@ -9019,7 +9019,7 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("function $gene_prop_pairs(value" & dynamic & ")" & dynamic & " {")
     inc emitter.indent
     emitter.line("const keys = value[$gene_prop_order] ?? Object.keys(value);")
-    emitter.line("return keys.filter((key" & dynamic & ") => Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined).map((key" & dynamic & ") => [Symbol.for(key), value[key]]);")
+    emitter.line("return keys.filter((key" & dynamic & ") => Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined).map((key" & dynamic & ") => [key, value[key]]);")
     dec emitter.indent
     emitter.line("}")
     emitter.line()
@@ -9307,7 +9307,7 @@ proc emitModule(module: WebModule, typescript: bool,
           (if typescript: ": Array<[any, any]>" else: "") &
           " = []; for (const [key, item] of source) { const mapped = mapValue(item); if (mapped !== undefined && !(dropNil && mapped === null)) entries.push([key, mapped]); } return new GeneMap(entries); }")
       if moduleUsesTypeKind(module, wtkPropMap) or moduleExprUsesTypeKind(module, wtkPropMap):
-        emitter.line("if (!source?.has_next) { const entries" & anyType & " = []; for (const [key, item] of $gene_prop_pairs(source)) { const mapped = mapValue(item); if (mapped !== undefined && !(dropNil && mapped === null)) entries.push([Symbol.keyFor(key), mapped]); } const result = $gene_prop_map(entries); return Object.isFrozen(source) ? Object.freeze(result) : result; }")
+        emitter.line("if (!source?.has_next) { const entries" & anyType & " = []; for (const [key, item] of $gene_prop_pairs(source)) { const mapped = mapValue(item); if (mapped !== undefined && !(dropNil && mapped === null)) entries.push([key, mapped]); } const result = $gene_prop_map(entries); return Object.isFrozen(source) ? Object.freeze(result) : result; }")
       emitter.line("function* mapped() { while (source.has_next()) { const mapped = mapValue(source.next()); if (mapped === undefined || (dropNil && mapped === null)) continue; yield mapped; } } return new GeneStream(mapped(), source);")
       dec emitter.indent
       emitter.line("}")
@@ -10052,7 +10052,7 @@ proc emitModule(module: WebModule, typescript: bool,
     # JavaScript property semantics.
     emitter.line("if (value == null) return undefined;")
     emitter.line("if (typeof key === \"bigint\") key = Number(key);")
-    emitter.line("if (value[$gene_prop_order]) { if (typeof key === \"number\") $gene_path_fault(value, key, true); key = typeof key === \"symbol\" ? Symbol.keyFor(key) ?? key.description : String(key); return Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined; }")
+    emitter.line("if (value[$gene_prop_order]) { if (typeof key === \"number\") $gene_path_fault(value, key, true); if (typeof key !== \"string\") throw new $gene_runtime_type_error(\"Map/get expects a Str key\"); return Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined; }")
     emitter.line("if (value?.$gene_map === true) { if (typeof key === \"number\") $gene_path_fault(value, key, true); return value.get(key); }")
     let streamTest = if needsStream: "value instanceof GeneStream || " else: ""
     emitter.line("if (" & streamTest & "typeof value === \"string\" || typeof value === \"number\" || typeof value === \"bigint\" || typeof value === \"boolean\" || typeof value === \"symbol\" || (Array.isArray(value) && typeof key !== \"number\" && !/^-?\\d+$/.test(String(key)))) $gene_path_fault(value, key, typeof key === \"number\");")
@@ -10067,8 +10067,8 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("if (Array.isArray(value?.$gene_body) && typeof key === \"number\") return $gene_at(value.$gene_body, key);")
     emitter.line("if (typeof key === \"number\" && (Array.isArray(value) || ArrayBuffer.isView(value))) return $gene_at(value, key);")
     # A name segment on a node reads a prop, never the node's anatomy.
-    emitter.line("if ($gene_is_node(value)) { key = typeof key === \"symbol\" ? Symbol.keyFor(key) ?? key.description : String(key); return Object.prototype.hasOwnProperty.call(value.props, key) ? value.props[key] : undefined; }")
-    emitter.line("if (value[Symbol.for(\"gene.record\")] === true) { key = typeof key === \"symbol\" ? Symbol.keyFor(key) ?? key.description : String(key); if (Object.prototype.propertyIsEnumerable.call(value, key)) return value[key]; const type = value.constructor; if (type.$gene_fields?.has(key) || type.$gene_error === true) return undefined; $gene_path_fault(value, key, false); }")
+    emitter.line("if ($gene_is_node(value)) { if (typeof key !== \"string\") $gene_path_fault(value, key, false); return Object.prototype.hasOwnProperty.call(value.props, key) ? value.props[key] : undefined; }")
+    emitter.line("if (value[Symbol.for(\"gene.record\")] === true) { if (typeof key !== \"string\") $gene_path_fault(value, key, false); if (Object.prototype.propertyIsEnumerable.call(value, key)) return value[key]; const type = value.constructor; if (type.$gene_fields?.has(key) || type.$gene_error === true) return undefined; $gene_path_fault(value, key, false); }")
     emitter.line("if (typeof key === \"string\" && !(key in Object(value))) { const camel = key.replace(/_([a-z])/g, (_, ch) => ch.toUpperCase()); if (camel in Object(value)) key = camel; }")
     emitter.line("return value[key];")
     dec emitter.indent
@@ -10086,7 +10086,7 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("if (value == null) throw new $gene_runtime_type_error(\"cannot mutate an absent value\");")
     emitter.line("if (Object.isFrozen(value)) throw new $gene_runtime_type_error(\"cannot mutate a frozen value\");")
     emitter.line("if (value?.$gene_map === true) { const had = value.has(key); const old = had ? value.get(key) : null; if (had) value.delete(key); return old; }")
-    emitter.line("key = typeof key === \"symbol\" ? Symbol.keyFor(key) ?? key.description : String(key);")
+    emitter.line("if (typeof key !== \"string\") throw new $gene_runtime_type_error(\"Map/delete expects a Str key\");")
     emitter.line("if (!Object.prototype.hasOwnProperty.call(value, key)) return null;")
     emitter.line("const old = value[key]; delete value[key];")
     emitter.line("if (value[$gene_prop_order]) { const at = value[$gene_prop_order].indexOf(key); if (at >= 0) value[$gene_prop_order].splice(at, 1); }")
@@ -10099,7 +10099,7 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("if (next === undefined) next = null;")
     emitter.line("if (value == null) throw new $gene_runtime_type_error(\"cannot mutate an absent value\");")
     emitter.line("if (Object.isFrozen(value)) throw new $gene_runtime_type_error(\"cannot mutate a frozen value\");")
-    emitter.line("if (value[$gene_prop_order]) { key = typeof key === \"symbol\" ? Symbol.keyFor(key) ?? key.description : String(key); const order = value[$gene_prop_order]; const at = order.indexOf(key); if (next === undefined) { delete value[key]; if (at >= 0) order.splice(at, 1); } else { if (at < 0) order.push(key); Object.defineProperty(value, key, { value: next, enumerable: true, writable: true, configurable: true }); } return next; }")
+    emitter.line("if (value[$gene_prop_order]) { if (typeof key !== \"string\") throw new $gene_runtime_type_error(\"Map/set expects a Str key\"); const order = value[$gene_prop_order]; const at = order.indexOf(key); if (next === undefined) { delete value[key]; if (at >= 0) order.splice(at, 1); } else { if (at < 0) order.push(key); Object.defineProperty(value, key, { value: next, enumerable: true, writable: true, configurable: true }); } return next; }")
     emitter.line("if (typeof key === \"bigint\") key = Number(key);")
     emitter.line("if (value?.$gene_map === true) throw new $gene_runtime_type_error(\"cannot mutate an immutable Map\");")
     # A negative index is resolved against the length *before* anything else

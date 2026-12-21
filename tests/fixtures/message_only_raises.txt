@@ -371,8 +371,8 @@ src/gene/compiler.nim	set cannot assign through a message segment
 src/gene/compiler.nim	set path assignment requires a path
 src/gene/compiler.nim	set path assignment requires a path
 src/gene/compiler.nim	set path assignment requires one glued path and a value
-src/gene/compiler.nim	set path segment must be a Sym, Str, or Int
-src/gene/compiler.nim	set path segment must be a Sym, Str, or Int
+src/gene/compiler.nim	set path segment must be a Str or Int
+src/gene/compiler.nim	set path segment must be a Str or Int
 src/gene/compiler.nim	set requires a name or path and a value
 src/gene/compiler.nim	set requires exactly a target and a value
 src/gene/compiler.nim	set requires exactly a target and a value
@@ -1353,6 +1353,9 @@ src/gene/vm.nim	<expr name & " expects a Regex")>
 src/gene/vm.nim	<expr name & " expects a ReplyTo")>
 src/gene/vm.nim	<expr name & " expects a SandboxGeneration")>
 src/gene/vm.nim	<expr name & " expects a SandboxTransaction")>
+src/gene/vm.nim	<expr name & " expects a Str key, got " & declarationKind(segment)>
+src/gene/vm.nim	<expr name & " expects a Str key, got " & declarationKind(segment)>
+src/gene/vm.nim	<expr name & " expects a Str key, got " & declarationKind(segment)>
 src/gene/vm.nim	<expr name & " expects a Str")>
 src/gene/vm.nim	<expr name & " expects a Str")>
 src/gene/vm.nim	<expr name & " expects a Str")>
@@ -1365,9 +1368,7 @@ src/gene/vm.nim	<expr name & " expects a Timezone")>
 src/gene/vm.nim	<expr name & " expects a device/Buffer")>
 src/gene/vm.nim	<expr name & " expects a non-empty Path")>
 src/gene/vm.nim	<expr name & " expects a positive Int")>
-src/gene/vm.nim	<expr name & " expects a symbol/string path segment, got " & $segm>
-src/gene/vm.nim	<expr name & " expects a symbol/string path segment, got " & $segm>
-src/gene/vm.nim	<expr name & " expects a symbol/string path segment, got " & $segm>
+src/gene/vm.nim	<expr name & " expects a symbol/string name, got " & $segment.kind>
 src/gene/vm.nim	<expr name & " expects a type expression or C ABI descriptor")>
 src/gene/vm.nim	<expr name & " expects an ActorRef")>
 src/gene/vm.nim	<expr name & " expects an AtomicCell")>
@@ -1434,8 +1435,8 @@ src/gene/vm.nim	<expr prefix & $restBody & " body item(s), got " & $bodyLen)>
 src/gene/vm.nim	<expr required & " is required to mutate " & typ.typeName)>
 src/gene/vm.nim	<expr typ.typeName & " has no field '" & key & "'")>
 src/gene/vm.nim	<expr typ.typeName & " has no field '" & key & "'")>
-src/gene/vm.nim	<expr typ.typeName & " has no field '" & propKeyText(keyId) & "'")>
-src/gene/vm.nim	<expr typeName & " has no field '" & propKeyText(id) & "'")>
+src/gene/vm.nim	<expr typ.typeName & " has no field '" & key.strVal & "'")>
+src/gene/vm.nim	<expr typeName & " has no field '" & key.strVal & "'")>
 src/gene/vm.nim	<expr typeName & " type is unavailable")>
 src/gene/vm.nim	<expr variant.enumVariantEnum.typeName & "/" & variant.enumVariant>
 src/gene/vm.nim	<expr variant.enumVariantEnum.typeName & "/" & variant.enumVariant>
@@ -1514,13 +1515,13 @@ src/gene/vm.nim	MutableListLike requires ListLike for '
 src/gene/vm.nim	MutableMapLike requires MapLike for '
 src/gene/vm.nim	Namespace/lookup expects 2 arguments, got 
 src/gene/vm.nim	Node/assoc expects 3 arguments, got 
-src/gene/vm.nim	Node/assoc expects a Sym, Str, or Int key, got 
+src/gene/vm.nim	Node/assoc expects a Str or Int key, got 
 src/gene/vm.nim	Node/delete expects 2 arguments, got 
 src/gene/vm.nim	Node/dissoc cannot remove a node body element
 src/gene/vm.nim	Node/dissoc expects 2 arguments, got 
-src/gene/vm.nim	Node/dissoc expects a Sym, Str, or Int key, got 
+src/gene/vm.nim	Node/dissoc expects a Str or Int key, got 
 src/gene/vm.nim	Node/get expects 2 arguments, got 
-src/gene/vm.nim	Node/get expects a Sym, Str, or Int key, got 
+src/gene/vm.nim	Node/get expects a Str or Int key, got 
 src/gene/vm.nim	Node/push expects 2 arguments, got 
 src/gene/vm.nim	Node/push expects 2 arguments, got 
 src/gene/vm.nim	Node/put expects 3 arguments, got 
@@ -2026,7 +2027,7 @@ src/gene/vm.nim	set index must be an Int or Float
 src/gene/vm.nim	set index out of range: 
 src/gene/vm.nim	set of undefined symbol: 
 src/gene/vm.nim	set of undefined symbol: 
-src/gene/vm.nim	set path segment must be a Sym, Str, or Int (or integral Float)
+src/gene/vm.nim	set path segment must be a Str or Int (or integral Float)
 src/gene/vm.nim	set takes an index, not a name
 src/gene/vm.nim	set the error checking mode before compiling modules
 src/gene/vm.nim	size expects a list-like value, got 

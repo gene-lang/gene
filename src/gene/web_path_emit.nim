@@ -45,7 +45,7 @@ proc plainPathOperand(part: WebExpr): WebExpr =
   if part.kind == wekInt or (part.kind == wekStr and not part.text.isSpecialPathText):
     return part
   if part.kind == wekPathOp and part.text == "splice" and
-      part.children[0].typ.kind in {wtkInt, wtkStr, wtkSym}:
+      part.children[0].typ.kind in {wtkInt, wtkStr}:
     return part.children[0]
 
 proc emitPlainPath(emitter: var WebEmitter, expr: WebExpr): string =

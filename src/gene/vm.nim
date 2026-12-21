@@ -115,23 +115,6 @@ type
     finishDraft*: proc() {.closure.}
     recordSubmission*: ReplWrite
 
-# Pre-interned PropTable key ids for the computed Node projection names on
-# the selector hot path (design §5 static lookup). Interned lazily on first
-# use: module-init-time interning crashes under Emscripten (wasm32) where
-# NimMain's global-init ordering interacts badly with the table allocator.
-var
-  nodeHeadKeyId = int32(-2)
-  nodePropsKeyId = int32(-2)
-  nodeBodyKeyId = int32(-2)
-  nodeMetaKeyId = int32(-2)
-
-proc ensureNodeProjectionKeyIds() {.inline.} =
-  if nodeHeadKeyId == -2:
-    nodeHeadKeyId = propKeyId("head")
-    nodePropsKeyId = propKeyId("props")
-    nodeBodyKeyId = propKeyId("body")
-    nodeMetaKeyId = propKeyId("meta")
-
 when defined(posix) and not defined(emscripten) and not defined(geneWasm):
   import std/volatile
 
@@ -2883,9 +2866,10 @@ proc biPathConstruct(args: openArray[Value], call: ptr NativeCall): Value {.nimc
         else:
           parts.add message
         continue
-    # A Symbol and a Str with the same text are the same segment, so a Path
-    # built from either is equal and prints alike (path-design.md §5.2).
-    parts.add (if part.kind == vkSymbol: newStr(part.symVal) else: part)
+    if part.kind == vkString and not part.strVal.isSpecialPathText:
+      parts.add internStrValue(part)
+    else:
+      parts.add part
   validatePathSegments(parts)
   newNode(newSym("Path"), props = props, body = parts)
 
@@ -3125,9 +3109,9 @@ proc findHashMapEntry(map, key: Value, h: Hash): int
 
 proc semanticPropsEqual(left, right: PropTable): bool =
   if left.len != right.len: return false
-  for id, value in left.idPairs:
+  for key, value in left.keyPairs:
     var other: Value
-    if not right.tryGetById(id, other) or not semanticEqual(value, other):
+    if not right.tryGetByKeyBits(key.bits, other) or not semanticEqual(value, other):
       return false
   true
 
@@ -3315,8 +3299,8 @@ proc semanticHash(value: Value): Hash =
     for item in value.listItems: h = h !& semanticHash(item)
   of vkMap:
     var acc: Hash = 0
-    for id, item in value.mapEntries.idPairs:
-      acc = acc xor (hashes.hash(id) !& semanticHash(item))
+    for key, item in value.mapEntries.keyPairs:
+      acc = acc xor (key.internedStrHash !& semanticHash(item))
     h = h !& acc
   of vkSet:
     beginKeyOperation(value)
@@ -3335,8 +3319,8 @@ proc semanticHash(value: Value): Hash =
     h = h !& semanticHash(value.head)
     for item in value.body: h = h !& semanticHash(item)
     var acc: Hash = 0
-    for id, item in value.props.idPairs:
-      acc = acc xor (hashes.hash(id) !& semanticHash(item))
+    for key, item in value.props.keyPairs:
+      acc = acc xor (key.internedStrHash !& semanticHash(item))
     h = h !& acc
   of vkPipeline:
     h = h !& semanticHash(value.pipelineInitial)
@@ -3345,8 +3329,8 @@ proc semanticHash(value: Value): Hash =
       h = h !& semanticHash(stage.head)
       for item in stage.body: h = h !& semanticHash(item)
       var acc: Hash = 0
-      for id, item in stage.props.idPairs:
-        acc = acc xor (hashes.hash(id) !& semanticHash(item))
+      for key, item in stage.props.keyPairs:
+        acc = acc xor (key.internedStrHash !& semanticHash(item))
       h = h !& acc
   else:
     return equality.hash(value)
@@ -3712,14 +3696,14 @@ proc tryDenseFieldSort(source, keyFn: Value, scope: Scope): Value =
       (scope != nil and scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0) or
       currentEventLane() != currentScheduler().rootLane:
     return NIL
-  let id = plainPathKeyId(keyFn)
-  if id < 0: return NIL
+  let keyBits = plainPathKeyBits(keyFn)
+  if keyBits == 0'u64: return NIL
   var keys = newSeq[int64](size)
   var lowest = high(int64)
   var highest = low(int64)
   for i, row in source.listItems:
     if not row.isPropMap: return NIL
-    let key = row.mapEntries.getOrDefaultById(id, NIL)
+    let key = row.mapEntries.getOrDefaultByKeyBits(keyBits, NIL)
     if not key.isSmallInt: return NIL
     keys[i] = key.smallIntVal
     lowest = min(lowest, keys[i])
@@ -6215,8 +6199,8 @@ proc biToPairsStream(args: openArray[Value], call: ptr NativeCall): Value {.nimc
   var pairs: seq[Value]
   case resolved.source.kind
   of vkMap:
-    for key, value in resolved.source.mapEntries:
-      pairs.add newList(@[newSym(key), value])
+    for key, value in resolved.source.mapEntries.keyPairs:
+      pairs.add newList(@[key, value])
   of vkHashMap:
     for entry in resolved.source.hashMapEntries:
       pairs.add newList(@[entry.key, entry.val])
@@ -6286,21 +6270,21 @@ proc copyItems(items: openArray[Value]): seq[Value] =
 
 proc copyEntries(entries: PropTable): PropTable =
   result = initPropTable()
-  for key, val in entries:
-    result[key] = val
+  for key, val in entries.keyPairs:
+    result.putKey(key, val)
 
 proc freezeValue(value: Value): Value
 proc thawValue(value: Value): Value
 
 proc freezeEntries(entries: PropTable): PropTable =
   result = initPropTable()
-  for key, val in entries:
-    result[key] = freezeValue(val)
+  for key, val in entries.keyPairs:
+    result.putKey(key, freezeValue(val))
 
 proc thawEntries(entries: PropTable): PropTable =
   result = initPropTable()
-  for key, val in entries:
-    result[key] = thawValue(val)
+  for key, val in entries.keyPairs:
+    result.putKey(key, thawValue(val))
 
 proc freezeRejectName(value: Value): string =
   case value.kind
@@ -6521,7 +6505,9 @@ proc biSelectorKey(args: openArray[Value]): Value {.nimcall.} =
   requireOne("key", args)
   newNode(newSym("selector_key"), body = @[args[0]])
 
-proc keySegment(name: string, segment: Value): string =
+proc declarationKind*(value: Value): string
+
+proc nameSegment(name: string, segment: Value): string =
   case segment.kind
   of vkSymbol:
     segment.symVal
@@ -6529,31 +6515,31 @@ proc keySegment(name: string, segment: Value): string =
     segment.strVal
   else:
     raise newException(GeneError,
-      name & " expects a symbol/string path segment, got " & $segment.kind)
+      name & " expects a symbol/string name, got " & $segment.kind)
 
-proc keySegmentId(name: string, segment: Value): int32 =
-  ## `keySegment` as a PropTable key id, interning the text. No string is
-  ## copied, and a Str remembers its id.
-  case segment.kind
-  of vkSymbol:
-    segment.symbolId
-  of vkString:
-    segment.strKeyId
+proc keySegment(name: string, segment: Value): string =
+  if segment.kind == vkString:
+    segment.strVal
   else:
     raise newException(GeneError,
-      name & " expects a symbol/string path segment, got " & $segment.kind)
+      name & " expects a Str key, got " & declarationKind(segment))
 
-proc keySegmentLookupId(name: string, segment: Value): int32 =
-  ## `keySegmentId` for a read: -1 when the text was never interned, which is
-  ## a miss for every PropTable and must not grow the intern table.
-  case segment.kind
-  of vkSymbol:
-    segment.symbolId
-  of vkString:
-    segment.strLookupKeyId
+proc keySegmentInterned(name: string, segment: Value): Value =
+  ## `keySegment` as a canonical interned Str Value for PropTable writes.
+  if segment.kind == vkString:
+    internStrValue(segment)
   else:
     raise newException(GeneError,
-      name & " expects a symbol/string path segment, got " & $segment.kind)
+      name & " expects a Str key, got " & declarationKind(segment))
+
+proc keySegmentLookup(name: string, segment: Value): Value =
+  ## `keySegment` for a read: NIL when the text is not currently interned,
+  ## which is a miss for every PropTable and must not grow the intern table.
+  if segment.kind == vkString:
+    lookupInternedStrValue(segment)
+  else:
+    raise newException(GeneError,
+      name & " expects a Str key, got " & declarationKind(segment))
 
 proc sortedBindingNames(scope: Scope): seq[string] =
   scope.materializeMirroredVars()
@@ -6682,7 +6668,7 @@ proc biNamespaceLookup(args: openArray[Value]): Value {.nimcall.} =
   requireNamespace("Namespace/lookup", args[0])
   args[0].nsScope.materializeMirroredVars()
   let found = args[0].nsScope.vars.getOrDefault(
-    keySegment("Namespace/lookup", args[1]), MISSING)
+    nameSegment("Namespace/lookup", args[1]), MISSING)
   if found.isMissing: NIL else: found
 
 proc biNamespaceDeclarations(args: openArray[Value]): Value {.nimcall.} =
@@ -7183,8 +7169,8 @@ proc mapKeysOrValues(args: openArray[Value], call: ptr NativeCall,
   case source.kind
   of vkMap:
     items = newSeqOfCap[Value](source.mapEntries.len)
-    for key, value in source.mapEntries:
-      items.add(if keys: newStr(key) else: value)
+    for key, value in source.mapEntries.keyPairs:
+      items.add(if keys: key else: value)
   of vkHashMap:
     items = newSeqOfCap[Value](source.hashMapEntries.len)
     for entry in source.hashMapEntries:
@@ -7442,9 +7428,9 @@ proc biInto(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
     for pair in items:
       if pair.kind != vkList or pair.listItems.len != 2:
         raise newException(GeneError, "into Map expects [key value] stream items")
-      let key = keySegment("into", pair.listItems[0])
+      let key = keySegmentInterned("into", pair.listItems[0])
       let val = pair.listItems[1]
-      entries[key] = val
+      entries.putKey(key, val)
     result = newMap(entries, args[1].mapImmutable)
   else:
     raise newException(GeneError, "into expects a List or Map target")
@@ -7534,20 +7520,22 @@ proc tryPlainPath(root: Value, segments: openArray[Value],
   for segment in segments:
     let parent {.cursor.} = cast[ptr Value](addr bits)[]
     if parent.isPropMap:
-      var key: int32
+      var held = NIL
+      var keyBits: uint64
       when compiled:
-        if not segment.isSymbolValue: return MISSING
-        key = segment.symbolId
+        if not segment.isInternedStr: return MISSING
+        keyBits = segment.bits
       else:
         if segment.isStrValue and not segment.strVal.isSpecialPathText:
-          key = segment.strLookupKeyId
-        elif segment.isSymbolValue and not segment.symVal.isSpecialPathText:
-          key = segment.symbolId
+          if segment.isInternedStr:
+            keyBits = segment.bits
+          else:
+            held = lookupInternedStr(segment.strVal)
+            if held.kind == vkNil: return MISSING
+            keyBits = held.bits
         else:
           return MISSING
-        if key < 0:
-          return MISSING
-      bits = parent.mapEntries.valueBitsById(key, MISSING.bits)
+      bits = parent.mapEntries.valueBitsByKeyBits(keyBits, MISSING.bits)
     elif segment.isSmallInt and parent.kind == vkList:
       bits = listIndexBits(parent, segment)
     else:
@@ -7772,7 +7760,7 @@ proc selectorPath(name: string, path: Value): seq[Value] =
     raise newException(GeneError, name & " expects a non-empty Path")
   for segment in path.body:
     case segment.kind
-    of vkInt, vkSymbol, vkString:
+    of vkInt, vkString:
       if segment.kind == vkString and
           (segment.strVal.startsWith(".") or segment.strVal.startsWith("?.")):
         raise newException(GeneError,
@@ -7794,7 +7782,7 @@ proc readUpdateChild(name: string, target, segment: Value): Value =
     case segment.kind
     of vkInt:
       readIndex(target.body, requireInt64(name, segment))
-    of vkSymbol, vkString:
+    of vkString:
       let key = keySegment(name, segment)
       if target.props.hasKey(key):
         target.props[key]
@@ -7850,11 +7838,11 @@ proc validateTypedNodeParts(typ: Value, props: var PropTable,
   let fallbackScope = typ.typeScope
   for f in fields:
     var stored: Value
-    if props.tryGetById(f.nameId, stored):
+    if props.tryGetByKeyBits(f.nameKey.bits, stored):
       let fieldScope = f.typeFieldScope(fallbackScope)
-      props.putById(f.nameId,
-                    adaptFieldBoundary(typeName, f.name,
-                                       f.typeExpr, stored, fieldScope))
+      props.putKey(f.nameKey,
+                   adaptFieldBoundary(typeName, f.name,
+                                      f.typeExpr, stored, fieldScope))
     elif not f.optional:
       case mode
       of tnvmMutation:
@@ -7868,15 +7856,15 @@ proc validateTypedNodeParts(typ: Value, props: var PropTable,
         raise newException(GeneError,
           "newWrapper for " & typeName & " is missing required field '" &
           f.name & "'")
-  for id, _ in props.idPairs:
+  for key, _ in props.keyPairs:
     var known = false
     for f in fields:
-      if f.nameId == id:
+      if f.nameKey.bits == key.bits:
         known = true
         break
     if not known:
       raise newException(GeneError,
-        typeName & " has no field '" & propKeyText(id) & "'")
+        typeName & " has no field '" & key.strVal & "'")
 
   let bodyFields = typ.typeBodyFields
   let bodyLen = body.len
@@ -8023,11 +8011,10 @@ proc writeUpdateChild(name: string, target, segment, value: Value,
   case target.kind
   of vkMap:
     var entries = copyEntries(target.mapEntries)
-    let key = keySegment(name, segment)
     if remove:
-      entries.del(key)
+      entries.del(keySegment(name, segment))
     else:
-      entries[key] = value
+      entries.putKey(keySegmentInterned(name, segment), value)
     newMap(entries, target.mapImmutable)
   of vkList:
     if segment.kind != vkInt:
@@ -8047,7 +8034,7 @@ proc writeUpdateChild(name: string, target, segment, value: Value,
       if remove:
         raise newException(GeneError, name & " cannot remove a node body element")
       body[updateIndex(name, body.len, requireInt64(name, segment))] = value
-    of vkSymbol, vkString:
+    of vkString:
       let key = keySegment(name, segment)
       if target.props.hasKey(key) or key notin ["head", "props", "body", "meta"]:
         if remove:
@@ -8355,15 +8342,12 @@ proc biMapPutBang(args: openArray[Value]): Value {.nimcall.} =
   requirePropMap("Map/put", args[0])
   rejectCallerEnvEscape("Map/put", args[2])
   let stored = strengthenStoredValue(args[2])
-  args[0].putMapEntryById(keySegmentId("Map/put", args[1]), stored)
+  args[0].putMapEntryByKey(keySegmentInterned("Map/put", args[1]), stored)
   noteFunctionStore(args[0], stored)
   stored
 
 proc biToSym(args: openArray[Value]): Value {.nimcall.} =
   ## The inverse of `to_str` for names, so `Str` and `Sym` convert both ways.
-  ## Map iteration yields symbols while `get`/`put`/`delete` accept either, and
-  ## `==` does not convert — so code that compares an iterated key against a
-  ## string needs one of these two conversions to be available.
   requireOne("to_sym", args)
   case args[0].kind
   of vkSymbol:
@@ -8432,11 +8416,6 @@ proc biMapDeleteBang(args: openArray[Value]): Value {.nimcall.} =
   ## when the key was absent. Use `$has_key?` first to tell an absent key from a
   ## stored nil.
   ##
-  ## The key may be a symbol or a string: `keySegment` converts before
-  ## comparing, which is the same normalization `get` and `put` already use.
-  ## Map iteration yields symbols while these take either, so
-  ## `(m .delete k)` works directly on an iterated key.
-  ##
   ## Mutating, like `put`: an immutable Map refuses it even when the key is
   ## absent. `dissoc` is the persistent form.
   if args.len != 2:
@@ -8453,8 +8432,7 @@ proc biMapAssoc(args: openArray[Value]): Value {.nimcall.} =
   case args[0].kind
   of vkMap:
     var entries = copyEntries(args[0].mapEntries)
-    let key = keySegment("Map/assoc", args[1])
-    entries[key] = args[2]
+    entries.putKey(keySegmentInterned("Map/assoc", args[1]), args[2])
     newMap(entries, args[0].mapImmutable)
   of vkHashMap:
     beginKeyOperation(args[0])
@@ -8492,9 +8470,12 @@ proc biMapGet(args: openArray[Value]): Value {.nimcall.} =
   requireMap("Map/get", args[0])
   case args[0].kind
   of vkMap:
-    let keyId = keySegmentLookupId("Map/get", args[1])
-    if keyId < 0: NIL
-    else: args[0].mapEntries.getOrDefaultById(keyId, NIL)
+    if args[1].isInternedStr:
+      args[0].mapEntries.getOrDefaultByKeyBits(args[1].bits, NIL)
+    else:
+      let key = keySegmentLookup("Map/get", args[1])
+      if key.kind == vkNil: NIL
+      else: args[0].mapEntries.getOrDefaultByKeyBits(key.bits, NIL)
   of vkHashMap:
     beginKeyOperation(args[0])
     defer: endKeyOperation()
@@ -8510,8 +8491,11 @@ proc biHasKey(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
       "has_key? expects 2 arguments, got " & $args.len)
   case args[0].kind
   of vkMap:
-    let keyId = keySegmentLookupId("has_key?", args[1])
-    newBool(keyId >= 0 and args[0].mapEntries.hasId(keyId))
+    if args[1].isInternedStr:
+      newBool(args[0].mapEntries.hasKeyBits(args[1].bits))
+    else:
+      let key = keySegmentLookup("has_key?", args[1])
+      newBool(key.kind != vkNil and args[0].mapEntries.hasKeyBits(key.bits))
   of vkHashMap:
     beginKeyOperation(args[0])
     defer: endKeyOperation()
@@ -8767,22 +8751,22 @@ proc biRegexSplit(args: openArray[Value]): Value {.nimcall.} =
       items.add newStr(part)
     newList(items)
 
-proc setCheckedNodeProp(node: Value, keyId: int32, value: Value): Value =
-  ## The checked writer of one prop, by key id. On a typed node the key must
-  ## name a declared field and the value passes that field's boundary. The
-  ## schema is read in place: copying the field list allocated every field's
-  ## name on each write. A value its annotation needs no boundary work for
-  ## (`bareScalarSatisfied`, or no annotation) is stored as it is, which is
-  ## what the boundary would return.
+proc setCheckedNodeProp(node: Value, key: Value, value: Value): Value =
+  ## The checked writer of one prop, by canonical interned Str key. On a typed
+  ## node the key must name a declared field and the value passes that field's
+  ## boundary. The schema is read in place: copying the field list allocated
+  ## every field's name on each write. A value its annotation needs no boundary
+  ## work for (`bareScalarSatisfied`, or no annotation) is stored as it is,
+  ## which is what the boundary would return.
   if node.nodeImmutable:
     raise newException(GeneError, "cannot mutate immutable Node")
   let typ {.cursor.} = node.borrowedNodeHead
   if typ.kind != vkType:
-    node.setNodePropById(keyId, value)
+    node.setNodePropByKey(key, value)
     return value
 
   if typ.isNativeWrapperType and not node.nodeConstructing:
-    rejectNativeWrapperWrite("cannot set field '" & propKeyText(keyId) &
+    rejectNativeWrapperWrite("cannot set field '" & key.strVal &
                              "' on " & typ.typeName)
   if not typ.isEnumType:
     # One borrowed address for the whole scan: asking the type for its field
@@ -8791,23 +8775,23 @@ proc setCheckedNodeProp(node: Value, keyId: int32, value: Value): Value =
     let fields = addr typ.borrowedTypeFields
     for i in 0 ..< fields[].len:
       template field: untyped = fields[][i]
-      if field.nameId != keyId:
+      if field.nameKey.bits != key.bits:
         continue
       if field.typeExpr.isNil or boundaryWorkFree(field.typeExpr, value):
-        node.setNodePropById(keyId, value)
+        node.setNodePropByKey(key, value)
         return value
       result = adaptFieldBoundary(typ.typeName, field.name, field.typeExpr,
                                   value, field.typeFieldScope(typ.typeScope))
-      node.setNodePropById(keyId, result)
+      node.setNodePropByKey(key, result)
       return
 
   if node.isMapLikeNode:
     # A name the type declares nowhere is a `MapLike` entry.
     discard invokeIndexedWitness(typ.mutationWitness(cvMapSet),
-      [node, newStr(propKeyText(keyId)), value], "MutableMapLike:set")
+      [node, key, value], "MutableMapLike:set")
     return value
   raise newException(GeneError,
-    typ.typeName & " has no field '" & propKeyText(keyId) & "'")
+    typ.typeName & " has no field '" & key.strVal & "'")
 
 proc deleteCheckedNodeProp(node: Value, key: string): Value =
   ## Remove prop `key` and return what was stored there, or nil when it was
@@ -8836,7 +8820,7 @@ proc readSetPathChild(target, segment: Value): Value =
   ## node projections, which are detached copies (design §1.3), so
   ## `(set n/body/0 v)` would write into a temporary and silently do nothing.
   ## A real prop of that name keeps ordinary prop precedence and is assignable.
-  if target.kind == vkNode and segment.kind in {vkSymbol, vkString}:
+  if target.kind == vkNode and segment.kind == vkString:
     let key = keySegment("set", segment)
     if not target.props.hasKey(key) and
         key in ["head", "props", "body", "meta"]:
@@ -8862,22 +8846,25 @@ proc resolveSetParent(root: Value, parts: openArray[Value]): Value =
 
 proc setMutableChild(target, segment, value: Value): Value
 proc biNodePushBodyBang(args: openArray[Value]): Value {.nimcall.}
-proc typedFieldMiss(target: Value, keyId: int, key: string): Value
+proc typedFieldMiss(target: Value, keyBits: uint64, key: string): Value
 
 proc biNodeGet(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   if args.len != 2:
     raise newException(GeneError, "Node/get expects 2 arguments, got " & $args.len)
   requireNode("Node/get", args[0])
   case args[1].kind
-  of vkSymbol, vkString:
+  of vkString:
     # The same rule as a path's name segment: a typed value answers nil for
     # an omitted declared field and raises for a name it does not declare.
-    let key = keySegment("Node/get", args[1])
-    let found = projectProps(args[0]).getOrDefault(key, MISSING)
+    let key = args[1].strVal
+    let looked = lookupInternedStrValue(args[1])
+    let keyBits = if looked.kind == vkNil: 0'u64 else: looked.bits
+    let found = if keyBits == 0'u64: MISSING
+                else: projectProps(args[0]).getOrDefaultByKeyBits(keyBits, MISSING)
     if not found.isMissing:
       found
     elif args[0].head.kind == vkType and not args[0].head.isEnumType:
-      discard typedFieldMiss(args[0], int(lookupSymbolId(key)), key)
+      discard typedFieldMiss(args[0], keyBits, key)
       NIL
     else:
       NIL
@@ -8886,7 +8873,7 @@ proc biNodeGet(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
     if item.isMissing: NIL else: item
   else:
     raise newException(GeneError,
-      "Node/get expects a Sym, Str, or Int key, got " & $args[1].kind)
+      "Node/get expects a Str or Int key, got " & declarationKind(args[1]))
 
 proc nodeWithStoredProps(name: string, target: Value,
                          props: sink PropTable): Value =
@@ -8909,9 +8896,10 @@ proc biNodeAssoc(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.
   requireNode("Node/assoc", args[0])
   rejectCallerEnvEscape("Node/assoc", args[2])
   case args[1].kind
-  of vkSymbol, vkString:
+  of vkString:
     var props = copyEntries(projectProps(args[0]))
-    props[keySegment("Node/assoc", args[1])] = strengthenStoredValue(args[2])
+    props.putKey(keySegmentInterned("Node/assoc", args[1]),
+                 strengthenStoredValue(args[2]))
     nodeWithStoredProps("Node/assoc", args[0], props)
   of vkInt, vkFloat:
     if isIndexedNode(args[0]):
@@ -8933,14 +8921,14 @@ proc biNodeAssoc(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.
             copyEntries(args[0].meta), args[0].nodeImmutable)
   else:
     raise newException(GeneError,
-      "Node/assoc expects a Sym, Str, or Int key, got " & $args[1].kind)
+      "Node/assoc expects a Str or Int key, got " & declarationKind(args[1]))
 
 proc biNodeDissoc(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
   if args.len != 2:
     raise newException(GeneError, "Node/dissoc expects 2 arguments, got " & $args.len)
   requireNode("Node/dissoc", args[0])
   case args[1].kind
-  of vkSymbol, vkString:
+  of vkString:
     var props = copyEntries(projectProps(args[0]))
     props.del(keySegment("Node/dissoc", args[1]))
     nodeWithStoredProps("Node/dissoc", args[0], props)
@@ -8949,16 +8937,17 @@ proc biNodeDissoc(args: openArray[Value], call: ptr NativeCall): Value {.nimcall
       "Node/dissoc cannot remove a node body element")
   else:
     raise newException(GeneError,
-      "Node/dissoc expects a Sym, Str, or Int key, got " & $args[1].kind)
+      "Node/dissoc expects a Str or Int key, got " & declarationKind(args[1]))
 
 proc biNodePut(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 3:
     raise newException(GeneError, "Node/put expects 3 arguments, got " & $args.len)
   requireNode("Node/put", args[0])
-  if args[1].kind notin {vkSymbol, vkString}:
+  if args[1].kind in {vkInt, vkFloat}:
     raise newException(GeneError, "put takes a name, not an index")
+  let key = keySegmentInterned("Node/put", args[1])
   rejectCallerEnvEscape("Node/put", args[2])
-  let stored = setCheckedNodeProp(args[0], keySegmentId("Node/put", args[1]),
+  let stored = setCheckedNodeProp(args[0], key,
                                   strengthenStoredValue(args[2]))
   noteFunctionStore(args[0], stored)
   stored
@@ -9004,7 +8993,7 @@ proc biNodeSetPropBang(args: openArray[Value]): Value {.nimcall.} =
       "Node/set_prop expects 3 arguments, got " & $args.len)
   requireNode("Node/set_prop", args[0])
   rejectCallerEnvEscape("Node/set_prop", args[2])
-  let stored = setCheckedNodeProp(args[0], keySegmentId("Node/set_prop", args[1]),
+  let stored = setCheckedNodeProp(args[0], keySegmentInterned("Node/set_prop", args[1]),
                                   strengthenStoredValue(args[2]))
   noteFunctionStore(args[0], stored)
   stored
@@ -9071,7 +9060,7 @@ proc typedNodePartsSettled(node: Value): bool =
   template fields: untyped = typ.borrowedTypeFields
   for i in 0 ..< fields.len:
     var stored: Value
-    if node.props.tryGetById(fields[i].nameId, stored):
+    if node.props.tryGetByKeyBits(fields[i].nameKey.bits, stored):
       if not settled(fields[i].typeExpr, stored):
         return false
       inc present
@@ -9162,21 +9151,21 @@ proc setMutableChild(target, segment, value: Value): Value =
         return invokeIndexedWitness(putFn, [target, index, stored],
                                     "MutableListLike:set")
     case segment.kind
-    of vkSymbol, vkString:
-      let name = keySegment("set", segment)
+    of vkString:
+      let name = segment.strVal
       if target.isMapLikeNode and not target.props.hasKey(name) and
           not target.head.typeDeclaresFieldName(name):
         # A name the type stores nowhere is written through MutableMapLike.
         if target.nodeImmutable:
           raise newException(GeneError, "cannot mutate immutable Node")
         discard invokeIndexedWitness(target.head.mutationWitness(cvMapSet),
-                                     [target, newStr(name), value],
+                                     [target, segment, value],
                                      "MutableMapLike:set")
         result = value
       else:
         # Props keep their own checked writer, which already owns
         # immutability, the closed schema, and boundary adaptation.
-        result = setCheckedNodeProp(target, keySegmentId("set", segment), value)
+        result = setCheckedNodeProp(target, internStrValue(segment), value)
     of vkInt, vkFloat:
       if target.nodeImmutable:
         raise newException(GeneError, "cannot mutate immutable Node")
@@ -9202,13 +9191,9 @@ proc setMutableChild(target, segment, value: Value): Value =
         result = stored
     else:
       raise newException(GeneError,
-        "set path segment must be a Sym, Str, or Int (or integral Float)")
+        "set path segment must be a Str or Int (or integral Float)")
   of vkMap:
-    # Both writers check immutability and invalidate the same proofs.
-    if segment.isSymbolValue:
-      target.putMapEntryById(segment.symbolId, value)
-    else:
-      target.putMapEntry(keySegment("set", segment), value)
+    target.putMapEntryByKey(keySegmentInterned("set", segment), value)
     result = value
   of vkList:
     if target.listImmutable:
@@ -9253,9 +9238,9 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     let value {.cursor.} = stack[baseIndex + 2]
     let base {.cursor.} = stack[baseIndex]
     let segment {.cursor.} = stack[baseIndex + 1]
-    if not value.isManaged and base.isNodeValue and segment.isSymbolValue and
-        not segment.symVal.isSpecialPathText:
-      return setCheckedNodeProp(base, segment.symbolId, value)
+    if not value.isManaged and base.isNodeValue and segment.isInternedStr and
+        not segment.strVal.isSpecialPathText:
+      return setCheckedNodeProp(base, segment, value)
   var target = MISSING
   if segCount > 1 and not stack[baseIndex + segCount].pathSegmentNeedsWriteEngine:
     target = tryPlainPath(stack[baseIndex],
@@ -10461,15 +10446,17 @@ proc biRuntimeGcStats(args: openArray[Value],
   if args.len != 0:
     raise newException(GeneError, "runtime/gc_stats expects no arguments")
   pruneIoReadGuards(currentScheduler())
+  let liveCount = managedLiveCount()
+  when defined(geneRcStats):
+    let counts = managedLiveByKind()
   var entries = initPropTable()
-  entries["live_managed"] = newInt(managedLiveCount())
+  entries["live_managed"] = newInt(liveCount)
   entries["rc_stats?"] =
     when defined(geneRcStats):
       TRUE
     else:
       FALSE
   when defined(geneRcStats):
-    let counts = managedLiveByKind()
     var classes = initPropTable()
     classes["string"] = newInt(counts[managedString])
     classes["int64"] = newInt(counts[managedInt64])
@@ -13612,16 +13599,16 @@ proc forMapPairs(coll: Value): seq[Value] =
   case coll.kind
   of vkMap:
     result = newSeqOfCap[Value](coll.mapEntries.len)
-    for id, value in coll.mapEntries.idPairs:
-      result.add newList(@[newSymFromKeyId(id), value])
+    for key, value in coll.mapEntries.keyPairs:
+      result.add newList(@[key, value])
   of vkHashMap:
     for entry in coll.hashMapEntries:
       result.add newList(@[entry.key, entry.val])
   of vkNode:
     let props = projectProps(coll)
     result = newSeqOfCap[Value](props.len)
-    for id, value in props.idPairs:
-      result.add newList(@[newSymFromKeyId(id), value])
+    for key, value in props.keyPairs:
+      result.add newList(@[key, value])
   of vkNil:
     discard
   else:
@@ -14928,7 +14915,7 @@ proc defineNamespaceMember(target, nameValue, fnValue: Value,
   if nameValue.kind notin {vkString, vkSymbol}:
     raiseValueSemanticError("TypeFault",
       "namespace extension name must be a Str or Sym")
-  let name = keySegment("namespace extension", nameValue)
+  let name = nameSegment("namespace extension", nameValue)
   validateBindingName(name)
   if fnValue.kind != vkFunction:
     raiseValueSemanticError("TypeFault",
@@ -18988,11 +18975,11 @@ proc mergeSplicedNodePart(props: var PropTable, body: var seq[Value],
     for item in value.listItems:
       body.add item
   of vkMap:
-    for key, item in value.mapEntries:
-      props[key] = item
+    for key, item in value.mapEntries.keyPairs:
+      props.putKey(key, item)
   of vkNode:
-    for key, item in value.props:
-      props[key] = item
+    for key, item in value.props.keyPairs:
+      props.putKey(key, item)
     for item in value.body:
       body.add item
   else:
@@ -19905,14 +19892,14 @@ proc fastSendCall(kind: FastSendKind,
     (false, NIL)
 
 when dispatchCacheEnabled:
-  proc localFieldKey(chunk: Chunk, at: int): int32 {.inline.} =
-    ## A plain, single-key field load. A negative id cannot hit a Map.
+  proc localFieldKey(chunk: Chunk, at: int): uint64 {.inline.} =
+    ## A plain, single-key field load. Zero cannot hit a Map.
     if chunk.instructions[at].op != opLoadLocalField or
         not chunk.instructions.fusedSequenceFollows(at, opLoadLocalField):
-      return -1
+      return 0'u64
     let path = chunk.instructions[at + 1].intArg
-    if path < 0 or path >= chunk.constants.len: return -1
-    plainPathKeyId(chunk.constants[path])
+    if path < 0 or path >= chunk.constants.len: return 0'u64
+    plainPathKeyBits(chunk.constants[path])
 
   proc tryMapCount(chunk: Chunk, scope: Scope, first: int, receiver: Value,
                    updated: var Value): tuple[getAt, putAt: int] =
@@ -19943,19 +19930,31 @@ when dispatchCacheEnabled:
                                   0'u64, scope.scopeDispatchEpoch())
     if fastSendKind(get) != fskMapGet: return
     let owner {.cursor.} = scope.slots[keySlot]
-    var keyId: int32
+    var heldKey = NIL
+    var keyBits: uint64
     if width == 1:
       if code(0).op notin {opLoadLocal, opLoadLocalFast} or
           code(getKey).op notin {opLoadLocal, opLoadLocalFast} or
-          owner.kind notin {vkString, vkSymbol}: return
-      keyId = keySegmentLookupId("Map/get", owner)
+          owner.kind != vkString: return
+      if owner.isInternedStr:
+        keyBits = owner.bits
+      else:
+        heldKey = lookupInternedStr(owner.strVal)
+        if heldKey.kind == vkNil: return
+        keyBits = heldKey.bits
     else:
       let field = localFieldKey(chunk, first)
-      if field < 0 or field != localFieldKey(chunk, first + getKey) or
+      if field == 0'u64 or field != localFieldKey(chunk, first + getKey) or
           not owner.isPropMap: return
-      let key = owner.mapEntries.getOrDefaultById(field, NIL)
-      if key.kind notin {vkString, vkSymbol}: return
-      keyId = keySegmentLookupId("Map/get", key)
+      let key = owner.mapEntries.getOrDefaultByKeyBits(field, NIL)
+      if key.kind != vkString: return
+      if key.isInternedStr:
+        heldKey = key
+        keyBits = key.bits
+      else:
+        heldKey = lookupInternedStr(key.strVal)
+        if heldKey.kind == vkNil: return
+        keyBits = heldKey.bits
     var delta: Value
     var arithmetic = deltaAt
     case code(deltaAt).op
@@ -19969,14 +19968,14 @@ when dispatchCacheEnabled:
           code(arithmetic).op != opNativeFast2: return
       let field = localFieldKey(chunk, first + deltaAt)
       let slot = code(deltaAt).intArg
-      if field < 0 or not validSlot(slot) or not scope.slots[slot].isPropMap: return
-      delta = scope.slots[slot].mapEntries.getOrDefaultById(field, NIL)
+      if field == 0'u64 or not validSlot(slot) or not scope.slots[slot].isPropMap: return
+      delta = scope.slots[slot].mapEntries.getOrDefaultByKeyBits(field, NIL)
     else: return
     let putCall = arithmetic + 1
     if code(arithmetic).intArg notin [ord(nfkAdd), ord(nfkSub)] or
         code(putCall).op != opCall or code(putCall).intArg != 3 or
         code(putCall).names.len != 0 or code(putCall).tail: return
-    if receiver.tryAdjustMapInt(keyId, delta, code(arithmetic).intArg == ord(nfkSub), updated):
+    if receiver.tryAdjustMapInt(keyBits, delta, code(arithmetic).intArg == ord(nfkSub), updated):
       return (first + getCall, first + putCall)
 
   proc tryMapFieldUpdate(chunk: Chunk, scope: Scope, first: int,
@@ -19993,10 +19992,18 @@ when dispatchCacheEnabled:
         (scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0):
       return 0
     let key {.cursor.} = chunk.constants[code(0).intArg]
-    let id = localFieldKey(chunk, first + 1)
+    let keyBits = localFieldKey(chunk, first + 1)
     let slot = code(1).intArg
-    if id < 0 or not validSlot(slot) or scope.slots[slot].bits != receiver.bits or
-        key.kind notin {vkString, vkSymbol} or keySegmentLookupId("Map/put", key) != id:
+    if keyBits == 0'u64 or not validSlot(slot) or
+        scope.slots[slot].bits != receiver.bits or key.kind != vkString:
+      return 0
+    var matchedKey = false
+    if key.isInternedStr:
+      matchedKey = key.bits == keyBits
+    else:
+      let looked = lookupInternedStr(key.strVal)
+      matchedKey = looked.kind != vkNil and looked.bits == keyBits
+    if not matchedKey:
       return 0
     var delta: Value
     var arithmetic = 4
@@ -20007,19 +20014,19 @@ when dispatchCacheEnabled:
       delta = chunk.constants[index]
     of opLoadLocalField:
       if first + 8 >= chunk.instructions.len or code(7).op != opNativeFast2: return 0
-      let otherId = localFieldKey(chunk, first + 4)
+      let otherBits = localFieldKey(chunk, first + 4)
       let otherSlot = code(4).intArg
-      if otherId < 0 or not validSlot(otherSlot): return 0
+      if otherBits == 0'u64 or not validSlot(otherSlot): return 0
       let other {.cursor.} = scope.slots[otherSlot]
       if not other.isPropMap: return 0
-      delta = other.mapEntries.getOrDefaultById(otherId, NIL)
+      delta = other.mapEntries.getOrDefaultByKeyBits(otherBits, NIL)
       arithmetic = 7
     else: return 0
     let call = arithmetic + 1
     if code(arithmetic).intArg notin [ord(nfkAdd), ord(nfkSub)] or
         code(call).op != opCall or code(call).intArg != 3 or
         code(call).names.len != 0 or code(call).tail: return 0
-    if receiver.tryAdjustMapInt(id, delta, code(arithmetic).intArg == ord(nfkSub), updated):
+    if receiver.tryAdjustMapInt(keyBits, delta, code(arithmetic).intArg == ord(nfkSub), updated):
       return first + call + 1
 
   proc tryBorrowedMapSend(native, receiver: Value, args: openArray[uint64],
@@ -20029,17 +20036,21 @@ when dispatchCacheEnabled:
     ## source field. Resolve the key before any mutation.
     if args.len notin {1, 2}: return false
     let key {.cursor.} = cast[ptr Value](unsafeAddr args[0])[]
-    if key.kind notin {vkString, vkSymbol}: return false
+    if key.kind != vkString: return false
     case fastSendKind(native)
     of fskMapGet:
       if args.len != 1: return false
-      let id = keySegmentLookupId("Map/get", key)
-      value = if id < 0: NIL else: receiver.mapEntries.getOrDefaultById(id, NIL)
+      if key.isInternedStr:
+        value = receiver.mapEntries.getOrDefaultByKeyBits(key.bits, NIL)
+      else:
+        let looked = lookupInternedStr(key.strVal)
+        value = if looked.kind == vkNil: NIL
+                else: receiver.mapEntries.getOrDefaultByKeyBits(looked.bits, NIL)
     of fskMapPut:
       if args.len != 2 or receiver.mapImmutable: return false
       let item {.cursor.} = cast[ptr Value](unsafeAddr args[1])[]
       if not item.isSmallInt: return false
-      receiver.putMapEntryById(keySegmentId("Map/put", key), item)
+      receiver.putMapEntryByKey(internStrValue(key), item)
       value = item
     else: return false
     true
@@ -20884,18 +20895,17 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
               if pathIndex < 0 or pathIndex >= constantCount:
                 fusedOk = false
                 break
-              let keyId = plainPathKeyId(chunk.constants[pathIndex])
+              let keyBits = plainPathKeyBits(chunk.constants[pathIndex])
               let target {.cursor.} = scope.slots[slot]
               var valueBits = 0'u64
               var found = false
-              if keyId != -2 and target.isPropMap:
-                found = true
-                valueBits = if keyId >= 0:
-                  target.mapEntries.valueBitsById(keyId, NIL.bits)
-                else: NIL.bits
-              elif keyId >= 0 and target.isNodeValue:
-                valueBits = target.props.valueBitsById(keyId, MISSING.bits)
-                found = valueBits != MISSING.bits
+              if keyBits != 0'u64:
+                if target.isPropMap:
+                  found = true
+                  valueBits = target.mapEntries.valueBitsByKeyBits(keyBits, NIL.bits)
+                elif target.isNodeValue:
+                  valueBits = target.props.valueBitsByKeyBits(keyBits, MISSING.bits)
+                  found = valueBits != MISSING.bits
               if not found:
                 fusedOk = false
                 break
@@ -20953,19 +20963,17 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         covMiss(erUndefinedSlot)
       if scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0:
         covMiss(erFieldRead)
-      let keyId = plainPathKeyId(chunk.constants[pathIndex])
+      let keyBits = plainPathKeyBits(chunk.constants[pathIndex])
       let target {.cursor.} = scope.slots[slot]
       var found = false
       var field: Value
-      if keyId != -2 and target.isPropMap:
-        found = true
-        if keyId >= 0:
-          field = target.mapEntries.getOrDefaultById(keyId, NIL)
-        else:
-          field = NIL
-      elif keyId >= 0 and target.isNodeValue:
-        field = target.props.getOrDefaultById(keyId, MISSING)
-        found = not field.isMissing
+      if keyBits != 0'u64:
+        if target.isPropMap:
+          found = true
+          field = target.mapEntries.getOrDefaultByKeyBits(keyBits, NIL)
+        elif target.isNodeValue:
+          field = target.props.getOrDefaultByKeyBits(keyBits, MISSING)
+          found = not field.isMissing
       if not found:
         covMiss(erFieldRead)
       # A filter consumes the field immediately. Use the same truthiness
@@ -23303,20 +23311,18 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           let slot = inst[].intArg
           if slot >= 0 and slot < scope.slots.len and scope.slotDefined(slot) and
               (scope.moduleRefs == nil or scope.moduleRefs.pendingStructural == 0):
-            let keyId = plainPathKeyId(
+            let keyBits = plainPathKeyBits(
               chunk.constants[chunk.instructions[ip].intArg])
             let target {.cursor.} = scope.slots[slot]
             var found = false
             var field: Value
-            if keyId != -2 and target.isPropMap:
-              found = true
-              if keyId >= 0:
-                field = target.mapEntries.getOrDefaultById(keyId, NIL)
-              else:
-                field = NIL
-            elif keyId >= 0 and target.isNodeValue:
-              field = target.props.getOrDefaultById(keyId, MISSING)
-              found = not field.isMissing
+            if keyBits != 0'u64:
+              if target.isPropMap:
+                found = true
+                field = target.mapEntries.getOrDefaultByKeyBits(keyBits, NIL)
+              elif target.isNodeValue:
+                field = target.props.getOrDefaultByKeyBits(keyBits, MISSING)
+                found = not field.isMissing
             if found:
               let next = ip
               advanceInPlace(next, 2)
@@ -23590,7 +23596,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             let segment = stack[sp - 1]
             let targetKind = stack[sp - 2].kind
             if (targetKind == vkList or targetKind == vkMap) and
-                (segment.kind == vkInt or segment.kind == vkSymbol or
+                (segment.kind == vkInt or
                  (segment.kind == vkString and
                   (inst[].flag or not segment.strVal.isSpecialPathText))):
               # An immediate value carries no borrowed authority and no
@@ -23622,10 +23628,9 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               body[i] = spop()
           for i in 0 ..< body.len:
             rejectCallerEnvEscape("selector construction", body[i])
-            # A Symbol and a Str with the same text are the same segment.
             if inst[].flag: protectPathKey(body[i])
-            if body[i].kind == vkSymbol:
-              body[i] = newStr(body[i].symVal)
+            if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+              body[i] = internStrValue(body[i])
           validatePathSegments(body)
           spush newNode(newSym("Path"), body = body)
         of opApplySelector:
@@ -23669,11 +23674,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             # `row/amount` on a Map: what applySelector does for a plain
             # one-key selector is this one table read. An absent key is nil
             # either way, and any other selector shape falls through.
-            let keyId = plainPathKeyId(stack[argsStart + 1])
-            if keyId != -2:
+            let keyBits = plainPathKeyBits(stack[argsStart + 1])
+            if keyBits != 0'u64:
               let value = materializedModuleRefValue(scope,
-                if keyId < 0: NIL
-                else: stack[argsStart].mapEntries.getOrDefaultById(keyId, NIL))
+                stack[argsStart].mapEntries.getOrDefaultByKeyBits(keyBits, NIL))
               strunc(argsStart)
               spush value
               continue
@@ -23681,9 +23685,9 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             # `p/x` on an instance: the prop read staticLookup starts with. A
             # missing prop takes the general path, since a node also answers
             # error diagnostics and its head, props, body and meta.
-            let keyId = plainPathKeyId(stack[argsStart + 1])
-            if keyId >= 0:
-              let prop = stack[argsStart].props.getOrDefaultById(keyId, MISSING)
+            let keyBits = plainPathKeyBits(stack[argsStart + 1])
+            if keyBits != 0'u64:
+              let prop = stack[argsStart].props.getOrDefaultByKeyBits(keyBits, MISSING)
               if not prop.isMissing:
                 let value = materializedModuleRefValue(scope, prop)
                 strunc(argsStart)
@@ -24845,17 +24849,13 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                       if slot < 0 or slot >= scope.slots.len or
                           not scope.slotDefined(slot):
                         break fusedSend
-                      let keyId = plainPathKeyId(
+                      let keyBits = plainPathKeyBits(
                         chunk.constants[chunk.instructions[tailAt + 1].intArg])
                       let target {.cursor.} = scope.slots[slot]
-                      if keyId != -2 and target.isPropMap:
-                        args[count] =
-                          if keyId >= 0:
-                            target.mapEntries.valueBitsById(keyId, NIL.bits)
-                          else:
-                            NIL.bits
-                      elif keyId >= 0 and target.isNodeValue:
-                        args[count] = target.props.valueBitsById(keyId, MISSING.bits)
+                      if keyBits != 0'u64 and target.isPropMap:
+                        args[count] = target.mapEntries.valueBitsByKeyBits(keyBits, NIL.bits)
+                      elif keyBits != 0'u64 and target.isNodeValue:
+                        args[count] = target.props.valueBitsByKeyBits(keyBits, MISSING.bits)
                         if args[count] == MISSING.bits:
                           break fusedSend
                       else:
@@ -29005,12 +29005,9 @@ proc bindTypeParam(bindings: var Table[string, Value], name: string,
     return true
   typeExprEqual(bindings[name], inferred)
 
-proc matchesMapKeyType(expr: Value, key: string, scope: Scope): bool =
-  ## Map keys are currently stored as canonical strings after both symbol and
-  ## string key paths. Until the value layer preserves key provenance, accept a
-  ## key if either visible representation satisfies the requested boundary.
-  expr.isAnyType or matchesTypeExpr(expr, newSym(key), scope) or
-    matchesTypeExpr(expr, newStr(key), scope)
+proc matchesMapKeyType(expr: Value, key: Value, scope: Scope): bool =
+  ## Property-map keys are Str values.
+  expr.isAnyType or matchesTypeExpr(expr, key, scope)
 
 proc inferTypeExpr(expr, value: Value, scope: Scope, typeParams: openArray[string],
                    bindings: var Table[string, Value]): bool =
@@ -29078,7 +29075,7 @@ proc inferTypeExpr(expr, value: Value, scope: Scope, typeParams: openArray[strin
         if expr.body.len notin [1, 2]:
           raise newException(GeneError, "(Map K V) expects key and value types")
         let valueType = expr.body[^1]
-        for key, item in value.mapEntries:
+        for key, item in value.mapEntries.keyPairs:
           if expr.body.len == 2 and expr.body[0].kind != vkSymbol and
               not matchesMapKeyType(expr.body[0], key, scope):
             return false
@@ -30343,7 +30340,7 @@ proc matchesTypeExpr(expr, value: Value, scope: Scope): bool =
         let valueType = expr.body[^1]
         case value.kind
         of vkMap:
-          for key, item in value.mapEntries:
+          for key, item in value.mapEntries.keyPairs:
             if expr.body.len == 2 and not matchesMapKeyType(expr.body[0], key, scope):
               return false
             if not matchesTypeExpr(valueType, item, scope):
@@ -30365,7 +30362,7 @@ proc matchesTypeExpr(expr, value: Value, scope: Scope): bool =
         if expr.body.len notin [1, 2]:
           raise newException(GeneError, "(PropMap K V) expects key and value types")
         let valueType = expr.body[^1]
-        for key, item in value.mapEntries:
+        for key, item in value.mapEntries.keyPairs:
           if expr.body.len == 2 and not matchesMapKeyType(expr.body[0], key, scope):
             return false
           if not matchesTypeExpr(valueType, item, scope):
@@ -30796,11 +30793,9 @@ proc planBuildClosed(expr: Value, depth: int): CheckPlan =
         else: cpHashMap
       result = CheckPlan(kind: planKind, key: keyPlan, val: valPlan,
                          exact: true)
-      # A PropMap key is stored as its name and checked as a Sym or a Str
-      # (`matchesMapKeyType`), so the key type answers once for every key.
-      let acceptsSym = planCheckKinds(keyPlan, vkSymbol)
-      let acceptsStr = planCheckKinds(keyPlan, vkString)
-      result.keyAlwaysOk = acceptsSym or acceptsStr
+      # A PropMap key is a Str (`matchesMapKeyType`), so the key type answers
+      # once for every key.
+      result.keyAlwaysOk = planCheckKinds(keyPlan, vkString)
       result.keyImpossible = not result.keyAlwaysOk
       if planStampable(keyPlan) and planStampable(valPlan):
         result.stamp = planStampToken(
@@ -31742,19 +31737,19 @@ proc errorReadsOpen(target: Value): bool =
   let head {.cursor.} = target.borrowedNodeHead
   head.kind == vkType and pathReadScope().application().isThrowableType(head)
 
-proc typeDeclaresFieldId(typ: Value, keyId: int): bool {.inline.} =
-  if keyId < 0: return false
+proc typeDeclaresFieldKeyBits(typ: Value, keyBits: uint64): bool {.inline.} =
+  if keyBits == 0'u64: return false
   let fields = addr typ.borrowedTypeFields
   for i in 0 ..< fields[].len:
-    if fields[][i].nameId == keyId:
+    if fields[][i].nameKey.bits == keyBits:
       return true
   false
 
-proc typedFieldMiss(target: Value, keyId: int, key: string): Value =
+proc typedFieldMiss(target: Value, keyBits: uint64, key: string): Value =
   ## A typed value with no stored prop and no diagnostic of this name: an
   ## omitted declared field is absent; any other name is a mistake.
   let typ {.cursor.} = target.borrowedNodeHead
-  if typ.typeDeclaresFieldId(keyId) or target.errorReadsOpen:
+  if typ.typeDeclaresFieldKeyBits(keyBits) or target.errorReadsOpen:
     return MISSING
   raise newException(GeneError, typ.typeName & " has no field '" & key & "'")
 
@@ -31777,24 +31772,27 @@ proc staticLookup(target, segment: Value): Value =
     else:
       raisePathNotIndexable(target, segment)
       MISSING
-  of vkSymbol, vkString:
-    # A symbol segment's payload is directly a PropTable key id — no string,
-    # no intern-table probe. A string segment probes lookup-only: an
-    # un-interned key text cannot be present in any PropTable.
-    let keyId = if segment.kind == vkSymbol: segment.symbolId
-                else: segment.strLookupKeyId
-    template key: string =
-      (if segment.kind == vkSymbol: segment.symVal else: segment.strVal)
+  of vkString:
+    # An interned Str segment's bits identify the PropTable key lock-free.
+    # A non-interned Str probes lookup-only: an un-interned key text cannot
+    # be present in any PropTable, and holding `held` prevents reclamation.
+    let key = segment.strVal
+    var held = NIL
+    let keyBits =
+      if segment.isInternedStr: segment.bits
+      else:
+        held = lookupInternedStr(key)
+        if held.kind == vkNil: 0'u64 else: held.bits
     case target.kind
     of vkMap:
-      if keyId < 0: MISSING
-      else: target.mapEntries.getOrDefaultById(keyId, MISSING)
+      if keyBits == 0'u64: MISSING
+      else: target.mapEntries.getOrDefaultByKeyBits(keyBits, MISSING)
     of vkNode:
       # A name segment reads a prop. Node anatomy is read with explicit
       # operations (`value/.body`, `q/%$head`), never by a plain name.
       let prop =
-        if keyId < 0: MISSING
-        else: target.props.getOrDefaultById(keyId, MISSING)
+        if keyBits == 0'u64: MISSING
+        else: target.props.getOrDefaultByKeyBits(keyBits, MISSING)
       if not prop.isMissing:
         prop
       elif target.errorEvidence != nil and
@@ -31804,14 +31802,14 @@ proc staticLookup(target, segment: Value): Value =
         let head {.cursor.} = target.borrowedNodeHead
         if head.kind != vkType or head.isEnumType:
           MISSING
-        elif head.typeDeclaresFieldId(keyId):
+        elif head.typeDeclaresFieldKeyBits(keyBits):
           # An omitted declared field, the common miss: no name is built.
           MISSING
         elif target.isMapLikeNode:
           # A name the type does not store itself is answered by `MapLike`.
           mapLikeLookup(target, key)
         else:
-          typedFieldMiss(target, keyId, key)
+          typedFieldMiss(target, keyBits, key)
     of vkNil, vkEnumVariant:
       MISSING
     of vkHashMap:
@@ -32064,7 +32062,7 @@ proc pathQualifiedMessageValue(text: string, scope: Scope): Value =
     if not scope.lookupOptional(names[0], qualifier):
       raiseUndefinedSymbol(names[0])
     for i in 1 ..< names.len:
-      qualifier = staticLookup(qualifier, newSym(names[i]))
+      qualifier = staticLookup(qualifier, newStr(names[i]))
       if qualifier.isMissing:
         raiseUndefinedSymbol(names[0 .. i].join("/"))
     if qualifier.kind != vkProtocol:
@@ -32133,9 +32131,6 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
     case segment.kind
     of vkInt:
       return staticLookupValue(target, segment)
-    of vkSymbol:
-      if not segment.symVal.isSpecialPathText:
-        return staticLookupValue(target, segment)
     of vkString:
       if not segment.strVal.isSpecialPathText:
         return staticLookupValue(target, segment)
@@ -37554,12 +37549,12 @@ proc constructTypedInstanceParts(callee: Value, args: openArray[Value],
       inc matched
       let value = values[argIdx]
       if plainField(fields[fi].typeExpr, value):
-        props.putById(fields[fi].nameId, value)
+        props.putKey(fields[fi].nameKey, value)
       else:
         let fieldScope = fields[fi].typeFieldScope(callee.typeScope)
-        props.putById(fields[fi].nameId,
-                      adaptRefField(callee.typeName, fields[fi].name,
-                                    fields[fi].typeExpr, value, fieldScope))
+        props.putKey(fields[fi].nameKey,
+                     adaptRefField(callee.typeName, fields[fi].name,
+                                   fields[fi].typeExpr, value, fieldScope))
     elif not fields[fi].optional:
       raise newException(GeneError,
         "missing required field '" & fields[fi].name & "' for " &

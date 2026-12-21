@@ -91,7 +91,7 @@ A path reads through data with `/`:
 - a name segment reads a property;
 - an Int segment reads a position, and negative positions count from the
   end;
-- `%k` evaluates `k`; a Str or Sym names a literal key;
+- `%k` evaluates `k`; a `Str` names a literal key;
 - `.x` sends a zero-argument message.
 
 ```gene runnable
@@ -148,7 +148,7 @@ A segment can select more than one value:
 
 - `*` selects every child of a Node, a List, or a Stream;
 - a List of segments, such as `[0 2]`, selects each of its parts. A List holds
-  positions (Ints and Ranges) or names (Strs, Symbols, and Regexes), never
+  positions (Ints and Ranges) or names (Strs and Regexes), never
   both, and its parts are not nested Lists. Each position or key is taken once,
   at its first mention: `[2 0 2 1]` selects positions 2, 0, and 1, in that
   order;

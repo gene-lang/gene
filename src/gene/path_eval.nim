@@ -36,7 +36,7 @@ proc isPathMarker(seg, marker: Value): bool {.inline.} =
   marker.kind == vkNativeFn and seg.kind == vkNativeFn and seg.bits == marker.bits
 
 proc pathSegText(seg: Value): string =
-  if seg.kind == vkString: seg.strVal else: seg.symVal
+  seg.strVal
 
 proc isPredicateNode(v: Value): bool =
   v.kind == vkNode and v.head.kind == vkType and gPredicateType.kind == vkType and
@@ -51,8 +51,8 @@ proc classifyPathSegment(seg: Value): PathSegKind =
   case seg.kind
   of vkInt, vkFloat:
     pskInt
-  of vkString, vkSymbol:
-    let text = seg.pathSegText
+  of vkString:
+    let text = seg.strVal
     if text.len >= 1 and text[0] == '.':
       pskMessage
     elif text.len >= 2 and text[0] == '?' and text[1] == '.':
@@ -171,7 +171,7 @@ proc validatePathParts(body: openArray[Value], plural: var bool) =
       if positional and named:
         raise newException(GeneError,
           "Path segment " & $(i + 1) & ": a List of segments is all positions " &
-          "(Ints, Ranges) or all names (Strs, Symbols, Regexes), not both: " &
+          "(Ints, Ranges) or all names (Strs, Regexes), not both: " &
           seg.print())
     of pskNested:
       validatePathParts(seg.body, plural)
@@ -214,11 +214,7 @@ proc raiseWriteParentMissing(path: Value, at: int, scope: Scope, nilParent: bool
     "write must exist (guard it with ? to skip)")
 
 proc setPathSelector(parts: openArray[Value]): Value =
-  # Direct writes use interned Symbols; public Path segments use Str names.
-  var body = newSeq[Value](parts.len)
-  for i, part in parts:
-    body[i] = if part.isSymbolValue: newStr(part.symVal) else: part
-  newNode(newSym("Path"), body = body)
+  newNode(newSym("Path"), body = @parts)
 
 proc raiseSetPathMissing(parts: openArray[Value], at: int, nilParent: bool) {.noreturn.} =
   raiseWriteParentMissing(setPathSelector(parts), at, pathReadScope(), nilParent)
@@ -420,10 +416,9 @@ proc nextCandidate(c: var TargetCursor, parent: Value, t: var PathTarget): bool 
     of pskKey, pskAsKey:
       let k = if kind == pskAsKey: seg.body[0] else: seg
       if parent.kind == vkHashMap:
-        let key = if kind == pskKey and k.kind == vkSymbol: newStr(k.symVal) else: k
-        t = hashKeyTarget(parent, key)
-      elif k.kind in {vkString, vkSymbol}:
-        t = PathTarget(key: k.pathSegText)
+        t = hashKeyTarget(parent, k)
+      elif k.kind == vkString:
+        t = PathTarget(key: k.strVal)
       else:
         raise newException(GeneError,
           "a Path through $path/as_key needs a name here, got " & pathTypeLabel(k))
@@ -703,15 +698,13 @@ proc lookupAsKey(v, key: Value): Value =
   case key.kind
   of vkString:
     staticLookup(v, key)
-  of vkSymbol:
-    staticLookup(v, newStr(key.symVal))
   of vkInt, vkFloat:
     staticLookup(v, key)
   else:
     MISSING
 
 proc pathMessageSegment(seg: Value): Value =
-  if seg.kind == vkString: seg else: newStr(seg.symVal)
+  seg
 
 proc expand(c: PathCursor, i: int, v: Value, outs: var seq[Value],
             lazy: var Lazy) =
@@ -825,8 +818,6 @@ proc pathSegmentSimple(seg: Value): bool =
   of vkString:
     let text = seg.strVal
     not (text.len == 1 and text[0] in {'?', '!', '*'})
-  of vkSymbol:
-    not seg.symVal.isSpecialPathText
   of vkFunction:
     not FunctionProto(seg.fnCode).isGenerator
   of vkNativeFn:

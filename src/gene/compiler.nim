@@ -7601,6 +7601,8 @@ proc compileQuasiquote(c: var Compiler, node: Value) =
   compileQuasiTemplate(c, node.body[0], 1)
 
 proc pathSegmentValue(part: Value): Value =
+  if part.kind == vkString:
+    return if part.strVal.isSpecialPathText: part else: internStrValue(part)
   if part.kind != vkSymbol:
     return part
   let name = part.symVal
@@ -7608,14 +7610,20 @@ proc pathSegmentValue(part: Value): Value =
     newStr("?." & name[2 .. ^1])
   elif name.startsWith("~"):
     newStr("." & name[1 .. ^1])
-  else:
+  elif name.isSpecialPathText:
     newStr(name)
+  else:
+    internStr(name)
 
 proc selectorLiteral(parts: openArray[Value],
                      props: PropTable): Value =
   var body = newSeq[Value](parts.len)
   for i, part in parts:
-    body[i] = part
+    body[i] =
+      if part.kind == vkString and not part.strVal.isSpecialPathText:
+        internStrValue(part)
+      else:
+        part
   newNode(newSym("Path"), props = props, body = body)
 
 proc isUnquoteSegment(v: Value): bool =
@@ -7822,10 +7830,14 @@ proc compilePathSend(c: var Compiler, part, site: Value) =
 proc staticPathIndex(c: var Compiler, parts: openArray[Value]): int =
   # Leave single segments to the existing fused field and index operations.
   if parts.len < 2: return -1
-  for part in parts:
-    if not part.isStaticPathSegment or part.isPathSendSegment:
+  var segments = newSeq[Value](parts.len)
+  for i, part in parts:
+    if not (part.isSmallInt or
+            (part.isSymbolValue and not part.symVal.isSpecialPathText)) or
+        part.isPathSendSegment:
       return -1
-  c.chunk.addConst(selectorLiteral(parts, initPropTable()))
+    segments[i] = pathSegmentValue(part)
+  c.chunk.addConst(selectorLiteral(segments, initPropTable()))
 
 proc compilePathRun(c: var Compiler, parts: openArray[Value], beforeSend: bool): int =
   let index = c.staticPathIndex(parts)
@@ -7967,15 +7979,20 @@ proc compileSetPath(c: var Compiler, node: Value) =
           "set path segment must be a Sym, Str, or Int")
       compileExpr(c, seg.body[0])
       discard c.emit(opPathSplice)
-    elif seg.kind == vkSymbol and seg.symVal.isSpecialPathText:
-      # `*`, `?`, `!` are whole Path segments, not keys, so the write engine
-      # takes them; a Str segment is how the runtime tells them apart.
-      c.emitConst newStr(seg.symVal)
-    elif seg.kind in {vkSymbol, vkString, vkInt}:
+    elif seg.kind == vkSymbol:
+      if seg.symVal.isSpecialPathText:
+        # `*`, `?`, `!` are whole Path segments, not keys, so the write engine
+        # takes them; a Str segment is how the runtime tells them apart.
+        c.emitConst newStr(seg.symVal)
+      else:
+        c.emitConst internStr(seg.symVal)
+    elif seg.kind == vkString:
+      c.emitConst internStrValue(seg)
+    elif seg.kind == vkInt:
       c.emitConst seg
     else:
       raise newException(GeneError,
-        "set path segment must be a Sym, Str, or Int")
+        "set path segment must be a Str or Int")
   compileExpr(c, body[1])
   discard c.emit(opSetPath, parts.len - 1)
 

@@ -181,7 +181,7 @@ proc needsPathWalk(form: Value, bindings: Table[string, WebBinding]): bool =
     elif part.kind == vkNode and part.head.isSym("unquote"):
       if part.body.len != 1 or part.body[0].kind != vkSymbol: return true
       let name = part.body[0].symVal
-      if not bindings.hasKey(name) or bindings[name].typ.kind notin {wtkInt, wtkF64, wtkStr, wtkSym}:
+      if not bindings.hasKey(name) or bindings[name].typ.kind notin {wtkInt, wtkF64, wtkStr}:
         return true
 
 proc analyzePathRange(analysis: WebAnalysis, value: Value,
