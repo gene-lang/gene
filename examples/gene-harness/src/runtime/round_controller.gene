@@ -171,7 +171,7 @@
     (if (== receipt/request_id request_id) (return receipt)))
   nil)
 
-(fn round_digest [text : Str, media, card_ref, checked_input, ^model_settings model_settings = nil]
+(fn round_digest [text : Str, media, card_ref, checked_input, ^model_settings = nil]
   (let content (if ($absent? checked_input)
     (if (&& media/.empty? ($absent? card_ref)) text
       else ($serde/write_data {^text text ^media media ^card card_ref}))
@@ -250,7 +250,7 @@
   (publish controller/runtime/h (RoundChanged ^session session ^receipt receipt))
   nil)
 
-(fn save_round [controller : RoundController, session : Str, receipt, ^current current : Bool = true]
+(fn save_round [controller : RoundController, session : Str, receipt, ^current : Bool = true]
   (let events controller/runtime/events)
   (let state (round_state controller session))
   (let receipts [])
@@ -319,7 +319,7 @@
   (changed controller session receipt)
   receipt)
 
-(fn finish_round [controller : RoundController, session : Str, receipt, outcome, ^completion completion = nil]
+(fn finish_round [controller : RoundController, session : Str, receipt, outcome, ^completion = nil]
   (let claim (?? completion controller/rounds/.get/%session/completion))
   (if (&& ($present? claim) (claim .swap true)) (return nil))
   (let failure (match outcome
@@ -388,7 +388,7 @@
       catch Throwable nil))
   saved)
 
-(fn start_round_task [controller : RoundController, session : Str, receipt, ^resume resume : Bool = false]
+(fn start_round_task [controller : RoundController, session : Str, receipt, ^resume : Bool = false]
   (if controller/runtime/stopping/.get
     (receipt .put "state" "cancelled")
     (receipt .put "message" "Workspace stopped.")
@@ -411,7 +411,7 @@
   (frame .put "watcher" watcher)
   receipt)
 
-(fn submit_round [controller : RoundController, session : Str, request_id : Str, sequence : Int, text : Str, ^initiator initiator : Str = "user", ^on_admit on_admit = nil, ^media media = [], ^card card = nil, ^input input = nil, ^model_settings model_settings = nil]
+(fn submit_round [controller : RoundController, session : Str, request_id : Str, sequence : Int, text : Str, ^initiator : Str = "user", ^on_admit = nil, ^media = [], ^card = nil, ^input = nil, ^model_settings = nil]
   (with_body_use
     controller/runtime
     (fn []
@@ -426,7 +426,7 @@
             sequence
             text))))))
 
-(fn submit_round_impl [controller : RoundController, session : Str, request_id : Str, sequence : Int, text : Str, ^initiator initiator : Str = "user", ^on_admit on_admit = nil, ^media media = [], ^card card = nil, ^limits limits = nil, ^delegation delegation = nil, ^input input = nil, ^continuation continuation = nil, ^model_settings model_settings = nil, ^expected_transport expected_transport = nil, ^persist_model_settings persist_model_settings : Bool = false]
+(fn submit_round_impl [controller : RoundController, session : Str, request_id : Str, sequence : Int, text : Str, ^initiator : Str = "user", ^on_admit = nil, ^media = [], ^card = nil, ^limits = nil, ^delegation = nil, ^input = nil, ^continuation = nil, ^model_settings = nil, ^expected_transport = nil, ^persist_model_settings : Bool = false]
   (if ($present? model_settings)
     (try (validate_model_settings model_settings)
       catch Error (fail (RoundError ^code "invalid_request" ^_msg $err/.message))))
@@ -615,7 +615,7 @@
   nil)
 
 (fn continue_round [controller : RoundController, session : Str, source : Str, mode : Str,
-  ^operator operator : Bool = true, ^model_settings model_settings = nil]
+  ^operator : Bool = true, ^model_settings = nil]
   (if_not (continuation_modes .contains? mode)
     (fail (RoundError ^code "invalid_request" ^_msg "Unknown continuation mode.")))
   (with_body_use controller/runtime (fn []
@@ -640,7 +640,7 @@
   receipt)
 
 (fn continue_round_locked [controller, session : Str, source : Str, mode : Str,
-  ^operator operator : Bool = true, ^model_settings model_settings = nil]
+  ^operator : Bool = true, ^model_settings = nil]
   (let old (copy_data (round_receipt controller session source)))
   (if ($absent? old) (fail (RoundError ^code "not_found" ^_msg "Paused round not found.")))
   (if ($present? old/continued_by)
@@ -714,7 +714,7 @@
   nil)
 
 (fn answer_round [controller : RoundController, session : Str, batch_id : Str, values,
-                 ^dismiss dismiss : Bool = false, ^operator_input operator_input : Bool = false]
+                 ^dismiss : Bool = false, ^operator_input : Bool = false]
   (with_body_use
     controller/runtime
     (fn []
@@ -730,8 +730,8 @@
   (if (< ($size parts) 2) "" else parts/0))
 
 (fn answer_round_impl [controller : RoundController, session : Str, batch_id : Str, values,
-                      ^dismiss dismiss : Bool = false, ^channel_input channel_input = nil,
-                      ^operator_input operator_input : Bool = false]
+                      ^dismiss : Bool = false, ^channel_input = nil,
+                      ^operator_input : Bool = false]
   (let loaded (load_session controller/runtime/sessions session))
   (let receipt loaded/round/.get)
   (if (&& operator_input ($present? channel_input))
@@ -775,7 +775,7 @@
 
 # The recorded continuation of an answered batch: answering, and recovery
 # after a crash between the answer and this step, both run it exactly once.
-(fn continue_answered_round [controller : RoundController, session : Str, receipt, batch, ^dispatched dispatched : Bool = false]
+(fn continue_answered_round [controller : RoundController, session : Str, receipt, batch, ^dispatched : Bool = false]
   (if (&& (! dispatched) (claimed? (dispatch_round_event controller/runtime "round/answered" {^session session ^receipt receipt ^batch batch})))
     (receipt .put "questions" batch)
     (receipt .put "resume_queued" true)
@@ -868,7 +868,7 @@
         {^type "trace" ^text $"answered round did not resume: ${$err/.message}" ^^ignorable})))
   pending/.size)
 
-(fn cancel_round [controller : RoundController, session : Str, id : Str, ^from_delegation from_delegation : Bool = false]
+(fn cancel_round [controller : RoundController, session : Str, id : Str, ^from_delegation : Bool = false]
   (let result (with_session_gate controller/runtime/sessions $"round/${session}"
     (fn [] (cancel_round_locked controller session id))))
   (if (! from_delegation)

@@ -145,7 +145,7 @@
   nil)
 
 (fn register_service [services : ActivationServices, h, owner : Str, effects, name, thunk,
-                      ^slot slot = nil, ^quiesce quiesce = nil] : Str
+                      ^slot = nil, ^quiesce = nil] : Str
   (validate_registration name thunk slot quiesce)
   (if services/stopping/.get (service_error "The host is stopping; no new services start."))
   (for record in (all_records services)

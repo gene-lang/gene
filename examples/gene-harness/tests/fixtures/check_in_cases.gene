@@ -4,7 +4,7 @@
 # class. ^rule says whether the unchanged-loop rule must decide it.
 (mod check_in_cases)
 
-(fn step [response : Str, result : Str, ^error error = nil, ^files files = [], ^output output = ""]
+(fn step [response : Str, result : Str, ^error = nil, ^files = [], ^output = ""]
   {^response response ^result result
    ^evidence {^kind (if ($absent? error) "continue" else "error") ^files files ^error error
               ^digest ($crypto/sha256 ($serde/write_data [result error files output]))}})

@@ -6,7 +6,7 @@
 (import read_workspace_settings write_workspace_settings
   ^from "../../../src/runtime/workspace_settings")
 
-(fn manager_host [home : Str, ^responses responses = nil, ^direct direct : Bool = false, ^recovery recovery : Bool = false]
+(fn manager_host [home : Str, ^responses = nil, ^direct : Bool = false, ^recovery : Bool = false]
   ($fs/make_dir home)
   (let root $"${home}/.gene-harness-root")
   (let args ["run" "--snapshot" (source_path "src/runtime/supervisor.gene")])

@@ -14,7 +14,7 @@
 
 (type ResponseReadError : Error ^props {^line Int ^response_line Int})
 
-(fn read_response_code [code : Str, ^source source : Str = "response"]
+(fn read_response_code [code : Str, ^source : Str = "response"]
   ($into ($parse/read_all ^source source ^^locs code) []))
 
 (fn complete_code? [code : Str]

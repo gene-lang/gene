@@ -25,7 +25,7 @@
     (channel_error "forbidden" "The channel store belongs to another workspace."))
   store)
 
-(fn configure_queues [store, route, ^owner_root owner_root = nil]
+(fn configure_queues [store, route, ^owner_root = nil]
   (mutate store (fn [state]
     (if (!= route/workspace state/workspace)
       (channel_error "forbidden" "The channel route belongs to another workspace."))
@@ -76,7 +76,7 @@
   (for id in remove (queue/holds .delete id))
   (if_not remove/.empty? (queue_changed queue)))
 
-(fn enqueue [store, supplied, decision, ^start_allowed start_allowed : Bool = false]
+(fn enqueue [store, supplied, decision, ^start_allowed : Bool = false]
   (let message (normalize_message supplied))
   (let id (message_key message))
   (let digest (key [message/account message/team message/channel message/thread
@@ -315,7 +315,7 @@
 
 # Caller holds the session admission gate and has checked current runtime
 # eligibility. Decisions are fresh owner responses for this finite snapshot.
-(fn claim_batch [store, session : Str, decisions, sequence : Int, ^members members = nil]
+(fn claim_batch [store, session : Str, decisions, sequence : Int, ^members = nil]
   (let proposed ($to_str "batch-" ($crypto/random_hex 16)))
   (mutate store (fn [state]
     (let queue (require_queue state session))
@@ -403,7 +403,7 @@
 
 # Only a definite pre-admission refusal can release these inputs. Unknown
 # outcomes remain prepared and must be resolved by the original request ID.
-(fn release_batch [store, batch_id : Str, ^reason reason : Str = "busy"]
+(fn release_batch [store, batch_id : Str, ^reason : Str = "busy"]
   (mutate store (fn [state]
     (let batch (state/batches .get batch_id))
     (if ($absent? batch) (channel_error "not_found" "Channel batch not found."))

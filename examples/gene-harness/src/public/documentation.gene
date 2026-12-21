@@ -45,7 +45,7 @@
     (fail (ServiceError ^code "invalid_request" ^_msg $"Documentation section ${section} was not found.")))
   ($str/trim ($str/join picked "\n")))
 
-(fn contribute_doc [host, name : Str, summary : Str, relative_path : Str, ^tags tags = [], ^docs references = [], ^section section = nil]
+(fn contribute_doc [host, name : Str, summary : Str, relative_path : Str, ^tags = [], ^docs:references = [], ^section = nil]
   (if ($absent? section)
     (host .PluginHost:contribute
       "docs"
@@ -56,7 +56,7 @@
       {^name name ^summary summary ^tags tags ^docs references
        ^text (section_text ($fs/read_text (reference_path relative_path)) section)})))
 
-(fn contribute_text_doc [host, name : Str, summary : Str, text : Str, ^tags tags = [], ^docs references = []]
+(fn contribute_text_doc [host, name : Str, summary : Str, text : Str, ^tags = [], ^docs:references = []]
   (host .PluginHost:contribute
     "docs"
     {^name name ^summary summary ^text text ^tags tags ^docs references}))

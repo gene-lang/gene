@@ -11,7 +11,7 @@
       (fn [workspace]
         (let server (listen ^host "127.0.0.1" ^port 0))
         (let account ($cell "account-a")) (let calls ($cell 0)) (let rejected ($cell false))
-        (let access (fn [^root root = nil]
+        (let access (fn [^root = nil]
           {^access_token "SECRET_ACCESS" ^account account/.get ^public {^label "Fixture registration"}}))
         (let provider (chatgpt_row ^root workspace ^base_url $"http://127.0.0.1:${server/port}/v1" ^access access))
         (let runner (spawn ^lane root (try

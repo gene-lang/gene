@@ -1233,7 +1233,7 @@ suite "compiler — GIR emission":
     check "task-frame=generator" in yieldChunk.disassemble()
 
   test "emits local slots for function parameters and locals":
-    let chunk = compileSource("(fn f [x ^scale s rest...] " &
+    let chunk = compileSource("(fn f [x ^scale:s rest...] " &
                               "  (var y (+ x s)) " &
                               "  (set y (+ y 1)) " &
                               "  [y rest])")
@@ -1368,7 +1368,7 @@ suite "compiler — GIR emission":
 
   test "emits slots for imported bindings":
     let selectedChunk = compileSource(
-      "(import foo, bar:baz ^from \"./lib\") (fn use [] [foo baz])")
+      "(import foo bar:baz ^from \"./lib\") (fn use [] [foo baz])")
     check selectedChunk.localNames == @["foo", "baz", "use"]
     let selectedProto = selectedChunk.functions[0]
     var sawFoo = false
@@ -1431,7 +1431,7 @@ suite "compiler — GIR emission":
     check callChunk.instructions[^2].intArg == 1
     check callChunk.instructions[^2].names == @["color"]
 
-    let fnChunk = compileSource("(fn draw [shape ^color c] [shape c])")
+    let fnChunk = compileSource("(fn draw [shape ^color:c] [shape c])")
     let proto = fnChunk.functions[0]
     check proto.params == @["shape"]
     check proto.namedParams.len == 1
@@ -2240,7 +2240,7 @@ suite "vm — macros":
 
   test "runtime macros keep syntax matching defaults and suspension":
     ck "(fn f [n] (macro m [x = `%n] x) (m)) (f 7)", "7"
-    ck "(fn f [n] (macro m [[a b] ^extra c] `(+ %a %b %c n)) " &
+    ck "(fn f [n] (macro m [[a b] ^extra:c] `(+ %a %b %c n)) " &
        "(m [1 2] ^extra 3)) (f 4)", "10"
     ck "(fn f [n] (macro m [] (await (spawn (+ n 1)))) (m)) (f 2)", "3"
     ck "(fn ^^generator f [n] (macro emit [] `(yield n)) (emit)) ($into (f 2) [])", "[2]"
@@ -2774,24 +2774,24 @@ suite "vm — macros":
        "[(0 -> + (temporary)) (try pipeline_local catch Fault \"hidden\")]", "[3 \"hidden\"]"
 
   test "macro calls bind named syntax props":
-    ck "(macro scaled [value ^by n] `(+ %value %n)) " &
+    ck "(macro scaled [value ^by:n] `(+ %value %n)) " &
        "(scaled ^by 3 7)",
        "10"
-    ck "(macro scaled [value ^by amount] `(+ %value %amount)) " &
+    ck "(macro scaled [value ^by:amount] `(+ %value %amount)) " &
        "(scaled ^by 4 9)",
        "13"
-    ck "(macro tagged [value ^tag t] `(quote (%t %value))) " &
+    ck "(macro tagged [value ^tag:t] `(quote (%t %value))) " &
        "(tagged ^tag item 7)",
        "(item 7)"
     expect GeneError:
-      discard runStr("(macro scaled [value ^by n] `(+ %value %n)) " &
+      discard runStr("(macro scaled [value ^by:n] `(+ %value %n)) " &
                      "(scaled 7)")
     expect GeneError:
-      discard runStr("(macro scaled [value ^by n] `(+ %value %n)) " &
+      discard runStr("(macro scaled [value ^by:n] `(+ %value %n)) " &
                      "(scaled ^other 3 7)")
 
   test "macro parameters destructure syntax patterns":
-    for signature in ["[x x]", "[x ^value x]", "[x x...]"]:
+    for signature in ["[x x]", "[x ^value:x]", "[x x...]"]:
       expect GeneError:
         discard compileSource("(macro duplicate " & signature & " `%x)")
     ck "(macro second [[_ value]] `%value) " &
@@ -2815,7 +2815,7 @@ suite "vm — macros":
     ck "(macro keep_syms [(items : (List Sym))] `(quote %items)) " &
        "(keep_syms [a b])",
        "[a b]"
-    ck "(macro keep_entry [^entry item : (List Sym)] `(quote %item)) " &
+    ck "(macro keep_entry [^entry:item : (List Sym)] `(quote %item)) " &
        "(keep_entry ^entry [a b])",
        "[a b]"
     expect GeneError:
@@ -2827,7 +2827,7 @@ suite "vm — macros":
     expect GeneError:
       discard runStr("(macro keep_syms [(items : (List Sym))] `(quote %items)) " &
                      "(keep_syms [a 1])")
-    ck "(macro named_pair [^entry [k v]] `(+ %k %v)) " &
+    ck "(macro named_pair [^entry:[k v]] `(+ %k %v)) " &
        "(named_pair ^entry [2 3])",
        "5"
     expect GeneError:
@@ -2839,7 +2839,7 @@ suite "vm — macros":
     ck "(macro second_or_first [x y = x] `%y) " &
        "[(second_or_first (+ 1 2)) (second_or_first 1 4)]",
        "[3 4]"
-    ck "(macro named_default [^value v = (+ 2 3)] `%v) " &
+    ck "(macro named_default [^value:v = (+ 2 3)] `%v) " &
        "[(named_default) (named_default ^value 8)]",
        "[5 8]"
     ck "(macro optional [x = nil] `%x) (optional)", "nil"
@@ -3049,7 +3049,7 @@ suite "vm — functions and closures":
     expect GeneError: discard runStr("((fn [x] x) 1 2)")
   test "duplicate parameter bindings are rejected":
     expect GeneError: discard runStr("(fn [x x] x)")
-    expect GeneError: discard runStr("(fn [x ^scale x] x)")
+    expect GeneError: discard runStr("(fn [x ^scale:x] x)")
     expect GeneError: discard runStr("(fn [x x...] x)")
   test "closures capture their environment":
     ck "(var adder (fn [a] (fn [b] (+ a b)))) ((adder 10) 5)", "15"
@@ -4205,7 +4205,7 @@ suite "vm — named arguments":
     ck "(var draw (fn [shape ^color] [shape color])) (draw ^color (+ 1 2) 5)",
        "[5 3]"
   test "named parameters can bind to a custom local":
-    ck "(var draw (fn [shape ^color c] [shape c])) (draw ^color \"blue\" \"square\")",
+    ck "(var draw (fn [shape ^color:c] [shape c])) (draw ^color \"blue\" \"square\")",
        "[\"square\" \"blue\"]"
   test "missing and unexpected named arguments raise":
     expect GeneError: discard runStr("(var draw (fn [shape ^color] [shape color])) (draw \"circle\")")
@@ -4254,7 +4254,7 @@ suite "vm — optional and default parameters":
     ck "(var f (fn [base ^width = (+ base 1)] width)) (f 4)", "5"
     ck "(var f (fn [base ^width = (+ base 1)] width)) (f ^width 10 4)", "10"
   test "custom local named defaults bind the local":
-    ck "(var f (fn [^width w = 2] w)) (f)", "2"
+    ck "(var f (fn [^width:w = 2] w)) (f)", "2"
   test "too many positional arguments still raise":
     expect GeneError: discard runStr("(var f (fn [x = 1] x)) (f 1 2)")
 

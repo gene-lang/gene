@@ -1,6 +1,6 @@
 (mod startup)
 
-(fn browser_connection_message [workspace : Str, ^supervised supervised : Bool = false] : Str
+(fn browser_connection_message [workspace : Str, ^supervised : Bool = false] : Str
   (if (|| ($os/stdout_tty?)
           (&& supervised (== ($os/env? "GENE_HARNESS_STDOUT_TTY") "1")))
     (let link ($fs/read_text ($fs/path/join workspace ".gene-harness/link")))
@@ -8,7 +8,7 @@
     else
       $"Use gene-harness --workspace ${workspace} link to connect a browser."))
 
-(fn print_browser_link [workspace : Str, ^supervised supervised : Bool = false] : Nil
+(fn print_browser_link [workspace : Str, ^supervised : Bool = false] : Nil
   # A supervised child's stdout is relayed; the launcher presents the link from
   # the readiness marker and its own actual terminal.
   (if supervised (return nil))

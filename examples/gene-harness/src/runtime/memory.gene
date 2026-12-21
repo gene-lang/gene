@@ -469,7 +469,7 @@
   (require_available service)
   (likely_duplicates (memory_notes (service_events service))))
 
-(fn list_notes [service, ^all all : Bool = false]
+(fn list_notes [service, ^all : Bool = false]
   (require_available service)
   (let rows [])
   (map_for [id note] in (memory_notes (service_events service))
@@ -595,9 +595,9 @@
 
 (type HostedMemory ^^private ^props {^token Any}
   (impl MemoryHost
-    (message search [query : Str, ^limit limit : Int = 5] : Any
+    (message search [query : Str, ^limit : Int = 5] : Any
       (search_notes (memory_service_for self) query limit))
-    (message get [id : Str, ^revision revision = nil] : Any
+    (message get [id : Str, ^revision = nil] : Any
       (get_note (memory_service_for self) id revision))
     (message sources [id : Str] : Any
       (note_sources (memory_service_for self) id))
@@ -605,7 +605,7 @@
       (prepare_request (memory_service_for self) context))
     (message command [raw : Str] : Any
       (operator_text (memory_service_for self) raw))
-    (message notes [^all all : Bool = false] : Any
+    (message notes [^all : Bool = false] : Any
       ($map (list_notes (memory_service_for self) ^all all) (fn [note] (operator_view note))))
     (message duplicates [] : Any
       (note_duplicates (memory_service_for self)))

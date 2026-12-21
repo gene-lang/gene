@@ -1439,9 +1439,6 @@ proc parseParams(analysis: WebAnalysis, value: Value,
   var i = 0
   var sawOptional = false
   while i < items.len:
-    if items[i].isSym(","):
-      inc i
-      continue
     var named = false
     if items[i].isSym("^") or items[i].isSym("^^"):
       if not allowNamed:
@@ -1449,13 +1446,35 @@ proc parseParams(analysis: WebAnalysis, value: Value,
           "functions only; this declaration takes positional parameters")
       named = true
       inc i
-      if i >= items.len or items[i].kind != vkSymbol:
+      if i >= items.len or items[i].isSym(":"):
         raise webError(loc, "named web parameter requires a name")
-    let name = items[i]
-    if name.kind != vkSymbol:
-      raise webError(loc, "web parameters must be simple named bindings")
-    if named and name.symVal.endsWith("...") and name.symVal.len > 3:
-      let restName = name.symVal[0 ..< name.symVal.len - 3]
+    let nameItem = items[i]
+    var argName = ""
+    var local = ""
+    var hasAlias = false
+    if named and nameItem.kind == vkNode and nameItem.head.isSym("msg") and
+        nameItem.props.len == 0 and nameItem.meta.len == 0 and
+        not nameItem.nodeImmutable and nameItem.body.len == 2 and
+        nameItem.body[0].kind == vkSymbol and nameItem.body[1].kind == vkSymbol:
+      argName = nameItem.body[0].symVal
+      local = nameItem.body[1].symVal
+      hasAlias = true
+      if argName.endsWith("...") or local.endsWith("..."):
+        raise webError(loc, "named rest parameter cannot have a local alias")
+      if ':' in argName or ':' in local:
+        raise webError(loc, "invalid named web parameter '^" & argName & ":" & local & "'")
+    elif nameItem.kind == vkSymbol:
+      argName = nameItem.symVal
+      local = argName
+      if named and ':' in argName:
+        raise webError(loc, "invalid named web parameter '^" & argName &
+          "'; write '^name:local' for a local alias or put spaces around ':' for a type annotation")
+    else:
+      raise webError(loc,
+        if named: "named web parameter requires a name"
+        else: "web parameters must be simple named bindings")
+    if named and not hasAlias and argName.endsWith("...") and argName.len > 3:
+      let restName = argName[0 ..< argName.len - 3]
       var j = i + 1
       var typ = webType(wtkAny)
       if j < items.len and items[j].isSym(":"):
@@ -1474,21 +1493,14 @@ proc parseParams(analysis: WebAnalysis, value: Value,
                           argName: restName, namedRest: true)
       i = j
       continue
-    if name.symVal.endsWith("...") and not named:
+    if argName.endsWith("...") and not named:
       raise webError(loc, "positional rest parameters are outside the web profile")
-    var local = name.symVal
-    var j = i + 1
-    if named and j < items.len and items[j].kind == vkSymbol and
-        not items[j].isSym(":") and not items[j].isSym(",") and
-        not items[j].isSym("^") and not items[j].isSym("^^"):
-      # `^name local : T` — the wire name and the binding differ, as on the VM.
-      local = items[j].symVal
-      inc j
+    let j = i + 1
     if j + 1 >= items.len or not items[j].isSym(":"):
       raise webError(loc,
-        "exported web parameter '" & name.symVal & "' requires an annotation")
+        "exported web parameter '" & argName & "' requires an annotation")
     if items[j + 1].isSym("="):
-      raise webError(loc, "web parameter '" & name.symVal &
+      raise webError(loc, "web parameter '" & argName &
         "' requires a type annotation before its default")
     let typ = if abstractSelf: analysis.parseAbstractAnnotation(items[j + 1], loc)
               else: analysis.parseAnnotation(items[j + 1], loc)
@@ -1497,7 +1509,7 @@ proc parseParams(analysis: WebAnalysis, value: Value,
     if hasDefault:
       if not declarationDefaults:
         raise webError(loc, "js/fn parameters cannot declare Gene defaults")
-      if j + 3 >= items.len or items[j + 3].isSym(","):
+      if j + 3 >= items.len:
         raise webError(loc, "web parameter default requires a value")
       defaultSource = items[j + 3]
     # Only `= default` makes a parameter omissible, as in the VM.
@@ -1510,7 +1522,7 @@ proc parseParams(analysis: WebAnalysis, value: Value,
                         emittedName: escapeHostGlobal(mangleWebName(local)), typ: typ,
                         loc: loc, named: named,
                         optional: optional,
-                        argName: name.symVal, hasDefault: hasDefault,
+                        argName: argName, hasDefault: hasDefault,
                         defaultSource: defaultSource)
     i = j + (if hasDefault: 4 else: 2)
 
@@ -5176,9 +5188,6 @@ proc analyzeExpr(analysis: WebAnalysis, value: Value,
     result = WebExpr(kind: wekList, loc: loc,
                      immutable: value.listImmutable)
     for item in value.listItems:
-      # A comma in a list literal is a separator, as on the VM (the reader
-      # keeps it in `[...]` for parameter lists).
-      if item.isSym(","): continue
       let analyzed = analysis.analyzeExpr(item, bindings, itemType)
       if itemType == nil: itemType = analyzed.typ
       requireType(analysis, loc, analyzed.typ, itemType, "list item")

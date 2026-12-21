@@ -29,7 +29,7 @@
 
 # A reason text when `value` is not inert data (literal lists, maps, text,
 # numbers, booleans, nil), otherwise nil. Executable nodes and symbols fail.
-(fn data_problem [value, ^depth depth : Int = 0]
+(fn data_problem [value, ^depth : Int = 0]
   (if (> depth max_nesting) (return "nesting is too deep"))
   (match value
     when (node : Node) (return "contains executable forms; memory must be literal data")
@@ -80,7 +80,7 @@
 (fn handle_text [handle] : Str
   (if (== ($head handle) Str) handle else ($to_str handle)))
 
-(fn string_list [value, label : Str, limit : Int, ^item_limit item_limit : Int = 256]
+(fn string_list [value, label : Str, limit : Int, ^item_limit : Int = 256]
   (if ($absent? value) (return {^value []}))
   (if (!= ($head value) List) (return {^error $"${label} must be a list of text"}))
   (if (> value/.size limit) (return {^error $"${label} has more than ${limit} entries"}))
@@ -162,7 +162,7 @@
   (if (<= ($str/byte_size text) max_excerpt_bytes) text
     else ($str/slice_bytes text 0 max_excerpt_bytes)))
 
-(fn evidence_entry [handle : Str, source_class : Str, body : Str, ^turn turn = nil] : Map
+(fn evidence_entry [handle : Str, source_class : Str, body : Str, ^turn = nil] : Map
   {^handle handle ^source_class source_class ^digest ($crypto/sha256 body)
    ^excerpt (bounded_excerpt body) ^turn turn})
 
@@ -223,8 +223,8 @@
 # entries; `suppressed` answers whether a candidate ID was forgotten. The
 # plan is {^decisions [...] ^changes [{^key ^state}] ^seq}. Candidates later in
 # the round see earlier ones, so two identical statements save only once.
-(fn plan_admission [candidates, notes, resolved, suppressed, ^round_id round_id : Str, ^at at : Str,
-                    ^session session : Str, ^turn turn = nil, ^seq seq : Int = 0]
+(fn plan_admission [candidates, notes, resolved, suppressed, ^round_id : Str, ^at : Str,
+                    ^session : Str, ^turn = nil, ^seq : Int = 0]
   (let working {})
   (map_for [id note] in notes (working .put id note))
   (let decisions [])
@@ -313,7 +313,7 @@
 
 # Applicable active notes ranked by lexical score; ties break on ID. Pinned
 # notes are not special here: `pinned_notes` selects those.
-(fn rank_notes [notes, query : Str, ^limit limit : Int = 5, ^now now : Str = ""]
+(fn rank_notes [notes, query : Str, ^limit : Int = 5, ^now : Str = ""]
   (let terms (query_terms query))
   (let scored [])
   (map_for [id note] in notes
@@ -326,7 +326,7 @@
 (fn applicable? [note, now : Str] : Bool
   (|| ($absent? note/valid_until) (== now "") (> note/valid_until now)))
 
-(fn pinned_notes [notes, ^now now : Str = ""]
+(fn pinned_notes [notes, ^now : Str = ""]
   (let pinned [])
   (map_for [id note] in notes
     (if (&& (== note/status "active") note/pinned (applicable? note now)) (pinned .push note)))

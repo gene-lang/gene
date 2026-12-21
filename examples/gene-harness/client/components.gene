@@ -1,6 +1,6 @@
 (mod harness_web_components ^profile web)
 
-(fn render_element [tree : Any, on_command : (Fn [Str] Nil), on_prompt : (Fn [Str] Nil), on_navigate : (Fn [Str Str] Nil), enabled : Bool, buttons : (List Any), ^widgets widgets : Any = nil] : EventTarget
+(fn render_element [tree : Any, on_command : (Fn [Str] Nil), on_prompt : (Fn [Str] Nil), on_navigate : (Fn [Str Str] Nil), enabled : Bool, buttons : (List Any), ^widgets : Any = nil] : EventTarget
   (if ($absent? tree) (return ($dom/create_text "")))
   (if ($leaf? tree)
     (var text : Str tree)

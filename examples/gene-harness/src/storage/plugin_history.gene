@@ -97,7 +97,7 @@
                         else {^kind "reviewed_plan" ^plan origin/plan})))
       ^at ($to_str ($now))}))
 
-(fn history_list [store, head, ^limit limit : Int = 100, ^before before = nil]
+(fn history_list [store, head, ^limit : Int = 100, ^before = nil]
   (if (|| (< limit 1) (> limit 1000)) (history_error "history limit must be between 1 and 1000"))
   (let items [])
   (var current head)
@@ -140,7 +140,7 @@
   (history_error
     $"plugin ${id} has no stored entry at revision ${revision}; restore defaults separately"))
 
-(fn append_history_result [store, reference : Str, result, ^kind kind : Str = "outcome"]
+(fn append_history_result [store, reference : Str, result, ^kind : Str = "outcome"]
   (if_not (["outcome" "attempt"] .contains? kind)
     (history_error "history result kind must be outcome or attempt"))
   # The caller holds the workspace mutation gate/ownership. Results are
@@ -156,7 +156,7 @@
   (store .Store:put key record)
   record)
 
-(fn history_results [store, reference : Str, ^kind kind : Str = "outcome"]
+(fn history_results [store, reference : Str, ^kind : Str = "outcome"]
   (if_not (["outcome" "attempt"] .contains? kind)
     (history_error "history result kind must be outcome or attempt"))
   (let records [])

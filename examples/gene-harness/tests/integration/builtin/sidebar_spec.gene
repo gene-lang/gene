@@ -5,7 +5,7 @@
 (import register_plugin ^from "../../../src/storage/workspace_activation")
 (import restore_plugin set_plugin_enabled ^from "../../../src/storage/workspace_repair")
 
-(fn sidebar_component [service, ^safe safe : Bool = false]
+(fn sidebar_component [service, ^safe : Bool = false]
   (let status (host_status ^safe safe service))
   (for component in status/web_components
     (if (== component/name "conversation_sidebar") (return component)))

@@ -49,7 +49,7 @@
     {^items (state/items .map (fn [item]
       (if (== item/from action/args/from) {^from item/from ^to item/to ^keep (! item/keep)} else item)))}))""")
 
-(fn click [runtime, id : Str, card, ^name name : Str = "toggle"]
+(fn click [runtime, id : Str, card, ^name : Str = "toggle"]
   (card_action runtime "default"
     {^input_id id ^card "renames" ^action "update" ^name name ^args {^from "a"}
      ^definition_revision card/definition_revision ^revision card/revision

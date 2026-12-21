@@ -186,7 +186,7 @@ line two"""
   current)
 
 (fn inspect_pair [pair]
-  (var [key, value] pair)
+  (var [key value] pair)
   {^key key ^value value})
 
 # Errors, cleanup, tasks, and structured concurrency.
@@ -225,7 +225,7 @@ line two"""
 
 # A template that declares a temporary around caller syntax names it with
 # $gensym, so no caller name can be captured.
-(macro swap_values [a b]
+(macro swap_values [a, b]
   (let tmp ($gensym "tmp"))
   `(do (var %tmp %a) (set %a %b) (set %b %tmp)))
 

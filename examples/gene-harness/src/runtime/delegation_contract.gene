@@ -54,7 +54,7 @@
 
 (fn delegation_source [id : Str, number : Int] : Str $"${id}@${number}")
 
-(fn normalize_delegation_wait [value, ^wake_on_questions wake_on_questions : Bool = false]
+(fn normalize_delegation_wait [value, ^wake_on_questions : Bool = false]
   (if (["all" "any"] .contains? value)
     (return {^mode value ^ids [] ^wake_on_questions wake_on_questions}))
   (if (|| (!= ($head value) List) value/.empty?)
@@ -122,7 +122,7 @@
   (if (&& question (|| (== wait/mode "any") wait/wake_on_questions)) (return true))
   (if (== wait/mode "any") any_terminal else all_terminal))
 
-(fn delegation_result_data [value, ^depth depth : Int = 0]
+(fn delegation_result_data [value, ^depth : Int = 0]
   (if (> depth 32) (delegation_error "invalid_result" "Delegation result exceeds 32 levels."))
   (let kind ($head value))
   (if ([Nil Nil Bool Int Float Str Sym] .contains? kind) (return value))

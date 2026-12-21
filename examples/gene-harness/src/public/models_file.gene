@@ -21,7 +21,7 @@
 (fn require_list [value, label]
   (if (!= ($head value) List) (config_error $"${label} must be a list")))
 
-(fn validate_model [value, ^provider required_provider : Bool = false]
+(fn validate_model [value, ^provider:required_provider : Bool = false]
   (fields value ["provider" "id" "label" "rank" "window" "max_output" "input"
     "efforts" "default_effort" "hidden" "effective_percent" "prompt_limit_bytes" "pricing"] "model")
   (require_text value/id "Model id")
@@ -102,7 +102,7 @@
     ^effort (?? value/effort "auto")})
   ($thaw ($freeze value)))
 
-(fn normalize_models_file [value, ^reserved reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
+(fn normalize_models_file [value, ^reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
   (fields value ["version" "default" "providers" "models" "presets"] "models.gene")
   (if (!= value/version 1) (config_error "Unsupported models.gene version"))
   (let default (?? value/default {}))
@@ -144,7 +144,7 @@
 
 (fn models_path [root : Str] ($fs/path/join root ".gene-harness" "models.gene"))
 
-(fn read_models_file [root : Str, ^reserved reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
+(fn read_models_file [root : Str, ^reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
   (let path (models_path root))
   (if (! ($fs/exists? path))
     (return {^config {^version 1 ^default {} ^providers [] ^models [] ^presets []}
@@ -161,8 +161,8 @@
     {^config {^version 1 ^default {} ^providers [] ^models [] ^presets []}
      ^errors [{^section "file" ^reason $err/.message}] ^digest digest}))
 
-(fn write_models_file [root : Str, value, expected : Str, ^wait_ms wait_ms : Int = 1000,
-  ^reserved reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
+(fn write_models_file [root : Str, value, expected : Str, ^wait_ms : Int = 1000,
+  ^reserved = ["chatgpt" "claude" "anthropic" "openrouter" "deepseek" "offline" "scripted"]]
   (let checked (normalize_models_file ^reserved reserved value))
   (if (! checked/errors/.empty?) (config_error checked/errors/0/reason))
   ($fs/make_dir ($fs/path/join root ".gene-harness"))

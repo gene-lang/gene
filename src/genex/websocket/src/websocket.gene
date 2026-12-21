@@ -7,10 +7,10 @@
 
 # Poll the handshake cooperatively so task cancellation can close an in-flight
 # TLS/upgrade operation without blocking the host's other sessions.
-(fn open [native, url : Str, ^protocol protocol : Str = "", ^ca_file ca_file : Str = "",
-          ^timeout_ms timeout_ms : Int = 5000,
-          ^max_message_bytes max_message_bytes : Int = 16777216,
-          ^max_queued_bytes max_queued_bytes : Int = 8388608]
+(fn open [native, url : Str, ^protocol : Str = "", ^ca_file : Str = "",
+          ^timeout_ms : Int = 5000,
+          ^max_message_bytes : Int = 16777216,
+          ^max_queued_bytes : Int = 8388608]
   (if (|| (< timeout_ms 1) (> timeout_ms 2147483647)
           (< max_message_bytes 1) (> max_message_bytes 16777216)
           (< max_queued_bytes 1) (> max_queued_bytes 8388608))
@@ -41,7 +41,7 @@
 
 # Offer one subprotocol and require the server to select it (RFC 6455 §4.1).
 # A peer that ignores the offer fails the connect instead of being admitted.
-(fn connect_protocol [native url : Str protocol : Str ^timeout_ms timeout_ms : Int = 5000]
+(fn connect_protocol [native url : Str protocol : Str ^timeout_ms : Int = 5000]
   (try (native/connect_protocol url protocol timeout_ms)
     catch Error (fail (new WebSocketError (native/last_error)))))
 

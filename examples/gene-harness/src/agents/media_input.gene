@@ -13,7 +13,7 @@
       ^base64 encoded ^data_url $"data:${record/mime};base64,${encoded}"}))
   {^mime record/mime ^data encoded ^detail detail})
 
-(fn expand_media_messages [runtime, messages, ^inventory inventory = nil]
+(fn expand_media_messages [runtime, messages, ^inventory = nil]
   (let result [])
   (var store nil)
   (for message in messages

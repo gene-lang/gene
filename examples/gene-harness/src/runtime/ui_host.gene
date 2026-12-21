@@ -83,10 +83,10 @@
     (message configure [settings] : Any (configure_ui self settings))
     (message preview [name : Str, state = {}] : Any
       (immutable_view (ui_preview (/runtime (require_service self)) name state)))
-    (message validate [tree, ^view view : Str = ""] : Any
+    (message validate [tree, ^view : Str = ""] : Any
       (ui_validate_fragment ^view view (/runtime (require_service self)) tree))
-    (message receipts [^view view : Str = "", ^status status : Str = "", ^input_id input_id : Str = "",
-                       ^before before : Int = 0, ^limit limit : Int = 25] : Any
+    (message receipts [^view : Str = "", ^status : Str = "", ^input_id : Str = "",
+                       ^before : Int = 0, ^limit : Int = 25] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (list_action_receipts runtime/services/values/actions/log
         ^view view ^status status ^input_id input_id ^before before ^limit limit)))))

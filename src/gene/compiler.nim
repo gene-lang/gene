@@ -1829,11 +1829,20 @@ proc compileSubBody(c: var Compiler, forms: openArray[Value],
     child.chunk.localNames = child.localNames
   child.chunk
 
-proc isParamTerminator(s: string): bool =
-  s.len == 0 or s in [",", "^", "^^"]
-
 proc isRestParam(s: string): bool =
   s.len > 3 and s.endsWith("...")
+
+proc splitNamedParamItem(item: Value):
+    tuple[ok, hasAlias: bool, arg, local: string] =
+  ## Parse the name item following `^` or `^^` in a parameter list: either
+  ## `name` (`arg == local`) or `name:local` (read as `(msg name local)`).
+  if item.kind == vkSymbol:
+    return (true, false, item.symVal, item.symVal)
+  if item.kind == vkNode and item.head.isSymbol("msg") and
+      item.props.len == 0 and item.meta.len == 0 and not item.nodeImmutable and
+      item.body.len == 2 and
+      item.body[0].kind == vkSymbol and item.body[1].kind == vkSymbol:
+    return (true, true, item.body[0].symVal, item.body[1].symVal)
 
 proc signatureBindingPatterns(paramList: Value): seq[Value] =
   ## Only classify binder positions. The ordinary fn/fexpr parsers own validity,
@@ -1845,18 +1854,24 @@ proc signatureBindingPatterns(paramList: Value): seq[Value] =
     let item = items[i]
     inc i
     let spelling = item.symbolText
-    if spelling == ",": continue
     if spelling in [":", "="]:
       inc i
       continue
     var pattern = item
     if spelling in ["^", "^^"]:
       if i >= items.len: break
-      pattern = items[i]
+      let namedItem = items[i]
       inc i
-      if i < items.len and items[i].symbolText notin ["^", "^^", ",", ":", "="]:
+      let split = splitNamedParamItem(namedItem)
+      if split.ok and split.hasAlias:
+        pattern = newSym(split.local)
+      elif namedItem.kind == vkSymbol and namedItem.symVal.endsWith(":") and
+          namedItem.symVal.len > 1 and
+          i < items.len and items[i].kind in {vkList, vkMap, vkNode}:
         pattern = items[i]
         inc i
+      else:
+        pattern = namedItem
     if pattern.kind == vkSymbol and pattern.symVal.isRestParam:
       pattern = newSym(pattern.symVal[0 .. ^4])
     result.add pattern
@@ -1968,9 +1983,9 @@ proc parseParamAdornment(c: Compiler, paramList: Value,
       break
 
 proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
-  ## Extract positional and named parameter bindings from an `[a ^name b]`
-  ## vector. `^name` appears as `^` followed by `name`, and rest parameters
-  ## appear as symbols like `xs...`.
+  ## Extract positional and named parameter bindings from an `[a, ^name:local]`
+  ## vector. `^name` appears as `^` followed by `name` (or `(msg name local)`
+  ## for `^name:local`), and rest parameters appear as symbols like `xs...`.
   if paramList.kind != vkList: return
   var defaultContext: ref Compiler
   let items = paramList.listItems
@@ -1982,19 +1997,20 @@ proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
     case s
     of "":
       inc i
-    of ",":
-      inc i
     of "^", "^^":
       if sawRest:
         raise newException(GeneError, "named parameter cannot follow a rest parameter")
       inc i
-      if i >= items.len or items[i].kind != vkSymbol:
+      if i >= items.len or items[i].isSymbol(":"):
         raise newException(GeneError, "named parameter requires a name")
       let namedItem = items[i]
-      if namedItem.symVal.isRestParam:
+      let split = splitNamedParamItem(namedItem)
+      if not split.ok:
+        raise newException(GeneError, "named parameter requires a name")
+      if not split.hasAlias and split.arg.isRestParam:
         if result.namedRest.len > 0:
           raise newException(GeneError, "duplicate named rest parameter")
-        result.namedRest = namedItem.symVal[0 .. ^4]
+        result.namedRest = split.arg[0 .. ^4]
         if result.namedRest.len == 0:
           raise newException(GeneError, "named rest parameter requires a name")
         inc i
@@ -2003,21 +2019,28 @@ proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
           raise newException(GeneError, "named rest parameter cannot have a default")
         result.namedRestType = restAdornment.typeExpr
         continue
-      let arg = rejectOptionalSuffix(namedItem.symVal, "named parameter",
-        "write `^" & namedItem.symVal[0 .. ^2] &
+      if split.hasAlias and (split.arg.isRestParam or split.local.isRestParam):
+        raise newException(GeneError, "named rest parameter cannot have a local alias")
+      if ':' in split.arg or ':' in split.local:
+        raise newException(GeneError,
+          "invalid named parameter '^" &
+          (if split.hasAlias: split.arg & ":" & split.local else: split.arg) &
+          "'; write '^name:local' for a local alias or put spaces around ':' for a type annotation")
+      let arg = rejectOptionalSuffix(split.arg, "named parameter",
+        "write `^" & split.arg[0 .. ^2] &
         " : T? = nil` for an optional named parameter")
       if arg.len == 0:
         raise newException(GeneError, "named parameter requires a name")
-      inc i
-      var local = arg
-      if i < items.len:
-        let maybeLocal = items[i].symbolText
-        if not maybeLocal.isParamTerminator and maybeLocal notin [":", "="]:
-          local = rejectOptionalSuffix(maybeLocal, "named parameter local",
+      let local =
+        if split.hasAlias:
+          let checked = rejectOptionalSuffix(split.local, "named parameter local",
             "annotate the named parameter with a nil-admitting type instead")
-          if local.len == 0:
+          if checked.len == 0:
             raise newException(GeneError, "named parameter local requires a name")
-          inc i
+          checked
+        else:
+          arg
+      inc i
       # Only `= default` makes a parameter omissible; its type says which
       # values it accepts, not whether it may be left out.
       let adornment = c.parseParamAdornment(paramList, defaultContext, items, i)
@@ -2099,9 +2122,6 @@ proc parseMacroFlatAdornment(items: openArray[Value], i: var int,
     else:
       break
 
-proc isMacroNamedTerminator(value: Value): bool =
-  value.kind == vkSymbol and value.symVal in [",", "^", "^^"]
-
 proc macroParamDef(c: Compiler, paramList: Value): tuple[params: seq[MacroParam],
                                                          named: seq[MacroNamedParam],
                                                          rest: string] =
@@ -2128,40 +2148,62 @@ proc macroParamDef(c: Compiler, paramList: Value): tuple[params: seq[MacroParam]
       validateMacroParamPattern(adornment.pattern)
       result.params.add MacroParam(pattern: adornment.pattern,
                                    defaultValue: adornment.defaultValue)
-    of ",":
-      inc i
     of "^", "^^":
       if sawRest:
         raise newException(GeneError, "named parameter cannot follow a rest parameter")
       inc i
-      if i >= items.len or items[i].kind != vkSymbol:
+      if i >= items.len or items[i].isSymbol(":"):
         raise newException(GeneError, "named parameter requires a name")
-      if items[i].symVal.isRestParam:
-        raise newException(GeneError,
-          "named rest parameters are not supported in macro/fexpr parameters")
-      let arg = rejectOptionalSuffix(items[i].symVal, "named parameter",
-        "use a default (`^" & items[i].symVal[0 .. ^2] &
+      let namedItem = items[i]
+      var rawArg = ""
+      var pattern: Value
+      var hasExplicitPattern = false
+      let split = splitNamedParamItem(namedItem)
+      if split.ok:
+        if not split.hasAlias and split.arg.isRestParam:
+          raise newException(GeneError,
+            "named rest parameters are not supported in macro/fexpr parameters")
+        if split.hasAlias:
+          if split.arg.isRestParam or split.local.isRestParam:
+            raise newException(GeneError,
+              "named rest parameters are not supported in macro/fexpr parameters")
+          if ':' in split.arg or ':' in split.local:
+            raise newException(GeneError,
+              "invalid named parameter '^" & split.arg & ":" & split.local &
+              "'; write '^name:local'")
+          rawArg = split.arg
+          let localName = rejectOptionalSuffix(split.local,
+            "named parameter local", "use a default `= nil` instead")
+          if localName.len == 0:
+            raise newException(GeneError, "named parameter local requires a name")
+          pattern = newSym(localName)
+          hasExplicitPattern = true
+          inc i
+        elif split.arg.endsWith(":") and split.arg.len > 1 and
+            ':' notin split.arg[0 .. ^2] and
+            i + 1 < items.len and items[i + 1].kind in {vkList, vkMap, vkNode}:
+          # `^entry:[k v]` destructures a named macro parameter with a compound pattern.
+          rawArg = split.arg[0 .. ^2]
+          pattern = items[i + 1]
+          hasExplicitPattern = true
+          i += 2
+        else:
+          if ':' in split.arg:
+            raise newException(GeneError,
+              "invalid named parameter '^" & split.arg &
+              "'; write '^name:local' for a local alias or put spaces around ':' for a type annotation")
+          rawArg = split.arg
+          inc i
+      else:
+        raise newException(GeneError, "named parameter requires a name")
+      let arg = rejectOptionalSuffix(rawArg, "named parameter",
+        "use a default (`^" & rawArg[0 .. ^2] &
         " = nil`) for an optional macro/fexpr parameter")
       if arg.len == 0:
         raise newException(GeneError, "named parameter requires a name")
+      if not hasExplicitPattern:
+        pattern = newSym(arg)
       var defaultValue = MacroDefault()
-      inc i
-      var pattern = newSym(arg)
-      if i < items.len:
-        let maybePattern = items[i]
-        let maybeSymbol = maybePattern.symbolText
-        if not maybePattern.isMacroNamedTerminator and
-            maybeSymbol notin [":", "="]:
-          if maybePattern.kind == vkSymbol:
-            let localName = rejectOptionalSuffix(maybePattern.symVal,
-              "named parameter local", "use a default `= nil` instead")
-            if localName.len == 0:
-              raise newException(GeneError,
-                "named parameter local requires a name")
-            pattern = newSym(localName)
-          else:
-            pattern = maybePattern
-          inc i
       let adornment = parseMacroFlatAdornment(items, i, pattern)
       if adornment.defaultValue.optional:
         defaultValue = adornment.defaultValue
@@ -2489,10 +2531,7 @@ proc macroPatternItems(target: Value): tuple[items: seq[Value], ok: bool] =
 
 proc macroMatchSequence(patterns, items: seq[Value],
                         env: var Table[string, Value]): bool =
-  var ps: seq[Value]
-  for pattern in patterns:
-    if not pattern.isSymbol(","):
-      ps.add pattern
+  let ps = patterns
   var restIdx = -1
   for i, pattern in ps:
     if pattern.isRestPattern:
@@ -6671,9 +6710,6 @@ proc parseFfiParams(params: Value, context = "ffi/fn"): seq[FfiParam] =
   let items = params.listItems
   var i = 0
   while i < items.len:
-    if items[i].isSymbol(","):
-      inc i
-      continue
     if items[i].kind != vkSymbol:
       raise newException(GeneError, context & " parameter must start with a name")
     let name = items[i].symVal
@@ -8032,13 +8068,7 @@ proc hasValueSpread(values: openArray[Value]): bool =
     inc i
 
 proc listLiteralItems(value: Value): seq[Value] =
-  ## A list literal's items without separator commas. The reader keeps `,` in
-  ## `[...]` because parameter lists give it meaning (`[^a, b]` ends the named
-  ## parameter `a`; `[^a b]` gives it the local `b`). As a value, a comma is
-  ## only a separator, as it already is in calls and maps.
-  for item in value.listItems:
-    if not item.isSymbol(","):
-      result.add item
+  value.listItems
 
 proc compileListValue(c: var Compiler, value: Value) =
   let items = listLiteralItems(value)
@@ -9216,8 +9246,6 @@ proc parseTypeBodySchema(schema: Value): seq[TypeBodyField] =
     raise newException(GeneError, "type ^body must be a list")
   var sawRest = false
   for item in schema.listItems:
-    if item.isSymbol(","):
-      continue
     if sawRest:
       raise newException(GeneError,
         "type ^body rest field must be the final body field")

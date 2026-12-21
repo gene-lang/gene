@@ -152,7 +152,7 @@
 # Trusted host callbacks declare table -> record IDs for selective detachment;
 # nil IDs select the entire table. A selector is evaluated under this gate.
 # Omission is the safe full-copy path for configuration and maintenance.
-(fn mutate [store : ChannelStore, operation, ^changes changes = nil]
+(fn mutate [store : ChannelStore, operation, ^changes = nil]
   (if (== (/ui_render ($runtime/context)) true)
     (channel_error "forbidden" "Render callbacks cannot change channel state."))
   (store/gate (fn []

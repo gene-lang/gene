@@ -2,7 +2,7 @@
 
 (type InputError : Error ^props {^field Str})
 
-(fn greet [name : Str, ^loud flag : Bool = false] : Str
+(fn greet [name : Str, ^loud:flag : Bool = false] : Str
   @doc "Greet one person."
   @see ["book/values/text" "book/functions/functions"]
   @status "experimental"

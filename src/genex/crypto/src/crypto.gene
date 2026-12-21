@@ -52,7 +52,7 @@
 # The helper deliberately supports one pinned JOSE algorithm. Unsupported keys
 # or algorithms fail closed, and no unverified claim is returned.
 (fn verify_id_token [token : Str, jwks, issuer : Str, audience : Str, nonce : Str, now : Int,
-  ^access_token access_token = nil, ^require_nonce require_nonce : Bool = true]
+  ^access_token = nil, ^require_nonce : Bool = true]
   (try
     (if (|| (> ($str/byte_size token) 131072) (== issuer "") (== audience "") (== nonce ""))
       (fail (CryptoError ^_msg "Invalid ID token")))

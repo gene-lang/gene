@@ -243,7 +243,7 @@
           else shown_revision)))))
 
 (fn open_editor [panel : EditorPanel, path : Str,
-                 ^from first : Int = 0, ^to last : Int = 0] : Nil
+                 ^from:first : Int = 0, ^to:last : Int = 0] : Nil
   (var chosen (if (== path "") (string_or panel/path "") else path))
   (if (== chosen "")
     (say panel "Choose a workspace file to open.")
@@ -286,7 +286,7 @@
   (string_or selection/text ""))
 
 (fn selection_prompt [path : Str, revision : Str, start : Int, finish : Int,
-                      source : Str, ^kind kind : Str] : Str
+                      source : Str, ^kind : Str] : Str
   $"[Gene ${kind}] ${path} (UTF-8 bytes ${start}-${finish}, revision ${revision})\n```gene\n${source}\n```")
 
 (fn attach_draft [panel : EditorPanel] : Nil
@@ -498,8 +498,8 @@
 (fn create_editor_panel [root : EventTarget,
                          api : (Fn [Str Str Any (Fn [Int Any] Nil)] Nil),
                          stage : (Fn [Str] Nil),
-                         ^workspace workspace : Str = "",
-                         ^slot slot : Str = "panel"] : EditorPanel
+                         ^workspace : Str = "",
+                         ^slot : Str = "panel"] : EditorPanel
   (var panel
     (EditorPanel
       ^workspace workspace

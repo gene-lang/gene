@@ -263,12 +263,12 @@
   nil)
 
 (fn new_harness
-  [^event_store event_store = nil,
-   ^event_scope event_scope : Str = "session",
-   ^event_stream event_stream : Str = "default",
-   ^workspace workspace = nil,
-   ^plugin_services plugin_services = nil,
-   ^limits limits = nil] : Harness
+  [^event_store = nil,
+   ^event_scope : Str = "session",
+   ^event_stream : Str = "default",
+   ^workspace = nil,
+   ^plugin_services = nil,
+   ^limits = nil] : Harness
   (var h
     (Harness ^plugin_services plugin_services ^plugins ($cell (fresh_map))
              ^plugin_errors ($cell (fresh_map))
@@ -320,8 +320,8 @@
             ^name envelope/type ^envelope envelope)))))
   h)
 
-(fn ^^private reconcile_cordis_harness [h : Harness, ^strict strict : Bool = false,
-  ^pending pending : Bool = false, ^accept accept = nil, ^commit commit = nil, ^committed committed = nil, ^prepare prepare = nil]
+(fn ^^private reconcile_cordis_harness [h : Harness, ^strict : Bool = false,
+  ^pending : Bool = false, ^accept = nil, ^commit = nil, ^committed = nil, ^prepare = nil]
   (h/composer/bridge/gate (fn []
   (h/composer/bridge/reconciling .set true)
   (let publication ($cell true))
@@ -357,8 +357,8 @@
     (h/registries/.get .delete name))
   nil)
 
-(fn ^^private reconcile_cordis_harness_serial [h : Harness, ^strict strict : Bool = false,
-  ^pending pending : Bool = false, ^accept accept = nil, ^commit commit = nil, ^committed committed = nil, ^prepare prepare = nil]
+(fn ^^private reconcile_cordis_harness_serial [h : Harness, ^strict : Bool = false,
+  ^pending : Bool = false, ^accept = nil, ^commit = nil, ^committed = nil, ^prepare = nil]
   (let baseline h/registries/.get)
   (let baseline_ledger h/ledger/.get)
   (let baseline_index h/row_index/.get)
@@ -378,8 +378,8 @@
     (set h/registry_observer baseline_observer)
     (fail $err)))
 
-(fn ^^private reconcile_registry_candidate [h : Harness, ^strict strict : Bool = false,
-  ^pending pending : Bool = false, ^accept accept = nil, ^commit commit = nil, ^prepare prepare = nil]
+(fn ^^private reconcile_registry_candidate [h : Harness, ^strict : Bool = false,
+  ^pending : Bool = false, ^accept = nil, ^commit = nil, ^prepare = nil]
   (let previous h/composer/bridge/published/.get)
   (h/registries .set (clone_registries h))
   (h/ledger .set (clone_ledger h))
@@ -419,7 +419,7 @@
   (publish_registry_snapshot h)
   result/snapshot)
 
-(fn apply_plugin_set [h : Harness, admissions, accept, commit, ^pending pending : Bool = false, ^prepare prepare = nil]
+(fn apply_plugin_set [h : Harness, admissions, accept, commit, ^pending : Bool = false, ^prepare = nil]
   (run_composition_change h/snapshots (fn []
     (let previous_plugins h/plugins/.get)
     (let previous_options h/composer/bridge/entries/.get)
@@ -449,7 +449,7 @@
         (h/plugin_errors .set previous_errors)
         (fail $err))))))
 
-(fn put_cordis_plugin [h : Harness, plugin : Plugin, entry_options, ^replace replace : Bool = false]
+(fn put_cordis_plugin [h : Harness, plugin : Plugin, entry_options, ^replace : Bool = false]
   (run_composition_change h/snapshots (fn []
   (if ($absent? h/composition) (fail (HarnessError ^_msg "Harness has no Cordis composition")))
   (if (&& (! replace) ($present? (h/plugins .get; .get plugin/id)))

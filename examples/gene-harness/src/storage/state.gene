@@ -156,7 +156,7 @@
 # Reserve the widest sequence number when preparing data before commit. A
 # queued event must still fit after other records advance the stream.
 (fn core_event_size [scope : Str, stream : Str, event,
-                     ^projection projection : Str = ""] : Int
+                     ^projection : Str = ""] : Int
   (byte_size (write_data
     (stamped_envelope scope stream event "core" "core" projection 9223372036854775807))))
 
@@ -229,7 +229,7 @@
 
 (fn append_core_event
   [events : EventStore, scope : Str, stream : Str, event,
-   ^projection projection : Str = ""]
+   ^projection : Str = ""]
   (append_stamped_event events scope stream event "core" "core" projection))
 
 (fn append_plugin_event
@@ -248,7 +248,7 @@
 
 (fn prepare_plugin_state
   [events : EventStore, scope : Str, stream : Str, plugin : Str, state,
-   ^version version : Int = 1, ^writer writer = nil]
+   ^version : Int = 1, ^writer = nil]
   (require_open events)
   (validate_scope scope)
   (var event ($freeze
@@ -261,7 +261,7 @@
 
 (fn record_plugin_state
   [events : EventStore, scope : Str, stream : Str, plugin : Str, state,
-   ^version version : Int = 1]
+   ^version : Int = 1]
   (var event (prepare_plugin_state events scope stream plugin state ^version version))
   (append_core_event events scope stream
     event ^projection plugin))
@@ -396,7 +396,7 @@
         ^_msg $"invalid core event ${envelope/type}: ${schema_error}"))
       else (quarantine_projection quarantined seen envelope))))
 
-(fn validate_event_catalog [events : EventStore, known_types, ^all_streams all_streams : Bool = false]
+(fn validate_event_catalog [events : EventStore, known_types, ^all_streams : Bool = false]
   (require_open events)
   (events/catalog .set known_types)
   (events/quarantined .set (fresh_list))
@@ -618,7 +618,7 @@
   {^event (append_core_event events "session" session payload)
    ^^created})
 
-(fn repair_interrupted_turns [events : EventStore, ^session session = nil, ^reason reason : Str = "interrupted"] : Int
+(fn repair_interrupted_turns [events : EventStore, ^session = nil, ^reason : Str = "interrupted"] : Int
   (if ($present? session)
     (current_events events (stream_key "session" session)))
   (var repairs (fresh_list))
@@ -668,9 +668,9 @@
 
 (fn open_event_store
   [root : Str,
-   ^segment_events segment_events : Int = 64,
-   ^max_event_bytes max_event_bytes : Int = 262144,
-   ^gc_interval gc_interval : Int = 16] : EventStore
+   ^segment_events : Int = 64,
+   ^max_event_bytes : Int = 262144,
+   ^gc_interval : Int = 16] : EventStore
   (if (<= segment_events 0)
     (fail (HarnessStateError ^_msg "segment count must be positive")))
   (if (<= gc_interval 0)

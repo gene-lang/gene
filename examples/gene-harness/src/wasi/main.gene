@@ -58,7 +58,7 @@
     (records .push (copy_view record)))
   ($order/sort_by records (fn [record] ($to_str record/id))))
 
-(fn wait_round [runtime, session : Str, round_id, ^request request = nil]
+(fn wait_round [runtime, session : Str, round_id, ^request = nil]
   (let controller runtime/services/values/controller)
   (let frame (controller/rounds/.get .get session))
   (if ($present? frame)

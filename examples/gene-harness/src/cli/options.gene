@@ -1,7 +1,7 @@
 (mod cli_options)
 (type CliError : Error ^props {^code Str ^request_id Str? ^submission_seq Str? ^execution_id Str? ^kind Str? ^session Str?})
 
-(fn problem [message : Str, ^code code : Str = "invalid_request"]
+(fn problem [message : Str, ^code : Str = "invalid_request"]
   (fail (CliError ^code code ^_msg message)))
 
 (fn parse_options [args]

@@ -27,7 +27,7 @@
     (set offset (+ offset 4)))
   false)
 
-(fn prepare_image_inspection [root : Str, background : Str, ^worker worker = nil]
+(fn prepare_image_inspection [root : Str, background : Str, ^worker = nil]
   (if_not (["auto" "opaque" "transparent"] .contains? background)
     (reject "invalid_request" "Image background must be auto, opaque or transparent."))
   (if (!= background "transparent") (return nil))
@@ -48,8 +48,8 @@
     (reject "missing_dependency"
       "Transparent PNG generation needs the working genex/raster v2 decoder. Build it with gene run src/genex/raster/tools/build.gene and configure GENE_RASTER_WORKER_V2.")))
 
-(fn inspect_generated_png [data : Bytes, root : Str, ^background background : Str = "auto",
-                           ^decoder decoder = nil, ^timeout_ms timeout_ms : Int = 30000]
+(fn inspect_generated_png [data : Bytes, root : Str, ^background : Str = "auto",
+                           ^decoder = nil, ^timeout_ms : Int = 30000]
   (let metadata (try (inspect_png data)
     catch PngError (reject "invalid_image" $err/.message)))
   (if (== background "transparent")

@@ -271,7 +271,7 @@
   (admit_channel_queue service/controller session (fn [parts] (authorize_batch service parts))))
 
 (fn output_intent [service, binding, id : Str, round : Str, text : Str,
-                   ^mode mode : Str = "post", ^revision revision : Int = 0]
+                   ^mode : Str = "post", ^revision : Int = 0]
   (let state (source_header service))
   {^id id ^owner state/source/owner ^route state/source/id ^workspace state/workspace
    ^account binding/account ^team binding/team ^channel binding/channel ^thread binding/thread
@@ -340,7 +340,7 @@
   nil)
 
 (fn queue_progress [service, binding, id : Str, round : Str, text : Str,
-                    ^remove remove : Bool = false]
+                    ^remove : Bool = false]
   (let fingerprint (key (if remove ["remove"] else text)))
   (let candidate (output_intent service binding id round text ^mode "progress"))
   (if remove (candidate .put "remove" true))
@@ -465,7 +465,7 @@
       (service/health/.get .put incoming/id {^code (?? failure/code "handoff_unavailable") ^at ($os/wall_ms)})))
   nil)
 
-(fn handoff_outputs [service, ^force force : Bool = false]
+(fn handoff_outputs [service, ^force : Bool = false]
   (let source (/source (source_header service)))
   (if ($absent? source) (return nil))
   (for outgoing in (if force (pending_output service/runtime/services/values/channel_queues)

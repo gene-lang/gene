@@ -7,7 +7,7 @@
 
 (var harness_ui ($web/load $"${($fs/path/parent this_mod/.path)}/../../client/main.gene"))
 
-(fn page [^appearance appearance = nil, ^workspace workspace : Str = ""] : Str
+(fn page [^appearance = nil, ^workspace : Str = ""] : Str
   (let chosen (if ($absent? appearance) (appearance_answer {}) else (if (== ($head appearance) Str) (appearance_answer {^mode appearance}) else appearance)))
   (let rendered chosen/rendered)
   (let preloads (appearance_preloads chosen))

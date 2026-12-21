@@ -9,7 +9,7 @@
 (import operator_round? ^from "../../../src/runtime/round_policy")
 (import row ^from "../../../src/kernel")
 
-(fn source [prefix : Str = "toy:", ^overlap overlap : Bool = false]
+(fn source [prefix : Str = "toy:", ^overlap : Bool = false]
   `(mod plugin
      (import Plugin PluginHost ^from "src/plugin_api.gene")
      (fn init [descriptor]

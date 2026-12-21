@@ -13,7 +13,7 @@
 (import open_docs_corpus ^from "../../../src/runtime/docs_corpus")
 
 (fn widget [version : Str]
-  (Plugin ^id "widget" ^activate (fn [host] (host .PluginHost:contribute "docs" {^name "widget/guide" ^summary $"${version} widget editing guide" ^tags ["forms" "editing"] ^text $"${version} detailed help"}) (host .PluginHost:contribute "functions" {^name "widget_save" ^doc $"${version} save an edited widget" ^tags ["forms"] ^docs ["widget/guide"] ^fn (fn [^expected expected : Str] version)}))))
+  (Plugin ^id "widget" ^activate (fn [host] (host .PluginHost:contribute "docs" {^name "widget/guide" ^summary $"${version} widget editing guide" ^tags ["forms" "editing"] ^text $"${version} detailed help"}) (host .PluginHost:contribute "functions" {^name "widget_save" ^doc $"${version} save an edited widget" ^tags ["forms"] ^docs ["widget/guide"] ^fn (fn [^expected : Str] version)}))))
 
 (describe
   "Progressive capability discovery"
@@ -44,7 +44,7 @@
               ^doc "Save a repair job."
               ^tags ["bicycle" "intake"]
               ^docs ["probe/guide"]
-              ^fn (fn [^title title : Str]
+              ^fn (fn [^title : Str]
                     (fail (Error ^_msg "discovery executed a function")))})
           (contribute
             h

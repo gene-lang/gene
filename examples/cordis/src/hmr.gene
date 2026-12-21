@@ -50,9 +50,9 @@
     (if_not (watch_change adapter debounce_ms) (return))))
 
 (fn watch_loader
-  [loader, root : Str, ^recursive recursive : Bool = true,
-   ^capacity capacity : Int = 256,
-   ^debounce_ms debounce_ms : Int = 50] : LoaderWatcher
+  [loader, root : Str, ^recursive : Bool = true,
+   ^capacity : Int = 256,
+   ^debounce_ms : Int = 50] : LoaderWatcher
   (var canonical (real_path root))
   (var native (watch canonical ^recursive recursive ^capacity capacity))
   (var adapter

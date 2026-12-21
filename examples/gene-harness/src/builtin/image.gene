@@ -34,9 +34,9 @@ Return only one JSON object with an integer score from 0 through 100, a nonempty
         {^name "image_generate"
          ^doc "Generate one PNG, review it with the main model and refine up to max_attempts (default 3). prompt must contain the complete requirements; pass earlier references by media ID."
          ^tags ["image" "generate" "edit" "png"] ^docs ["image/usage"]
-         ^fn (fn [prompt : Str, ^reference_images references = [], ^max_attempts attempts : Int = 3,
-                  ^generator generator = nil, ^generation_model model = nil,
-                  ^size size = nil, ^background background = nil]
+         ^fn (fn [prompt : Str, ^reference_images:references = [], ^max_attempts:attempts : Int = 3,
+                  ^generator = nil, ^generation_model:model = nil,
+                  ^size = nil, ^background = nil]
            (let request {^prompt prompt ^reference_images references ^max_attempts attempts})
            (map_for [key value] in {^generator generator ^generation_model model ^size size ^background background}
              (if ($present? value) (request .put key value)))

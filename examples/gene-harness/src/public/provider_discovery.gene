@@ -5,7 +5,7 @@
 (import nonempty probe_json resolve_credential ^from "./provider")
 (import normalize_anthropic_models normalize_openrouter_models ^from "./model_discovery")
 
-(fn bounded_probe [callback, ^timeout_ms timeout_ms : Int = 5000]
+(fn bounded_probe [callback, ^timeout_ms : Int = 5000]
   (scope
     (let invoke ($runtime/bind_call ^policy {^timeout_ms timeout_ms ^max_memory_mb 64} callback []))
     (let task (spawn ^lane root (scope (invoke))))
@@ -17,7 +17,7 @@
         else (fail (ProviderError ^_msg "Provider probe exceeded its limit")))
     ensure timer/.cancel timer/.join)))
 
-(fn cli_probe [command : Str, args, ^timeout_ms timeout_ms : Int = 5000]
+(fn cli_probe [command : Str, args, ^timeout_ms : Int = 5000]
   (try
     (let task ($os/exec_async command args... ^timeout_ms timeout_ms ^max_bytes 4194304))
     (let result (try (await task) ensure task/.cancel))
@@ -26,7 +26,7 @@
     result
   catch Error (fail (ProviderError ^_msg "Provider CLI probe could not complete"))))
 
-(fn cli_probe_json [command : Str, args, ^allow_failure allow_failure : Bool = false]
+(fn cli_probe_json [command : Str, args, ^allow_failure : Bool = false]
   (let result (cli_probe command args))
   (if (&& (! allow_failure) (!= result/status 0)) (fail (ProviderError ^_msg "Provider CLI probe failed")))
   (try ($json/parse result/stdout)
@@ -55,9 +55,9 @@
     $" · ${data/subscriptionType}" else ""))
    ^billing billing ^account account ^reason nil})
 
-(fn api_connection [name : Str, url : Str, credential, ^headers headers = {},
-  ^auth_header auth_header : Str = "authorization", ^scheme scheme : Str = "Bearer",
-  ^timeout_ms timeout_ms : Int = 5000]
+(fn api_connection [name : Str, url : Str, credential, ^headers = {},
+  ^auth_header : Str = "authorization", ^scheme : Str = "Bearer",
+  ^timeout_ms : Int = 5000]
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (let secret (try (resolve_credential ^timeout_ms timeout_ms credential)
     catch Error (return {^state "sign_in_required" ^label name ^billing "metered"
@@ -84,12 +84,12 @@
     (fail (ProviderError ^status result/status ^_msg "Provider model-list probe failed")))
   result/data)
 
-(fn openrouter_model_list [credential = nil, ^headers headers = {}]
+(fn openrouter_model_list [credential = nil, ^headers = {}]
   (normalize_openrouter_models (require_probe_data
     (probe_json ^credential credential ^headers headers "https://openrouter.ai/api/v1/models"))))
 
-(fn anthropic_model_list [credential, ^headers headers = {^anthropic-version "2023-06-01"},
-  ^timeout_ms timeout_ms : Int = 5000]
+(fn anthropic_model_list [credential, ^headers = {^anthropic-version "2023-06-01"},
+  ^timeout_ms : Int = 5000]
   (let result [])
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (var cursor nil)

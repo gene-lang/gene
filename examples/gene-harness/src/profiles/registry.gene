@@ -8,6 +8,6 @@
   (if_not ((profile_names) .contains? name) (fail (Error ^_msg $"unknown profile ${name}")))
   (if (== name "manager") (manager_profile (baseline_profile)) else (baseline_profile)))
 
-(fn workspace_profile [root : Str, ^base supplied = nil, ^offline offline : Bool = false, ^models_root models_root = nil]
+(fn workspace_profile [root : Str, ^base:supplied = nil, ^offline : Bool = false, ^models_root = nil]
   (let base (?? supplied (if offline (offline_profile) else (baseline_profile ^models_root models_root))))
   (if (manager_workspace? root) (manager_profile base) else base))

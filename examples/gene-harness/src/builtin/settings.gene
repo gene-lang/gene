@@ -234,7 +234,7 @@
     (notes .push $"Showing the first ${shown} of the ${(+ shown omitted)} models; type provider/model for another."))
   {^options options ^note ($str/join notes " ")})
 
-(fn effort_options [workspace, selection : Str, saved, ^scope scope : Str = "workspace"]
+(fn effort_options [workspace, selection : Str, saved, ^scope : Str = "workspace"]
   (let values (if (== selection "-") {^provider "" ^model ""} else (split_selection selection)))
   (let choices (workspace .setting_choices "effort" ^values values ^scope scope))
   (let options [`(option ^value "" "Use the inherited effort")])
@@ -479,7 +479,7 @@
 
 # Actions: each Save targets exactly one store.
 
-(fn save_setting [^scope scope : Str, ^key key : Str, ^expected expected : Str = "", ^value value = ""]
+(fn save_setting [^scope : Str, ^key : Str, ^expected : Str = "", ^value = ""]
   (let workspace (current_workspace))
   (let definition (workspace .setting key))
   (let parsed (parse_value definition value))
@@ -488,7 +488,7 @@
     else (workspace .set_setting key parsed ^expected expected))
   $"Saved ${definition/label}.")
 
-(fn reset_setting [^scope scope : Str, ^key key : Str, ^expected expected : Str = "", ^value value = ""]
+(fn reset_setting [^scope : Str, ^key : Str, ^expected : Str = "", ^value = ""]
   (if (== scope "shared")
     ((current_manager) .reset_setting key ^expected expected)
     else ((current_workspace) .reset_setting key ^expected expected))
@@ -498,8 +498,8 @@
   (let typed ($str/trim custom))
   (if (!= typed "") typed else selection))
 
-(fn save_models [^scope scope : Str, ^selection selection : Str = "-", ^saved saved : Str = "-",
-                 ^expected expected : Str = "", ^effort effort : Str = "", ^custom custom : Str = ""]
+(fn save_models [^scope : Str, ^selection : Str = "-", ^saved : Str = "-",
+                 ^expected : Str = "", ^effort : Str = "", ^custom : Str = ""]
   (let chosen (chosen_selection selection custom))
   (if (== scope "shared")
     (if (== chosen "-") (invalid "Choose a model for the shared default, or clear it."))
@@ -527,8 +527,8 @@
       ((current_workspace) .set_settings changes ^reset reset ^expected expected)
       "Saved the workspace model."))
 
-(fn reset_models [^scope scope : Str, ^selection selection : Str = "-", ^saved saved : Str = "-",
-                  ^expected expected : Str = "", ^effort effort : Str = "", ^custom custom : Str = ""]
+(fn reset_models [^scope : Str, ^selection : Str = "-", ^saved : Str = "-",
+                  ^expected : Str = "", ^effort : Str = "", ^custom : Str = ""]
   (if (== scope "shared")
     (let manager (current_manager))
       (let configuration manager/.model_configuration)
@@ -540,7 +540,7 @@
       ((current_workspace) .set_settings {} ^reset model_keys ^expected expected)
       "The workspace model now follows the selection order."))
 
-(fn key_action [^operation operation : Str, ^id id : Str, ^expected expected : Str = "", ^chord chord : Str = ""]
+(fn key_action [^operation : Str, ^id : Str, ^expected : Str = "", ^chord : Str = ""]
   (let workspace (current_workspace))
   (match operation
     when "bind" (workspace .bind_key id chord ^expected expected)

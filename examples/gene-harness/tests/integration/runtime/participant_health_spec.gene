@@ -15,13 +15,13 @@
 (import contribute ^from "../../../src/kernel")
 (import native_owner ^from "../../../src/runtime/turn_participant_registry")
 
-(fn profile [^limits limits = nil]
+(fn profile [^limits = nil]
   (Profile ^name "participant-health" ^plugins [(plugin_admin)
     (Plugin ^id "faulty" ^activate (fn [host]
       (host .PluginHost:contribute "functions" {^name "faulty_marker" ^doc "Profile default." ^fn (fn [] "default")})))]
     ^limits limits))
 
-(fn fault_source [mode : Str, ^entered entered : Str = "", ^release release : Str = ""]
+(fn fault_source [mode : Str, ^entered : Str = "", ^release : Str = ""]
   `(mod plugin
     (import Plugin PluginHost ServiceError ^from "src/plugin_api.gene")
     (type UnnamedError : Error ^props {^details Str}

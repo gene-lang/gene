@@ -1,7 +1,7 @@
 # Run from the repository root with a native Gene build.
 # The WASI SDK (clang), Nim, wasm-tools and Wasmtime are publisher-side tools.
 
-(fn tool [name arguments log ^timeout_ms timeout_ms = 60000]
+(fn tool [name arguments log ^timeout_ms = 60000]
   (let result (await ($os/exec_async name arguments... ^timeout_ms timeout_ms ^max_bytes 2097152)))
   ($fs/write_text log ($to_str result/stdout result/stderr))
   ($assert (! result/truncated) $"${name} response exceeded its bound; see ${log}")

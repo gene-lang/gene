@@ -22,7 +22,7 @@
 
 
 (fn log_plugin [h : Harness, id : Str, type : Str, message : Str,
-                ^level level : Str = "info", ^data data = nil, ^event event = nil] : Nil
+                ^level : Str = "info", ^data = nil, ^event = nil] : Nil
   (let plugin (if (== id "") "plugin" else id))
   (let bytes ($str/byte_size type))
   (let limit (if (> bytes 64) 64 else bytes))

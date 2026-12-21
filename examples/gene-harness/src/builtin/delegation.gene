@@ -13,8 +13,8 @@
       (let tasks (host .PluginHost:resolve "delegations/runtime"))
       (for definition in
         [{^name "delegate" ^doc "Stage one fresh child session with a self-contained brief. It starts after this turn commits. Use Outcome ^wait \"all\", ^wait \"any\" or ^wait [ids] to collect results."
-          ^fn (fn [id : Str, ^title title : Str, ^brief brief : Str,
-                   ^turns turns = nil, ^timeout_ms timeout_ms = nil, ^model model = nil]
+          ^fn (fn [id : Str, ^title : Str, ^brief : Str,
+                   ^turns = nil, ^timeout_ms = nil, ^model = nil]
             (tasks .DelegationHost:stage {^id id ^title title ^brief brief ^turns turns
               ^timeout_ms timeout_ms ^model model ^child_prompt child_prompt}))}
          {^name "delegation" ^doc "Inspect a child's state, session, effective limits, questions, usage and final reply/result."

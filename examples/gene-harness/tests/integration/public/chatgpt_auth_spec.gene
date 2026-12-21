@@ -18,7 +18,7 @@
 (import bounded_probe ^from "../../../src/public/provider_discovery")
 (import CryptoError encode_url ^from "." ^pkg "crypto")
 
-(fn refresh_verifier [tokens client nonce, ^refresh refresh : Bool = false] {^sub "subject"})
+(fn refresh_verifier [tokens client nonce, ^refresh : Bool = false] {^sub "subject"})
 
 (fn expiry_token [expires]
   # An unsigned payload exercises rejection only; it never validates identity.
@@ -140,7 +140,7 @@
         (let root ($fs/path/join workspace "rotation"))
         (let server (listen ^host "127.0.0.1" ^port 0))
         (let phase ($cell "verification")) (let calls ($cell 0)) (let verified ($cell 0))
-        (let verify (fn [tokens client nonce, ^refresh refresh : Bool = false]
+        (let verify (fn [tokens client nonce, ^refresh : Bool = false]
           ($assert refresh)
           (verified .set (+ verified/.get 1))
           (if (&& (["verification" "delayed" "delayed_without_identity" "expired_identity"] .contains? phase/.get) (== verified/.get 1))
@@ -251,7 +251,7 @@
         (let mode ($cell "success")) (let exchanges ($cell 0)) (let validated ($cell 0))
         (let callback $"http://127.0.0.1:${server/port}/auth/callback")
         (let exchange $"http://127.0.0.1:${server/port}/token")
-        (let verify (fn [tokens client nonce, ^refresh refresh : Bool = false]
+        (let verify (fn [tokens client nonce, ^refresh : Bool = false]
           ($assert (== client "oaiapp_fixture")) ($assert (== nonce pending/.get/nonce))
           ($assert (== tokens/id_token "SECRET_ID_TOKEN")) ($assert (! refresh))
           (validated .set (+ validated/.get 1))

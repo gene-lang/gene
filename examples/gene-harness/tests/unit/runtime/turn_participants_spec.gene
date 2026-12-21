@@ -13,7 +13,7 @@
 
 (const phases ["request_items" "request_admitted" "bindings" "response_recorded" "validate_outcome" "commit"])
 
-(fn participant [name : Str, events, ^priority priority : Int = 0, ^fail_at fail_at = nil]
+(fn participant [name : Str, events, ^priority : Int = 0, ^fail_at = nil]
   (let definition {^name name ^priority priority})
   (let callbacks ($into phases ["begin"]))
   (callbacks .push "release")

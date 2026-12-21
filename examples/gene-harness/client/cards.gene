@@ -258,7 +258,7 @@
 
 # owned: the card's round is running. safe: the recovery page.
 (fn card_view [host : CardHost, session : Str, card : Any, owned : Bool, safe : Bool,
-               ^attachment attachment : Bool = false] : EventTarget
+               ^attachment : Bool = false] : EventTarget
   (var id (ctext card/id))
   (var key (card_key session id))
   (var pending ($present? host/pending/%key))
@@ -349,7 +349,7 @@
 
 # An answered batch stays answered: its saved answers, read-only.
 (fn answered_view [block : Any, on_prompt : (Fn [Str] Nil),
-                   ^resolve_author resolve_author : Any = nil] : EventTarget
+                   ^resolve_author : Any = nil] : EventTarget
   (var batch : Any block/batch)
   (var section ($dom/render `(section ^class_name "card_block card_answered")))
   (var intent (ctext batch/intent "continue"))

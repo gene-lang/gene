@@ -138,7 +138,7 @@
   ($to_str "[" chapter/name " is " (/ ($str/byte_size text) 1024) " KB, longer than one request item shows, so here are its sections. Load the ones you need, several in one response: (append_prompt \"forms\" (doc \"book/<chapter>/<section>\")).]\n\n"
     ($str/join lines "\n")))
 
-(fn doc [h : Harness, name : Str, ^snapshot snapshot = nil] : Str
+(fn doc [h : Harness, name : Str, ^snapshot = nil] : Str
   (let chapters
     (if ($absent? snapshot)
       (rows h "docs")

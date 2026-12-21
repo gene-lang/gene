@@ -23,7 +23,7 @@
     (set cursor (+ cursor written)))
   nil)
 
-(fn read_packet [reader, ^max_bytes max_bytes : Int = 65536] : Bytes
+(fn read_packet [reader, ^max_bytes : Int = 65536] : Bytes
   (let count ($binary/get_u32 (read_exact reader 4) 0))
   (if (> count max_bytes) (fail (AudioError ^_msg "Audio helper frame exceeds its byte limit.")))
   (read_exact reader count))

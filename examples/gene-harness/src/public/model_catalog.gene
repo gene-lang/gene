@@ -14,8 +14,8 @@
 (fn catalog_snapshot [catalog]
   catalog/state/.get)
 
-(fn list_catalog_models [snapshot, ^provider provider = nil, ^q query : Str = "",
-  ^offset offset : Int = 0, ^limit limit : Int = 50]
+(fn list_catalog_models [snapshot, ^provider = nil, ^q:query : Str = "",
+  ^offset : Int = 0, ^limit : Int = 50]
   (if (|| (< offset 0) (< limit 1) (> limit 200))
     (fail (ProviderError ^_msg "Model list offset must be nonnegative and limit must be 1–200")))
   (let words ($str/split ($str/lower ($str/trim query)) " "))
@@ -239,7 +239,7 @@
   {^connection connection ^models models ^transport (transport_identity candidate connection)
    ^provider_transport source ^updated_ms updated ^stale stale})
 
-(fn refresh_catalog [catalog, ^due_only due_only : Bool = false]
+(fn refresh_catalog [catalog, ^due_only : Bool = false]
   (if catalog/closed/.get (return nil))
   (if (catalog/refreshing .swap true) (return nil))
   (try
@@ -320,8 +320,8 @@
         (catalog/next_file_check .set (+ ($os/monotonic_ms) 1000)))
       ($sleep 100)))))
 
-(fn open_model_catalog [root : Str, providers : Fn, ^start start : Bool = true, ^on_change on_change = nil,
-  ^on_file_change on_file_change = nil, ^reserved reserved = nil, ^seed seed = nil]
+(fn open_model_catalog [root : Str, providers : Fn, ^start : Bool = true, ^on_change = nil,
+  ^on_file_change = nil, ^reserved = nil, ^seed = nil]
   (let catalog (ModelCatalog ^root root ^providers providers ^on_change on_change ^generation ($crypto/random_hex 12)
     ^state ($cell {}) ^discovered ($cell {}) ^file ($cell {}) ^revision ($cell 0)
     ^closed ($cell false) ^worker ($cell nil) ^requested ($cell true) ^publishing ($sync/gate)
@@ -373,7 +373,7 @@
   (config .put "default" selection)
   (save_catalog_settings catalog config expected))
 
-(fn catalog_failure [catalog, provider : Str, status, ^transport transport = nil]
+(fn catalog_failure [catalog, provider : Str, status, ^transport = nil]
   (if (!= status 401) (return nil))
   (let changed (catalog/publishing (fn []
     (let previous (catalog/discovered/.get .get provider))

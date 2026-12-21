@@ -23,8 +23,8 @@
 (import receive_slack ^from "../../channel_support")
 (import api_adapter ^from "../../../src/builtin/slack/adapter")
 
-(fn envelope [id : Str, ^event_type event_type : Str = "message", ^text text : Str = "<@UBOT> build it",
-              ^author author : Str = "UOWNER", ^ts ts : Str = "1.000001"]
+(fn envelope [id : Str, ^event_type : Str = "message", ^text : Str = "<@UBOT> build it",
+              ^author : Str = "UOWNER", ^ts : Str = "1.000001"]
   {^envelope_id ($to_str "envelope-" id) ^type "events_api"
    ^payload {^type "event_callback" ^event_id id ^team_id "T123" ^api_app_id "A123"
      ^event {^type event_type ^user author ^channel "C123" ^ts ts ^text text}}})
@@ -46,8 +46,8 @@
     (close_channel_store queues)
     (close_channel_store owner)))
 
-(fn intent [f, ^id id : Str = "delivery-1", ^mode mode : Str = "post", ^revision revision : Int = 0,
-            ^parts parts = [{^text "First"} {^text "Second"}]]
+(fn intent [f, ^id : Str = "delivery-1", ^mode : Str = "post", ^revision : Int = 0,
+            ^parts = [{^text "First"} {^text "Second"}]]
   {^id id ^owner f/route/owner ^route f/route/id ^workspace f/workspace
    ^account "dobi" ^team "T123" ^channel "C123" ^thread "1.000001"
    ^session f/session ^round "round-1" ^mode mode ^revision revision ^parts parts})

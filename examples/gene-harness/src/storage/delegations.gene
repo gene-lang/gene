@@ -19,7 +19,7 @@
       (result .push value/session)))
   result)
 
-(fn save_delegation_parent [runtime, parent, ^changed changed = []]
+(fn save_delegation_parent [runtime, parent, ^changed = []]
   (record_core_state runtime/events "workspace" "workspace" "session/state"
     $"delegation_parent/${parent/session}" {^session parent/session})
   (for id in changed

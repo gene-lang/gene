@@ -48,14 +48,14 @@
   ensure
     (close_session_service harness)))
 
-(fn event [id : Str, ts : Str, text : Str, ^thread thread = nil, ^author author : Str = "UOWNER",
-           ^kind kind : Str = "message"]
+(fn event [id : Str, ts : Str, text : Str, ^thread = nil, ^author : Str = "UOWNER",
+           ^kind : Str = "message"]
   (let message {^type kind ^ts ts ^text text ^user author ^channel "C123"})
   (if ($present? thread) (message .put "thread_ts" thread))
   {^envelope_id id ^type "events_api" ^payload {^type "event_callback" ^api_app_id "A123"
     ^team_id "T123" ^event_id id ^event message}})
 
-(fn receive [f, id : Str, ts : Str, text : Str, ^thread thread = nil, ^author author : Str = "UOWNER"]
+(fn receive [f, id : Str, ts : Str, text : Str, ^thread = nil, ^author : Str = "UOWNER"]
   (let incoming (receive_slack f/channels/owner "dobi" (event id ts text ^thread thread ^author author)))
   (if (== incoming/status "pending") (receive_handoff f/channels incoming) else incoming))
 

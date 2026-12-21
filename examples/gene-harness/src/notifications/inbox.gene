@@ -56,7 +56,7 @@
 (fn visible [message, now : Int] : Bool
   (&& (< message/cleared_revision message/revision) (> message/expires_at now)))
 
-(fn inbox_snapshot [inbox : Inbox, ^all all : Bool = false]
+(fn inbox_snapshot [inbox : Inbox, ^all : Bool = false]
   (let state inbox/state/.get)
   (let records [])
   (var unread 0)

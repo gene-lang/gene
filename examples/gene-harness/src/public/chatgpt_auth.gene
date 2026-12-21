@@ -35,10 +35,10 @@
 (fn unregister_chatgpt_refresh [token]
   (refresh_dispatchers .set ($filter refresh_dispatchers/.get (fn [entry] (!= entry/token token)))))
 
-(fn auth_error [message : Str, status = nil, ^code code = nil]
+(fn auth_error [message : Str, status = nil, ^code = nil]
   (fail (ProviderError ^status status ^code code ^_msg message)))
 
-(fn auth_http [url : Str, method : Str, body = nil, ^timeout_ms timeout_ms : Int = 15000]
+(fn auth_http [url : Str, method : Str, body = nil, ^timeout_ms : Int = 15000]
   (let headers {^accept "application/json"})
   (if ($present? body) (headers .put "content-type" "application/x-www-form-urlencoded"))
   (try
@@ -48,7 +48,7 @@
     {^status response/status ^data (try ($json/parse response/body) catch Error nil)}
   catch Error (auth_error ^code "auth_service_unavailable" "ChatGPT authentication service could not be reached; retry shortly")))
 
-(fn chatgpt_signing_keys [header, ^fetch fetch = auth_http, ^now_ms supplied_now = nil]
+(fn chatgpt_signing_keys [header, ^fetch = auth_http, ^now_ms:supplied_now = nil]
   (let now (?? supplied_now ($os/monotonic_ms)))
   (key_gate (fn []
     (let cached (key_cache/.get .get jwks_url))
@@ -65,7 +65,7 @@
     (key_cache/.get .put jwks_url {^keys result/data ^expires_at (+ now 300000)})
     result/data)))
 
-(fn verify_chatgpt_token [tokens, client : Str, nonce : Str, ^refresh refresh : Bool = false]
+(fn verify_chatgpt_token [tokens, client : Str, nonce : Str, ^refresh : Bool = false]
   (let header (try
     (let parts ($str/split tokens/id_token "."))
     ($json/parse ($binary/decode_utf8 (decode_url parts/0)))
@@ -83,10 +83,10 @@
   catch Error
     (auth_error ^code "signature_backend_unavailable" "ChatGPT sign-in needs the native genex/crypto verifier. Repair the Harness native build with OpenSSL 3 and the current Gene runtime; other providers remain usable.")))
 
-(fn new_chatgpt_login [callback : Str, ^root root = nil, ^account account = nil,
-  ^timeout_ms timeout_ms : Int = 300000, ^verify verifier = nil, ^registration registration = nil,
-  ^authorization_url authorization_url : Str = "https://auth.openai.com/api/accounts/authorize",
-  ^exchange_url exchange_url : Str = "https://auth.openai.com/api/accounts/oauth/token"]
+(fn new_chatgpt_login [callback : Str, ^root = nil, ^account = nil,
+  ^timeout_ms : Int = 300000, ^verify:verifier = nil, ^registration = nil,
+  ^authorization_url : Str = "https://auth.openai.com/api/accounts/authorize",
+  ^exchange_url : Str = "https://auth.openai.com/api/accounts/oauth/token"]
   (if ($absent? (#"^http://127[.]0[.]0[.]1:[0-9]+/auth/callback$" .match callback))
     (auth_error "ChatGPT sign-in requires the running host's 127.0.0.1 callback"))
   (if ($absent? verifier) (require_signature_backend))
@@ -117,7 +117,7 @@
   (if (!= ($head tokens/scope) Str) (auth_error "ChatGPT returned invalid permission metadata"))
   ($filter ($regex/split #"\s+" ($str/trim tokens/scope)) (fn [scope] (!= scope ""))))
 
-(fn require_tokens [tokens, ^renewable renewable : Bool = false]
+(fn require_tokens [tokens, ^renewable : Bool = false]
   (if (|| (!= ($head tokens) Map) (!= tokens/token_type "Bearer")
     (!= ($head tokens/expires_in) Int) (<= tokens/expires_in 0) (> tokens/expires_in 86400)
     (!= ($head tokens/access_token) Str)
@@ -185,8 +185,8 @@
     (["pending" "exchanging"] .contains? attempt/status/.get))
     (attempt/status .set "timed_out")))
 
-(fn chatgpt_access [^root root = nil, ^account supplied = nil, ^exchange_url exchange_url : Str = token_url,
-  ^verify verifier = nil, ^dispatch supplied_dispatch = nil]
+(fn chatgpt_access [^root = nil, ^account:supplied = nil, ^exchange_url : Str = token_url,
+  ^verify:verifier = nil, ^dispatch:supplied_dispatch = nil]
   (var dispatch supplied_dispatch)
   (if (&& ($absent? dispatch) (> refresh_dispatchers/.get/.size 0))
     (let available refresh_dispatchers/.get)
@@ -267,7 +267,7 @@
     (return {^record current ^error (ProviderError ^status 401 ^_msg "ChatGPT plan permission is no longer enabled; reconnect in Models")}))
   {^record current ^result {^access_token current/access_token ^account (account_id current) ^public (public_account current)}})
 
-(fn chatgpt_access_transaction [root, supplied, exchange_url, verifier, ^allow_refresh allow_refresh : Bool = true]
+(fn chatgpt_access_transaction [root, supplied, exchange_url, verifier, ^allow_refresh : Bool = true]
   (let id (?? supplied (active_chatgpt_id root)))
   (if ($absent? id) (auth_error "Continue with ChatGPT in Models to connect an account" 401))
   (with_chatgpt_account_checkpoint root id (fn [current checkpoint]
@@ -324,7 +324,7 @@
     (checkpoint updated)
     (finish_chatgpt_refresh updated verifier))))
 
-(fn sign_out_chatgpt [^root root = nil, ^account supplied = nil, ^revocation_url supplied_url = nil]
+(fn sign_out_chatgpt [^root = nil, ^account:supplied = nil, ^revocation_url:supplied_url = nil]
   (let id (?? supplied (active_chatgpt_id root)))
   (if ($absent? id) (auth_error "Choose a ChatGPT account before signing out"))
   (with_chatgpt_account root id (fn [current]

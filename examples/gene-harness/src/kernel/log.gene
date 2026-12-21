@@ -26,7 +26,7 @@
 (fn ^^private new_run [] : Str
   (try ($crypto/random_hex 4) catch Throwable "00000000"))
 
-(fn ^^private fresh_state [^strict strict : Bool = false, ^quiet quiet : Bool = false] : Any
+(fn ^^private fresh_state [^strict : Bool = false, ^quiet : Bool = false] : Any
   {^run (new_run) ^seq 0 ^mode "pending" ^level "info" ^levels {}
    ^root "" ^workspace "" ^ring [] ^strict strict ^quiet quiet
    ^subscribers [] ^next_subscriber 0
@@ -65,12 +65,12 @@
   (if ($present? state/.get) (close_subscribers state/.get))
   (state .set (fresh_state)))
 
-(fn log_reset [^strict strict : Bool = false, ^quiet quiet : Bool = false] : Nil
+(fn log_reset [^strict : Bool = false, ^quiet : Bool = false] : Nil
   (if ($present? state/.get) (close_subscribers state/.get))
   (state .set (fresh_state ^strict strict ^quiet quiet)))
 
-(fn log_configure [^mode mode = "pending", ^root root = "", ^workspace workspace = "",
-                   ^level level = "info", ^levels levels = {}] : Nil
+(fn log_configure [^mode = "pending", ^root = "", ^workspace = "",
+                   ^level = "info", ^levels = {}] : Nil
   (let st (current))
   (st .put "mode" (if (log_modes .contains? mode) mode else "pending"))
   (if (!= root st/root)
@@ -97,7 +97,7 @@
   (st .put "redactions_root" st/root)
   nil)
 
-(fn log_subscribe [^type type : Str = "", ^target target = nil, ^capacity capacity : Int = 256] : Any
+(fn log_subscribe [^type : Str = "", ^target = nil, ^capacity : Int = 256] : Any
   (let st (current))
   (let id ($str/join ["log-" ($to_str (?? st/next_subscriber 0))] ""))
   (let size (if (< capacity 1) 1 elif (> capacity 4096) 4096 else capacity))
@@ -308,8 +308,8 @@
 # The public call never raises except in strict mode. Validation problems are
 # handled inside; an unexpected failure (a malformed target, a value the JSON
 # writer cannot serialize) still becomes a bounded invalid record.
-(fn log_event [type : Str, message : Str, ^target target = nil, ^data data = nil,
-               ^level level = "", ^event event = nil] : Nil
+(fn log_event [type : Str, message : Str, ^target = nil, ^data = nil,
+               ^level = "", ^event = nil] : Nil
   (let st (current))
   (try
     (log_event_inner st type message target data level event)
@@ -358,7 +358,7 @@
     (if (!= ($to_str (?? (actual .get key) nil)) ($to_str value)) (set matched false)))
   matched)
 
-(fn log_recent [^limit limit : Int = 50, ^type type : Str = "", ^target target = nil] : Any
+(fn log_recent [^limit : Int = 50, ^type : Str = "", ^target = nil] : Any
   (let st (current))
   (let ring st/ring)
   (let matched ($filter ring (fn [record]

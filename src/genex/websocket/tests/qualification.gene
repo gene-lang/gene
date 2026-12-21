@@ -17,7 +17,7 @@
     ($assert (< ($os/monotonic_ms) due) "WebSocket message timed out")
     ($sleep 2)))
 
-(fn refused [native, url : Str, ^ca_file ca_file : Str = "", ^timeout_ms timeout_ms : Int = 1000]
+(fn refused [native, url : Str, ^ca_file : Str = "", ^timeout_ms : Int = 1000]
   (report $"Checking refusal: ${url}")
   (let error (try
     (let socket (open native url ^ca_file ca_file ^timeout_ms timeout_ms))

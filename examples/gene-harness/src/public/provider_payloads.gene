@@ -38,7 +38,7 @@
       (system .push message/content) else (conversation .push message)))
   {^system ($str/join system "\n\n") ^conversation conversation})
 
-(fn prepare_responses [call, ^omit_budget omit_budget : Bool = false]
+(fn prepare_responses [call, ^omit_budget : Bool = false]
   (let parts (split_system call/messages))
   (let body {^model call/settings/model ^!store ^^stream
     ^input ($map parts/conversation (fn [message]
@@ -182,7 +182,7 @@
   (if ($present? last) (events .push last))
   events)
 
-(fn chatgpt_failure [code, ^status status = nil, ^request_id request_id = nil, ^param param = nil, ^shape shape = nil]
+(fn chatgpt_failure [code, ^status = nil, ^request_id = nil, ^param = nil, ^shape = nil]
   (let safe_code (if (&& (== ($head code) Str) ($present? (#"^[a-z][a-z0-9_]{0,95}$" .match code)))
     code else "provider_error"))
   (let recovery (match safe_code

@@ -15,7 +15,7 @@
   rows/0/name)
 
 # ^row overrides the installed transport row (probes without a full host).
-(fn setup_account [service, data, ^row supplied = nil]
+(fn setup_account [service, data, ^row:supplied = nil]
   (let transport (transport_name (if ($present? data/transport) data/transport
     else (if ($present? supplied) supplied/name else (sole_transport service/runtime)))))
   (let row (if ($present? supplied) supplied else (transport_row service/runtime transport)))
@@ -26,7 +26,7 @@
   (if ($present? verified/channel) (result .put "channel" verified/channel))
   result)
 
-(fn setup_route [service, data, ^row supplied = nil]
+(fn setup_route [service, data, ^row:supplied = nil]
   (let owner (snapshot service/owner))
   (let account (owner/accounts .get data/account))
   (if ($absent? account) (channel_error "not_found" "Channel account not configured."))

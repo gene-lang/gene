@@ -24,7 +24,7 @@
   targets
   ^from "." ^pkg "computer")
 
-(fn open_computer_host [runtime, ^driver supplied_driver = nil]
+(fn open_computer_host [runtime, ^driver:supplied_driver = nil]
   {^runtime runtime ^client ($cell supplied_driver) ^owners ($cell {}) ^readers ($cell 0)
    ^gate ($sync/gate) ^closed ($cell false)})
 
@@ -141,7 +141,7 @@
     (message targets [] : Any
       (let state (computer_state self))
       (immutable_view (targets (driver state) (calling_session state))))
-    (message observe [target : Str, ^query query : Str = ""] : Any (computer_observe self target query))
+    (message observe [target : Str, ^query : Str = ""] : Any (computer_observe self target query))
     (message act [target : Str, observation : Str, name : Str, params, request : Str] : Any
       (let state (computer_state self))
       (let receipt (action (driver state) (calling_turn state) target observation name params request))

@@ -63,7 +63,7 @@ suite "REPL completion":
       (type Person : Base ^props {^age Int}
         (message greet_with [word] word)
         (message greet_optional [word = "hi"] word)
-        (message greet_named [^word word] word))
+        (message greet_named [^word] word))
       (let ada (Person ^name "Ada" ^age 1))
       (let ada_name "Ada")
       (let items [1 2])

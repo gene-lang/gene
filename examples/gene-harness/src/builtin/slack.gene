@@ -11,7 +11,7 @@
 # successor connects (Slack allows one receiver per app). Queues, accounts and
 # receipts stay with the channel host and survive this plugin's retirement.
 # ^driver and ^requester (probes) apply when the host's channel options give none.
-(fn slack [^driver supplied_driver = nil, ^requester supplied_requester = nil] : Plugin
+(fn slack [^driver:supplied_driver = nil, ^requester:supplied_requester = nil] : Plugin
   (Plugin ^id "slack" ^requires ["channels/host"]
     ^activate (fn [host]
       (let channels (host .PluginHost:resolve "channels/host"))

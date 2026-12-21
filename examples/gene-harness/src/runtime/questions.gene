@@ -5,7 +5,7 @@
 (type QuestionError : Error)
 (var answer_gate ^^private ($sync/gate))
 
-(fn validate_questions [questions, ^validators validators = {}, ^renderers renderers = {}]
+(fn validate_questions [questions, ^validators = {}, ^renderers = {}]
   (if (|| (!= ($head questions) List) (== ($size questions) 0) (> ($size questions) 8))
     (fail (QuestionError ^_msg "questions must be a batch of 1–8 items")))
   (let ids {})
@@ -88,7 +88,7 @@
   (for key in ($order/sort names) (pairs .push [key (values .get key)]))
   ($crypto/sha256 ($serde/write_data {^answers pairs ^dismiss dismiss})))
 
-(fn normalize_answers [questions, values, ^dismiss dismiss : Bool = false, ^validators validators = {}]
+(fn normalize_answers [questions, values, ^dismiss : Bool = false, ^validators = {}]
   (if (!= ($head values) Map)
     (fail (QuestionError ^_msg "answers must be a map")))
   (let ids {})
@@ -118,8 +118,8 @@
   ($freeze answers))
 
 (fn ask_questions [events, session : Str, id : Str, turn : Int, questions,
-                   ^deadline deadline = nil, ^validators validators = {}, ^normalized normalized : Bool = false,
-                   ^round round = nil]
+                   ^deadline = nil, ^validators = {}, ^normalized : Bool = false,
+                   ^round = nil]
   # Response evaluation already normalized the batch under its snapshot lease.
   (let batch {^id id ^turn turn ^questions (if normalized questions else (validate_questions questions ^validators validators))
     ^deadline deadline ^status "waiting" ^answers nil ^digest nil ^round round
@@ -128,13 +128,13 @@
   (flush_event_store events)
   batch)
 
-(fn answer_questions [events, session : Str, id : Str, values, ^dismiss dismiss : Bool = false, ^validators validators = {}, ^intent intent : Str = "continue", ^source source = nil]
+(fn answer_questions [events, session : Str, id : Str, values, ^dismiss : Bool = false, ^validators = {}, ^intent : Str = "continue", ^source = nil]
   (answer_gate (fn [] (answer_questions_serial events session id values ^dismiss dismiss ^validators validators ^intent intent ^source source))))
 
 # Finalizing a batch records the intended round action with it: answers and
 # Dismiss all continue the round, Cancel round cancels it. Recovery applies
 # exactly that recorded action after a crash.
-(fn answer_questions_serial [events, session : Str, id : Str, values, ^dismiss dismiss : Bool = false, ^validators validators = {}, ^intent intent : Str = "continue", ^source source = nil]
+(fn answer_questions_serial [events, session : Str, id : Str, values, ^dismiss : Bool = false, ^validators = {}, ^intent : Str = "continue", ^source = nil]
   (let batch (core_state events "session" session $"questions/${id}"))
   (if ($absent? batch) (fail (QuestionError ^_msg $"unknown question batch ${id}")))
   (let submitted (submitted_digest values dismiss))

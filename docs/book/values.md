@@ -14,10 +14,11 @@ first, and one call can take more than two arguments:
 # [6 42 6 true]
 ```
 
-Whitespace separates items, and a comma may be used as a separator too:
-`[1, 2, 3]` is `[1 2 3]`. `#` starts a comment to the end of the line, and
-it needs a space after it. `#< … >#` is a block comment, and `#_` skips the
-next form:
+Whitespace separates items. Commas are optional separators inside lists
+(including parameter lists) and maps: `[1, 2, 3]` is `[1 2 3]`, and
+`{^a 1, ^b 2}` is `{^a 1 ^b 2}`. `#` starts a comment to the end of the
+line, and it needs a space after it. `#< … >#` is a block comment, and `#_`
+skips the next form:
 
 ```gene runnable
 #_ (this form is skipped)

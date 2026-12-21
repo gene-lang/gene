@@ -10,7 +10,7 @@
 (fn media_error [code : Str, message : Str]
   (fail (MediaError ^code code ^_msg message)))
 
-(fn open_media_store [state_root : Str, ^max_file_bytes max_file_bytes : Int = 10485760, ^max_total_bytes max_total_bytes : Int = 268435456, ^max_records max_records : Int = 2048] : MediaStore
+(fn open_media_store [state_root : Str, ^max_file_bytes : Int = 10485760, ^max_total_bytes : Int = 268435456, ^max_records : Int = 2048] : MediaStore
   (if (|| (< max_file_bytes 1) (< max_total_bytes max_file_bytes) (< max_records 1))
     (media_error "invalid_request" "Invalid media storage limits."))
   (let root ($fs/path/join state_root "media"))
@@ -39,7 +39,7 @@
 (fn write_index [store : MediaStore, index]
   ($fs/write_text_atomic ^^owner_only (index_path store) ($serde/write_data index)))
 
-(fn index_usage [index, ^excluding excluding = nil]
+(fn index_usage [index, ^excluding = nil]
   (let digests {})
   (var bytes 0)
   (var records ($map_size index/assets))
@@ -65,7 +65,7 @@
 # Reserving capacity is durable and idempotent for one run/attempt. All upload
 # paths account for reservations, even when they use a separately opened store.
 (fn reserve_media [store : MediaStore, run : Str, attempt : Int,
-                   session : Str, round : Str, ^bytes bytes = nil]
+                   session : Str, round : Str, ^bytes = nil]
   (let amount (?? bytes store/max_file_bytes))
   (if (|| (== run "") (== session "") (== round "") (< attempt 1)
           (!= ($head amount) Int) (< amount 1) (> amount store/max_file_bytes))
@@ -155,7 +155,7 @@
     (if ($has_key? record key) (descriptor .put key (record .get key))))
   descriptor)
 
-(fn generated_media [store : MediaStore, ^session session = nil, ^run run = nil]
+(fn generated_media [store : MediaStore, ^session = nil, ^run = nil]
   (let records [])
   (let index (read_index store))
   (map_for [id record] in index/assets
@@ -188,8 +188,8 @@
   $"data:${record/mime};base64,${($base64/encode (media_bytes store id))}")
 
 (fn put_media [store : MediaStore, name : Str, data : Bytes,
-               ^source source : Str = "upload", ^reservation reservation_id = nil,
-               ^has_transparent_pixels transparent = nil]
+               ^source : Str = "upload", ^reservation:reservation_id = nil,
+               ^has_transparent_pixels:transparent = nil]
   (if (> ($binary/size data) store/max_file_bytes)
     (media_error "too_large" $"Each attachment must be at most ${store/max_file_bytes} bytes."))
   (if_not (["upload" "screenshot" "document_page" "generated"] .contains? source)

@@ -10,7 +10,7 @@
   (callback label value))
 
 # View and update functions are quoted source, as in the response card form.
-(fn show_card [id, tree = nil, ^title title = nil, ^state state = nil, ^view view = nil, ^update update = nil]
+(fn show_card [id, tree = nil, ^title = nil, ^state = nil, ^view = nil, ^update = nil]
   (let api (/cards ($runtime/context)))
   (if ($absent? api)
     (fail (TurnClosed ^_msg "show_card requires an open turn in a conversation")))

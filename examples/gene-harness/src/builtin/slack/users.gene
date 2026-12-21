@@ -5,7 +5,7 @@
 
 (type SlackUsers ^props {^cache Cell ^blocked Cell ^gate Any ^requester Any?})
 
-(fn open_users [^requester requester = nil]
+(fn open_users [^requester = nil]
   (SlackUsers ^cache ($cell {}) ^blocked ($cell {}) ^gate ($sync/gate) ^requester requester))
 
 (fn profile_name [user] : Str
@@ -18,7 +18,7 @@
   (let value channel/name)
   (if (&& (== ($head value) Str) (<= value/.byte_size 512)) value/.trim else ""))
 
-(fn thread_url [url, channel : Str, thread : Str, ^message message : Str = ""] : Str
+(fn thread_url [url, channel : Str, thread : Str, ^message : Str = ""] : Str
   (if (!= ($head url) Str) (return ""))
   (let base (/0 (url .split "?")))
   (let matched (#"^https://[a-z0-9-]+\.slack\.com/archives/([CG][A-Z0-9]+)/p([0-9]+)$" .match base))

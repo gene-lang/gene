@@ -686,7 +686,7 @@
   (if (== mode "handsfree") (enable_handsfree voice))
   (paint voice))
 
-(fn enable_voice [voice : Voice, done : (Fn [] Nil), ^session session : Str = ""] : Nil
+(fn enable_voice [voice : Voice, done : (Fn [] Nil), ^session : Str = ""] : Nil
   (if (|| voice/disposed voice/claiming) (return))
   (if voice/enabled
     (done)

@@ -30,13 +30,13 @@
   @doc "Returns the text of one documentation page: a chapter that a plugin of the current composition registers (`harness/objects`), or a page of the Harness book and reference from its corpus (`index`, `book/<chapter>/<section>`, `lib/<module>/<name>`). An unknown name raises `HarnessError`: for a registered chapter it lists the valid chapter names, and for a corpus page it says the page does not exist. The corpus is built on first use and raises `HarnessError` (`docs_unavailable`) if it cannot be built. Find chapter names with `discover ^kind \"docs\"`."
   nil)
 
-(fn discover [query : Str = "" ^kind kind : Str = "" ^owner owner : Str = "" ^limit limit : Int = 12 ^offset offset : Int = 0] : Any
+(fn discover [query : Str = "" ^kind : Str = "" ^owner : Str = "" ^limit : Int = 12 ^offset : Int = 0] : Any
   ^errors [HarnessError]
   @for "src/api/response/discover"
   @doc "Searches the metadata that active plugins contribute and returns `{^matches ^total ^next_offset}`. Each match has `kind`, `name`, `owner`, `summary`, `docs` and `tags`, and a function match also has its `signature`; every word of `query` must occur in a match. `^kind` is one of `docs`, `functions`, `commands`, `input_modes`, `providers`, `image_generators`, `hooks`, `web_components` or `seams`, `^owner` is a plugin id, and `^next_offset` is passed as `^offset` for the next page. An unknown kind or a `^limit` outside 1–100 or a negative `^offset` raises `HarnessError`; no callback of a result runs."
   nil)
 
-(fn card [id, tree = nil ^title title = nil ^state state = nil ^view view = nil ^update update = nil] : Any
+(fn card [id, tree = nil ^title = nil ^state = nil ^view = nil ^update = nil] : Any
   ^errors [OutcomeError CardError]
   @for "src/api/response/card"
   @doc "Shows or replaces the card `id` (`[a-z0-9][a-z0-9_]{0,39}`) in the conversation and returns `{^id ^title ^kind ^definition_revision ^revision ^outline ^warnings}`. A static card takes `tree`, a component tree, and a live card takes `^title`, a literal `(fn ...)` as `^view` with `^state`, and optionally a literal `(fn ...)` as `^update`; the two shapes cannot be mixed. It must be written as a direct `(card ...)` form so the Harness can keep the function sources: a call through a variable, or a `^view` or `^update` that is not a literal `fn`, raises `OutcomeError`, and an invalid card raises `CardError` with a code such as `invalid_request` or `too_large`."

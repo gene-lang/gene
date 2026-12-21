@@ -45,7 +45,7 @@
         (let closed ($cell []))
         (fn plugin [version]
           (let revisions [])
-          (Plugin ^id "count" ^provides [] ^requires [] ^activate (fn [host] (let revision ($cell false)) (revisions .push {^host host ^disposed revision}) (host .PluginHost:contribute "functions" {^name "count" ^doc "Return the leased version plus an increment." ^fn (fn [^increment increment : Int = 0] ($assert (! revision/.get) "leased resource was disposed") (+ version increment))}) (host .PluginHost:contribute "functions" {^name "report" ^doc "Append a function-correlated prompt." ^fn (fn [text] (append_plugin_prompt "details" text))})) ^deactivate (fn [host] (for revision in revisions (if (same? revision/host host) (revision/disposed .set true))) (closed .get; .push version))))
+          (Plugin ^id "count" ^provides [] ^requires [] ^activate (fn [host] (let revision ($cell false)) (revisions .push {^host host ^disposed revision}) (host .PluginHost:contribute "functions" {^name "count" ^doc "Return the leased version plus an increment." ^fn (fn [^increment : Int = 0] ($assert (! revision/.get) "leased resource was disposed") (+ version increment))}) (host .PluginHost:contribute "functions" {^name "report" ^doc "Append a function-correlated prompt." ^fn (fn [text] (append_plugin_prompt "details" text))})) ^deactivate (fn [host] (for revision in revisions (if (same? revision/host host) (revision/disposed .set true))) (closed .get; .push version))))
         (try
           (install h (plugin 1))
           (let functions (rows h "functions"))

@@ -18,7 +18,7 @@
       (host .PluginHost:contribute "functions"
         {^name "board_save" ^doc "Save a task with its expected revision. Omitted fields keep their current values; a new id requires title and no revision."
          ^tags ["board" "tasks" "save"] ^docs ["project_board/usage"]
-         ^fn (fn [^id id : Str, ^title title : Str? = nil, ^status status : Str? = nil, ^notes notes : Str? = nil, ^revision revision : Str = ""]
+         ^fn (fn [^id : Str, ^title : Str? = nil, ^status : Str? = nil, ^notes : Str? = nil, ^revision : Str = ""]
            (with_state_lock "project_board" (fn []
              (let current (tasks))
              (let updated [])

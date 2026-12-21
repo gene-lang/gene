@@ -30,7 +30,7 @@
   (impl DecisionHost
     (message decide [request] : Any (immutable_view (decide (decision_service_record self) request)))
     (message engines [] : Any (immutable_view (decision_engines (decision_service_record self))))
-    (message status [^use use : Str = ""] : Any
+    (message status [^use : Str = ""] : Any
       (immutable_view (decision_status (decision_service_record self) use)))))
 
 (fn decision_service_record [handle] ^^private

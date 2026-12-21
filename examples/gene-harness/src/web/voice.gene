@@ -39,7 +39,7 @@
 
 (type VoiceHub ^props {^host Any ^speech Any ^peers Any ^jobs Any ^closed Any ^send Any ^maintenance Any ^clock Any})
 
-(fn new_voice_hub [host, ^send send = nil, ^clock clock = nil]
+(fn new_voice_hub [host, ^send = nil, ^clock = nil]
   (VoiceHub ^host host ^speech (new_speech_service host/runtime)
     ^peers ($cell {}) ^jobs ($cell {}) ^closed ($cell false) ^maintenance ($cell false)
     ^clock (?? clock (fn [] ($os/monotonic_ms)))

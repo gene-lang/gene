@@ -17,7 +17,7 @@
 (import ChannelError ^from "../../../src/channels/model")
 (import receive_slack slack_row ^from "../../channel_support")
 
-(fn fixture [workspace, body, ^builtin builtin : Bool = false]
+(fn fixture [workspace, body, ^builtin : Bool = false]
   (let harness (test_service ^workspace workspace ^channel_options (if builtin nil else {^start false})
     ^provider (fn [request] "(Outcome ^^done ^reply \"Done.\")")))
   (try

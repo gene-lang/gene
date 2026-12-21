@@ -1417,7 +1417,7 @@ suite "modules — file imports":
     expect GeneError:
       discard runProgram("(import pi ^from \"./math\") (var pi 4)")
     expect GeneError:
-      discard runProgram("(import pi:n, tau:n ^from \"./math\")")
+      discard runProgram("(import pi:n tau:n ^from \"./math\")")
 
   test "missing module raises":
     expect GeneError: discard runProgram("(import x ^from \"./does-not-exist\")")
@@ -1468,7 +1468,7 @@ suite "modules — built-in identity and scope hygiene":
       "(type Boom : Error) " &
       " " &
       "(fn boom ^errors [Boom] [] (fail (Boom ^_msg \"x\")))")
-    check runProgram("(import Boom, boom ^from \"./erra\") " &
+    check runProgram("(import Boom boom ^from \"./erra\") " &
       "(fn f ^errors [Boom] [] (boom)) " &
       "(try (f) catch Boom $err/.message)").print() == "\"x\""
 

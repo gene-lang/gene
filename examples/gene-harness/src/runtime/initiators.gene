@@ -9,7 +9,7 @@
 (import supervised_call ^from "./call_supervision")
 (import default_execution_limits response_execution_limits ^from "../plugin_api")
 
-(fn initiator_error [message : Str, ^code code : Str = "invalid_request"]
+(fn initiator_error [message : Str, ^code : Str = "invalid_request"]
   (fail (RoundError ^code code ^_msg message)))
 
 (fn validate_initiator [candidate]
@@ -151,7 +151,7 @@
          ^channel (&& (== selected/kind "channel") (! continued)) ^input normalized}))
   ensure (release_snapshot runtime/h/snapshots lease)))
 
-(fn make_initiator [h, kind : Str, subject : Str = "", ^transport transport = nil]
+(fn make_initiator [h, kind : Str, subject : Str = "", ^transport = nil]
   (for policy in (policy_rows (current_snapshot h/snapshots))
     (if (&& (== policy/kind kind) (|| ($absent? transport) (== policy/transport transport)))
       (return (if (== policy/exact true) policy/prefix else ($to_str policy/prefix subject)))))

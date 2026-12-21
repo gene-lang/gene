@@ -117,7 +117,7 @@
   (var resume : (Fn [] Nil) drafts/resume)
   (resume))
 
-(fn model_allows_submit [client : Client, ^resume resume : Bool = true] : Bool
+(fn model_allows_submit [client : Client, ^resume : Bool = true] : Bool
   (var drafts (model_drafts client))
   (if (|| (! (model_picker_expected client)) (flag client/browser_clients/mounts/models/failed))
     (set drafts/requested false)

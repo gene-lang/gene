@@ -122,8 +122,8 @@
 (type RecoveryRequired : CordisError)
 
 (fn invocation_limits
-  [^max_memory_mb max_memory_mb : Int = 64,
-   ^timeout_ms timeout_ms : Int = 2000] : InvocationLimits
+  [^max_memory_mb : Int = 64,
+   ^timeout_ms : Int = 2000] : InvocationLimits
   (InvocationLimits
     ^max_memory_mb max_memory_mb
     ^timeout_ms timeout_ms))

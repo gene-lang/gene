@@ -122,12 +122,20 @@ proc readParamsFromSource(b: var DeclBuilder, offset: int):
         if i + 1 >= items.len:
           break
         var param = DocParam(required: true)
-        param.name = spanText(b.src, items[i + 1])
+        let rawName = spanText(b.src, items[i + 1])
         i += 2
-        param.local = param.name
-        if i < items.len and b.src[items[i].startByte] notin {':', '=', '^', '@'}:
+        let colonAt = rawName.find(':')
+        if colonAt > 0 and colonAt < rawName.high:
+          param.name = rawName[0 ..< colonAt]
+          param.local = rawName[colonAt + 1 .. ^1]
+        elif rawName.endsWith(":") and rawName.len > 1 and i < items.len and
+            b.src[items[i].startByte] in {'[', '{', '('}:
+          param.name = rawName[0 .. ^2]
           param.local = spanText(b.src, items[i])
           inc i
+        else:
+          param.name = rawName
+          param.local = rawName
         if i < items.len and b.src[items[i].startByte] == ':':
           inc i
           if i < items.len:

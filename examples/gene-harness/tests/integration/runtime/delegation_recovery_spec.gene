@@ -8,7 +8,7 @@
 (import require_record ^from "../../../src/runtime/sessions")
 (import delegation_blocks delegation_recovery ^from "../../../src/runtime/delegations")
 
-(fn wait_for [predicate, message : Str, ^timeout_ms timeout_ms : Int = 20000]
+(fn wait_for [predicate, message : Str, ^timeout_ms : Int = 20000]
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (while (! (predicate))
     ($assert (< ($os/monotonic_ms) deadline) message)

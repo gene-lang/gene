@@ -47,8 +47,8 @@
   (var registries h/registries/.get)
   ($present? (registries .get name)))
 
-(fn registry [h : Harness, name : Str, ^unique unique : Bool = false, ^ordered ordered : Bool = false,
-  ^schema schema = nil, ^on_remove on_remove = nil, ^owner owner : Str = "core", ^spec spec = nil] : Registry
+(fn registry [h : Harness, name : Str, ^unique : Bool = false, ^ordered : Bool = false,
+  ^schema = nil, ^on_remove = nil, ^owner : Str = "core", ^spec = nil] : Registry
   (if (queue_registry_change? h)
     (let placeholder
       (Registry ^name name ^unique unique ^ordered ordered ^schema schema ^on_remove on_remove ^owner owner ^rows ($cell []) ^spec (?? spec {}) ^revision "queued"))
@@ -292,7 +292,7 @@
       else (ledger .put owner kept))
     (ledger_cell .set ledger))))
 
-(fn remove_registry_row [h : Harness, row_id : Str, ^cleanup cleanup = true]
+(fn remove_registry_row [h : Harness, row_id : Str, ^cleanup = true]
   (var row_index_cell h/row_index)
   (var row_index row_index_cell/.get)
   (var record (row_index .get row_id))
@@ -326,10 +326,10 @@
 
 (fn contribute
   [h : Harness, owner : Str, registry_name : Str, payload,
-   ^key key = nil,
-   ^priority priority : Int = 0,
-   ^config_order config_order : Int = 0,
-   ^replace replace : Bool = false] : Str
+   ^key = nil,
+   ^priority : Int = 0,
+   ^config_order : Int = 0,
+   ^replace : Bool = false] : Str
   (if (queue_registry_change? h)
     (queue_composition_change
       h/snapshots

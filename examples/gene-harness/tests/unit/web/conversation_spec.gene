@@ -2,7 +2,7 @@
 (import conversation_page project_conversation project_request
   ^from "../../../src/web/conversation")
 
-(fn record [phase, turn, text, seq, ^props props = {}]
+(fn record [phase, turn, text, seq, ^props = {}]
   (let value {^id $"s/${seq}" ^seq ($to_str seq) ^round_id "r" ^turn turn
     ^phase phase ^role "assistant" ^text text ^order seq ^^durable})
   (map_for [key item] in props (value .put key item)) value)
@@ -42,7 +42,7 @@
     ($assert (== before/0/id after/0/id))
     ($assert (== after/0/text "updated"))))
 
-(fn request_record [parts, ^combine combine = "replace", ^seq seq = "2"]
+(fn request_record [parts, ^combine = "replace", ^seq = "2"]
   # Build a record exactly as the loop does: rendered items joined with one
   # newline, and an index that measures each rendered item.
   (let items [])

@@ -13,9 +13,9 @@
   (var result : PropMap raw) result)
 (fn api [client : Client, method : Str, path : Str, payload : Any, done : (Fn [Int Any] Nil)] : Nil
   (var bridge (host client)) (bridge/api method path payload done))
-(fn show_error [client : Client, data : Any, ^session session : Str = ""] : Nil
+(fn show_error [client : Client, data : Any, ^session : Str = ""] : Nil
   (var bridge (host client)) (bridge/error data session))
-(fn notice [client : Client, text : Str, ^key key : Str = "feedback", ^sticky sticky : Bool = false] : Nil
+(fn notice [client : Client, text : Str, ^key : Str = "feedback", ^sticky : Bool = false] : Nil
   (var bridge (host client)) (bridge/feedback key text sticky))
 (fn update_controls [client : Client] : Nil
   (var bridge (host client)) (bridge/controls))

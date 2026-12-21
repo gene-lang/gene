@@ -72,7 +72,7 @@
       ($serde/write_data {^format 1 ^sessions manager/index/.get})))))
 
 (fn open_session_manager [runtime, events, state_root : Str,
-                          ^idle_timeout_ms idle_timeout_ms : Int = 600000, ^recover recover : Bool = true] : SessionManager
+                          ^idle_timeout_ms : Int = 600000, ^recover : Bool = true] : SessionManager
   (if (< idle_timeout_ms 0)
     (fail (SessionError ^code "invalid_request" ^_msg "idle timeout must be non-negative")))
   ($fs/make_dir $"${state_root}/sessions")
@@ -225,13 +225,13 @@
       (update_session_unlocked manager child {^pinned record/pinned})))
   (copy_data record))
 
-(fn create_session [manager : SessionManager, ^id id : Str = "", ^kind kind : Str = "interactive", ^title title : Str = "New conversation", ^trigger trigger = nil, ^occurrence occurrence = nil, ^first_request first_request : Str = "", ^pinned pinned : Bool = false, ^parent parent = nil, ^model_settings model_settings = nil, ^channel channel = nil, ^origin origin = nil]
+(fn create_session [manager : SessionManager, ^id : Str = "", ^kind : Str = "interactive", ^title : Str = "New conversation", ^trigger = nil, ^occurrence = nil, ^first_request : Str = "", ^pinned : Bool = false, ^parent = nil, ^model_settings = nil, ^channel = nil, ^origin = nil]
   (require_open manager)
   (manager/mutating (fn []
     (create_session_unlocked ^id id ^kind kind ^title title ^trigger trigger ^occurrence occurrence ^first_request first_request ^pinned pinned ^parent parent ^model_settings model_settings ^channel channel ^origin origin
       manager))))
 
-(fn create_session_unlocked [manager : SessionManager, ^id id : Str = "", ^kind kind : Str = "interactive", ^title title : Str = "New conversation", ^trigger trigger = nil, ^occurrence occurrence = nil, ^first_request first_request : Str = "", ^pinned pinned : Bool = false, ^parent parent = nil, ^model_settings model_settings = nil, ^channel channel = nil, ^origin origin = nil]
+(fn create_session_unlocked [manager : SessionManager, ^id : Str = "", ^kind : Str = "interactive", ^title : Str = "New conversation", ^trigger = nil, ^occurrence = nil, ^first_request : Str = "", ^pinned : Bool = false, ^parent = nil, ^model_settings = nil, ^channel = nil, ^origin = nil]
   (require_open manager)
   (let chosen (if (== id "") $"s-${($crypto/random_hex 12)}" else id))
   (if_not (safe_id? chosen)
@@ -297,7 +297,7 @@
   (notify_session manager record)
   (copy_data record))
 
-(fn list_sessions [manager : SessionManager, ^kind kind = nil, ^status status = nil, ^attention attention = nil, ^trigger trigger = nil, ^q q : Str = "", ^since since : Str = "", ^until until : Str = "", ^all all : Bool = false]
+(fn list_sessions [manager : SessionManager, ^kind = nil, ^status = nil, ^attention = nil, ^trigger = nil, ^q : Str = "", ^since : Str = "", ^until : Str = "", ^all : Bool = false]
   (require_open manager)
   (let filtered
     (||
@@ -396,7 +396,7 @@
     (if (unload_session manager id) (set count (+ count 1))))
   count)
 
-(fn delete_session [manager : SessionManager, id : Str, ^explicit explicit : Bool = false, ^revision revision = nil] : Bool
+(fn delete_session [manager : SessionManager, id : Str, ^explicit : Bool = false, ^revision = nil] : Bool
   (let record (require_record manager id))
   (let root (if (== record/kind "child") record/parent/session else id))
   (with_session_gate manager $"round/${root}" (fn []
@@ -428,7 +428,7 @@
   (record_core_state events "workspace" "workspace" "session/state" key {^^done})
   (flush_event_store events))
 
-(fn delete_session_locked [manager : SessionManager, id : Str, ids, ^explicit explicit : Bool = false] : Bool
+(fn delete_session_locked [manager : SessionManager, id : Str, ids, ^explicit : Bool = false] : Bool
   (require_open manager)
   (manager/mutating (fn []
     (let records [])

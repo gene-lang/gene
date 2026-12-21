@@ -59,7 +59,7 @@
 
 (type WorkspaceRestorePlan ^props {^workspace Workspace ^entries Any ^descriptors Any ^session Str})
 
-(fn record_application_result [workspace : Workspace, h : Harness, result, ^readiness readiness = nil]
+(fn record_application_result [workspace : Workspace, h : Harness, result, ^readiness = nil]
   (let expected {})
   (map_for [id default] in workspace/profile_plugins/.get
     (expected .put ($to_str id) {^id ($to_str id) ^!disabled}))
@@ -91,7 +91,7 @@
 # entry is carried. The token only has to differ from the previous request.
 (var ^^private activation_requests ($cell 0))
 
-(fn activate_descriptor [workspace : Workspace, h : Harness, descriptor, entry, ^fresh fresh : Bool = false]
+(fn activate_descriptor [workspace : Workspace, h : Harness, descriptor, entry, ^fresh : Bool = false]
   (var activation nil)
   (if fresh
     (activation_requests .set (+ activation_requests/.get 1))
@@ -127,7 +127,7 @@
    ^turn (if (== source/kind "model") context/turn/turn else nil)
    ^command (?? context/command nil)})
 
-(fn stage_plugin_entry [workspace : Workspace, id : Str, source, ^dependencies dependencies = []]
+(fn stage_plugin_entry [workspace : Workspace, id : Str, source, ^dependencies = []]
   (require_open workspace)
   (if_not (safe_module_id? id) (fail (CompositionError ^_msg "unsafe plugin id")))
   (if (!= ($head dependencies) List) (fail (CompositionError ^_msg "dependencies must be a list of modules")))
@@ -156,13 +156,13 @@
 
 (fn register_plugin
   [workspace : Workspace, h : Harness, id : Str, source,
-   ^limits limits = nil,
-   ^dependencies dependencies = nil,
-   ^by by : Str = "",
-   ^model model : Str = "",
-   ^at at : Str = "",
-   ^readiness readiness = nil,
-   ^replace replace : Bool = false]
+   ^limits = nil,
+   ^dependencies = nil,
+   ^by : Str = "",
+   ^model : Str = "",
+   ^at : Str = "",
+   ^readiness = nil,
+   ^replace : Bool = false]
   (require_open workspace)
   (if_not (safe_module_id? id)
     (fail (CompositionError ^_msg $"unsafe module id ${id}")))
@@ -249,13 +249,13 @@
     (return {^id id ^digest digest ^status "queued" ^boundary "turn"}))
   (publish_registration ^readiness readiness workspace h descriptor entry replace authenticated_turn))
 
-(fn publish_registration [workspace : Workspace, h : Harness, descriptor, entry, replace : Bool, authenticated_turn : Int, ^readiness readiness = nil]
+(fn publish_registration [workspace : Workspace, h : Harness, descriptor, entry, replace : Bool, authenticated_turn : Int, ^readiness = nil]
   (run_composition_change
     h/snapshots
     (fn []
       (publish_registration_serial ^readiness readiness workspace h descriptor entry replace authenticated_turn))))
 
-(fn publish_registration_serial [workspace : Workspace, h : Harness, descriptor, entry, replace : Bool, authenticated_turn : Int, ^readiness readiness = nil]
+(fn publish_registration_serial [workspace : Workspace, h : Harness, descriptor, entry, replace : Bool, authenticated_turn : Int, ^readiness = nil]
   (let id ($to_str entry/id))
   (let digest entry/module_digest)
   (var before (composition_entries workspace))
@@ -298,7 +298,7 @@
    ^message (if (== status "error") (workspace/errors/.get .get id) else nil)
    ^entry entry})
 
-(fn drain_workspace_changes [workspace : Workspace, h : Harness, ^origin origin = nil]
+(fn drain_workspace_changes [workspace : Workspace, h : Harness, ^origin = nil]
   (let results [])
   ($runtime/with_context
     nil
@@ -322,8 +322,8 @@
   results)
 
 (fn prepare_workspace
-  [workspace : Workspace, h : Harness, ^session session : Str = "default",
-   ^all_streams all_streams : Bool = false]
+  [workspace : Workspace, h : Harness, ^session : Str = "default",
+   ^all_streams : Bool = false]
   (require_open workspace)
   (workspace/errors .set (fresh_map))
   (var entries (composition_entries workspace))
@@ -363,7 +363,7 @@
   (WorkspaceRestorePlan ^workspace workspace ^entries entries
     ^descriptors descriptors ^session session))
 
-(fn activate_workspace_plan [plan : WorkspaceRestorePlan, h : Harness, ^profile_admissions profile_admissions = []]
+(fn activate_workspace_plan [plan : WorkspaceRestorePlan, h : Harness, ^profile_admissions = []]
   (var workspace plan/workspace)
   (var ready (fresh_list))
   (var pending (fresh_list))

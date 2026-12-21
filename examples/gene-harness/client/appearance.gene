@@ -112,9 +112,9 @@
   (write_appearance state))
 
 (fn start_appearance [api : (Fn [Str Str Any (Fn [Int Any] Nil)] Nil), changed : (Fn [Any] Nil), safe : Bool = false,
-  ^on_error on_error : (Fn [Any] Nil) = (fn [error : Any] : Nil (return)),
-  ^report report : (Fn [Any] Nil) = (fn [answer : Any] : Nil (return)),
-  ^theme_toggle theme_toggle : Bool = true] : BrowserAppearance
+  ^on_error : (Fn [Any] Nil) = (fn [error : Any] : Nil (return)),
+  ^report : (Fn [Any] Nil) = (fn [answer : Any] : Nil (return)),
+  ^theme_toggle : Bool = true] : BrowserAppearance
   (var state (BrowserAppearance ^api api ^changed changed ^error on_error ^report report
     ^answer nil ^sequence 0 ^signature "" ^safe safe ^theme_toggle theme_toggle ^queued {} ^!posting ^!refreshing ^!refresh_again
     ^!report_pending ^registry_revision "" ^observed_revision "" ^preview_ready {} ^preview_pending {} ^preview_links []))

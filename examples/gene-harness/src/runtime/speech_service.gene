@@ -23,7 +23,7 @@
   (if (== result false) (return "This speech engine is unavailable."))
   (if (== ($head result) Str) result else "The engine returned an invalid availability result."))
 
-(fn choose_speech_engine [runtime, settings, kind : Str, ^environment supplied = nil]
+(fn choose_speech_engine [runtime, settings, kind : Str, ^environment:supplied = nil]
   (let registry (if (== kind "recognizer") "speech_recognizers" else "speech_synthesizers"))
   (let environment (if ($absent? supplied)
     ($os/env? (if (== kind "recognizer") "GENE_HARNESS_RECOGNIZER" else "GENE_HARNESS_SYNTHESIZER"))

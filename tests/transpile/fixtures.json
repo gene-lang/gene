@@ -3138,8 +3138,8 @@
     },
     {
       "id": "named_params.local_rename",
-      "source": "(fn tile [^slot n : Int] : Int (* n 2)) (tile ^slot 7)",
-      "web_source": "(mod named_params_local_rename ^profile web) (fn tile [^slot n : Int] : Int (* n 2)) (fn run [] : Int (tile ^slot 7))",
+      "source": "(fn tile [^slot:n : Int] : Int (* n 2)) (tile ^slot 7)",
+      "web_source": "(mod named_params_local_rename ^profile web) (fn tile [^slot:n : Int] : Int (* n 2)) (fn run [] : Int (tile ^slot 7))",
       "web_export": "run",
       "expected_value": {
         "kind": "int",
@@ -3956,8 +3956,8 @@
     },
     {
       "id": "named.default_binding_alias",
-      "source": "(fn f [^external local : Int = 3] : Int local) (fn run [] : Int (+ (f) (f ^external 4))) (run)",
-      "web_source": "(mod named_default_binding_alias ^profile web) (fn f [^external local : Int = 3] : Int local) (fn run [] : Int (+ (f) (f ^external 4)))",
+      "source": "(fn f [^external:local : Int = 3] : Int local) (fn run [] : Int (+ (f) (f ^external 4))) (run)",
+      "web_source": "(mod named_default_binding_alias ^profile web) (fn f [^external:local : Int = 3] : Int local) (fn run [] : Int (+ (f) (f ^external 4)))",
       "web_export": "run",
       "expected_value": {
         "kind": "int",

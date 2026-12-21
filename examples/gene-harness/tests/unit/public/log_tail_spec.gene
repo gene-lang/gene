@@ -16,9 +16,9 @@
 (fn identity [value : Str] : Str
   value)
 
-(fn read [active : Str, previous : Str, cursor : Str, ^max_bytes max_bytes : Int = 65536,
-          ^max_line max_line : Int = 8192, ^initial initial : Int = 200,
-          ^redact redact = identity] : Any
+(fn read [active : Str, previous : Str, cursor : Str, ^max_bytes : Int = 65536,
+          ^max_line : Int = 8192, ^initial : Int = 200,
+          ^redact = identity] : Any
   (read_log "host" active previous cursor
     {^max_bytes max_bytes ^max_line_bytes max_line ^initial_lines initial}
     redact))

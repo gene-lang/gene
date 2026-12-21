@@ -9,7 +9,7 @@
   (FeatureEvents ^listeners [] ^sequence 0))
 
 (fn subscribe_feature [events : FeatureEvents, callback : (Fn [Str Str Any] Nil),
-                       ^owner owner : Str = ""] : (Fn [] Nil)
+                       ^owner : Str = ""] : (Fn [] Nil)
   (set events/sequence (+ events/sequence 1))
   (var id ($to_str events/sequence))
   (var record : Any {^id id ^owner owner ^callback callback ^^active})

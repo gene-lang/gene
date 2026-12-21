@@ -5,7 +5,7 @@
 (fn refuse [message : Str]
   (fail (ComputerError ^code "invalid_request" ^_msg message)))
 
-(fn normalize_result [value, ^image image = nil]
+(fn normalize_result [value, ^image = nil]
   (if_not (== ($head value) Map) (refuse "Cua Driver returned an invalid result."))
   (let result (if (== ($head value/content) List) value
     else {^structuredContent value ^content []
@@ -15,7 +15,7 @@
     (result/content .push {^type "image" ^mimeType "image/png" ^data ($base64/encode image)}))
   result)
 
-(fn open_driver [root : Str, ^command command : Str = "cua-driver", ^socket socket : Str = "", ^transport transport = nil]
+(fn open_driver [root : Str, ^command : Str = "cua-driver", ^socket : Str = "", ^transport = nil]
   ($fs/make_dir root)
   ($fs/set_mode root 448)
   (Driver ^root ($fs/real_path root) ^command command ^socket socket
@@ -96,7 +96,7 @@
     {^session (session_label driver owner) ^target_id target/target_id ^tab_id target/tab_id}
     else {^session (session_label driver owner) ^pid target/pid ^window_id target/window_id}))
 
-(fn observe [driver : Driver, owner : Str, id : Str, ^query query : Str = ""]
+(fn observe [driver : Driver, owner : Str, id : Str, ^query : Str = ""]
   (while (driver/gate .swap true) ($sleep 1))
   (try
   (let target (require_target driver owner id))

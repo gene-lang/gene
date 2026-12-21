@@ -56,7 +56,7 @@
 
 # --- 3. Named parameters, defaults, and syntax destructuring -------------
 
-(macro increase [value ^by amount = 1]
+(macro increase [value ^by:amount = 1]
   `(+ %value %amount))
 
 (show "default syntax argument" (increase 7) 8)

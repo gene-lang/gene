@@ -41,7 +41,7 @@
 # These display-only blocks never become records or paging cursors. A receipt
 # binds the pending request to its round; the real user record then replaces it.
 (fn submission_blocks [session : Str, pending : Any, rounds : (List Any), blocks : (List Any),
-  ^shown_round shown_round : Str = ""] : (List Any)
+  ^shown_round : Str = ""] : (List Any)
   (var submitting (&& ($present? pending) (== (status_text pending/session) session)))
   (var receipt : Any nil)
   (var sequence : Int 0)

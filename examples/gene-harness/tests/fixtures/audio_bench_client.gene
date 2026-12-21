@@ -206,7 +206,7 @@
       (return))
     (set bench/session (text data/id)) (wait_for_session bench))))
 
-(fn run_benchmark [root : EventTarget, pairs : Int, ^raw_input raw_input : Bool = true, ^handsfree handsfree : Bool = false] : Nil
+(fn run_benchmark [root : EventTarget, pairs : Int, ^raw_input : Bool = true, ^handsfree : Bool = false] : Nil
   (var bench (AudioBench ^root root ^bridge root/harness_bridge ^host nil ^context nil ^unsubscribe nil
     ^pairs pairs ^pair 0 ^!started ^!failed ^!done ^session "" ^owner "" ^token "" ^phase "voice"
     ^prompt "" ^capture_id "" ^released 0.0 ^current nil ^!capture_ready ^peak 0.0

@@ -310,8 +310,8 @@
       (set entry/open panel/open)))
   (set store/mounts []))
 
-(fn live_output_view [client : Client, key : Str, ^default_open default_open : Bool = false,
-  ^command command : Any = nil] : EventTarget
+(fn live_output_view [client : Client, key : Str, ^default_open : Bool = false,
+  ^command : Any = nil] : EventTarget
   (var store (live_store client))
   (var entry : Any (output_entry store key))
   (if ($present? command)
@@ -605,7 +605,7 @@
     (fn [code : Int, data : Any] : Nil
       (if (!= code 202) (show_error client data)))))
 
-(fn notice [client : Client, text : Str, ^key key : Str = "feedback", ^scope scope : Str = "", ^sticky sticky : Bool = false, ^severity severity : Str = "info"] : Nil
+(fn notice [client : Client, text : Str, ^key : Str = "feedback", ^scope : Str = "", ^sticky : Bool = false, ^severity : Str = "info"] : Nil
   (put_notice client/notices client/notice "host" scope key text severity sticky {^session scope}))
 
 # A restarted host says so to every new connection, and every conversation
@@ -652,7 +652,7 @@
             {^code "invalid_response" ^message "The Harness returned an unreadable response."})))
       (done status result))))
 
-(fn show_error [client : Client, result : Any, ^session session : Str = ""] : Nil
+(fn show_error [client : Client, result : Any, ^session : Str = ""] : Nil
   (var message (string_or result/message "The request could not be completed."))
   (notice ^key "request-error" ^scope session ^^sticky ^severity "error" client message))
 
@@ -702,7 +702,7 @@
              (button ^type "button" ^aria-label %$"Close ${title}" ^on_click %(fn [event : Any] : Nil (close_tab client id))
                (span ^class "icon" ^data-icon "close" ^aria-hidden "true"))))))))
 
-(fn close_tab [client : Client, id : Str, ^navigate navigate : Bool = true] : Nil
+(fn close_tab [client : Client, id : Str, ^navigate : Bool = true] : Nil
   (clear_session_output (live_store client) id)
   (var cards : CardHost client/cards)
   (forget_reply_cards cards id)
@@ -1180,7 +1180,7 @@
           (edit_prompt client text)))))
   ($dom/append client/transcript target))
 
-(fn render_transcript [client : Client, ^prepend prepend : Bool = false] : Nil
+(fn render_transcript [client : Client, ^prepend : Bool = false] : Nil
   (begin_output_render client)
   (ensure_feature_host client)
   (begin_delegation_render client)
@@ -1665,7 +1665,7 @@
     (if (== tab/id id) (return true)))
   false)
 
-(fn select_session [client : Client, id : Str, ^snapshot snapshot : Any = nil, ^force force : Bool = false] : Nil
+(fn select_session [client : Client, id : Str, ^snapshot : Any = nil, ^force : Bool = false] : Nil
   (if (&& client/sending (! force))
     (notice client "Resolving your submission…")
     (return))
@@ -1955,7 +1955,7 @@
             ^^durable}])))
   (apply_card client session card))
 
-(fn send_command [client : Client, text : Str, ^clear clear : Bool = true, ^card card : Any = nil] : Nil
+(fn send_command [client : Client, text : Str, ^clear : Bool = true, ^card : Any = nil] : Nil
   (var session client/selected)
   (set client/sending true)
   (update_controls client)

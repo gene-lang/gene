@@ -63,7 +63,7 @@
     (out .push $"composition desired ${desired}, active ${active}: reconciliation pending"))
   out)
 
-(fn set_entry_disabled [workspace : Workspace, id : Str, disabled : Bool, ^h h = nil, ^origin origin = nil]
+(fn set_entry_disabled [workspace : Workspace, id : Str, disabled : Bool, ^h = nil, ^origin = nil]
   (var entries (composition_entries workspace))
   (var found false)
   (var next_entries (fresh_list))
@@ -106,10 +106,10 @@
     (composition_history_result workspace {^plugin id ^status "unverified" ^operation "offline_repair"}))
   revision)
 
-(fn disable_entry [workspace : Workspace, id : Str, ^h h = nil]
+(fn disable_entry [workspace : Workspace, id : Str, ^h = nil]
   (set_entry_disabled ^h h workspace id true))
 
-(fn restore_entry [workspace : Workspace, id : Str, ^h h = nil, ^origin origin = nil]
+(fn restore_entry [workspace : Workspace, id : Str, ^h = nil, ^origin = nil]
   (if ($absent? (workspace/profile_plugins/.get .get id))
     (fail (CompositionError ^_msg $"plugin ${id} has no profile default to restore")))
   (reset_participant_quarantine workspace id)
@@ -130,7 +130,7 @@
     (composition_history_result workspace {^plugin id ^status "unverified" ^operation "offline_repair"}))
   revision)
 
-(fn set_plugin_enabled [workspace, h, id : Str, enabled : Bool, ^readiness readiness = nil]
+(fn set_plugin_enabled [workspace, h, id : Str, enabled : Bool, ^readiness = nil]
   (let context ($runtime/context))
   (let origin (change_origin h (if enabled "enable" else "disable") id))
   (let apply (fn [] (run_composition_change h/snapshots (fn []
@@ -147,7 +147,7 @@
       {^id id ^status "queued" ^boundary "turn"}
     else (apply)))
 
-(fn restore_plugin [workspace : Workspace, h : Harness, id : Str, ^readiness readiness = nil]
+(fn restore_plugin [workspace : Workspace, h : Harness, id : Str, ^readiness = nil]
   (let context ($runtime/context))
   (let origin (change_origin h "restore_default" id))
   (let apply (fn [] (run_composition_change h/snapshots (fn []
@@ -163,10 +163,10 @@
       {^id id ^status "queued" ^boundary "turn"}
     else (apply)))
 
-(fn enable_entry [workspace : Workspace, id : Str, ^h h = nil]
+(fn enable_entry [workspace : Workspace, id : Str, ^h = nil]
   (set_entry_disabled ^h h workspace id false))
 
-(fn plugin_history [workspace : Workspace, id : Str = "", ^limit limit : Int = 50, ^before before = nil]
+(fn plugin_history [workspace : Workspace, id : Str = "", ^limit : Int = 50, ^before = nil]
   (let records (composition_history ^limit limit ^before before workspace))
   (for record in records
     (record .put "outcomes" (history_results workspace/store record/id))
@@ -192,7 +192,7 @@
         (break))))
   selected)
 
-(fn plugin_history_page [workspace : Workspace, id : Str = "", ^limit limit : Int = 50, ^before before = nil]
+(fn plugin_history_page [workspace : Workspace, id : Str = "", ^limit : Int = 50, ^before = nil]
   (let records (composition_history ^limit limit ^before before workspace))
   (let history (plugin_history ^limit limit ^before before workspace id))
   (var next nil)
@@ -240,7 +240,7 @@
     (fail (CompositionConflict ^code "stale_composition" ^expected expected ^actual actual
       ^_msg $"composition changed: expected revision ${expected}, current ${actual}; inspect history again"))))
 
-(fn revert_entry [workspace : Workspace, id : Str, revision : Int, ^expected expected = nil]
+(fn revert_entry [workspace : Workspace, id : Str, revision : Int, ^expected = nil]
   (let base (?? expected (composition_revision workspace)))
   (check_reversion_base workspace base)
   (let saved (prepare_reversion workspace id revision))
@@ -253,7 +253,7 @@
   (composition_history_result workspace {^plugin id ^status "unverified" ^operation "revert"})
   {^id id ^revision committed ^source_revision revision ^status "unverified"})
 
-(fn revert_plugin [workspace : Workspace, h : Harness, id : Str, revision : Int, ^expected expected = nil, ^readiness readiness = nil]
+(fn revert_plugin [workspace : Workspace, h : Harness, id : Str, revision : Int, ^expected = nil, ^readiness = nil]
   (let context ($runtime/context))
   (let base (?? expected (composition_revision workspace)))
   (check_reversion_base workspace base)

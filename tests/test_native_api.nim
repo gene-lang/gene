@@ -111,7 +111,7 @@ suite "native api — roots and trampoline":
 
   test "geneCall preserves named arguments and call status":
     let scope = newGlobalScope()
-    let callee = run(compileSource("(fn [x ^scale s] (* x s))"), scope)
+    let callee = run(compileSource("(fn [x ^scale:s] (* x s))"), scope)
     let called = geneCall(callee, GeneCall(args: @[newInt(6)],
                                            namedNames: @["scale"],
                                            namedValues: @[newInt(7)],

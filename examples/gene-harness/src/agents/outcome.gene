@@ -13,10 +13,10 @@
 
 # Only the harness's leased schema admission creates this private envelope.
 # A plain Outcome carrying unverified extension data is rejected below.
-(fn checked_outcome_extensions [value : Outcome, ^suspension suspension = nil]
+(fn checked_outcome_extensions [value : Outcome, ^suspension = nil]
   (CheckedOutcome ^value value ^suspension suspension))
 
-(fn new_turn_items [turn : Int, ^attachments attachments = {}, ^recall recall = nil, ^console console = nil]
+(fn new_turn_items [turn : Int, ^attachments = {}, ^recall = nil, ^console = nil]
   {
     ^turn turn
     ^queue_token ($crypto/random_hex 16)
@@ -44,7 +44,7 @@
     label
     else $"${label}#${count}"))
 
-(fn add_item [turn, label : Str, value, ^line line = nil, ^form form = nil, ^function function = nil]
+(fn add_item [turn, label : Str, value, ^line = nil, ^form = nil, ^function = nil]
   (require_turn turn)
   (let item
     {
@@ -117,8 +117,8 @@
     (turn/items .set []))
   nil)
 
-(fn validate_outcome [turn, value, ^validators validators = {}, ^renderers renderers = {},
-                      ^coordinated coordinated : Bool = false]
+(fn validate_outcome [turn, value, ^validators = {}, ^renderers = {},
+                      ^coordinated : Bool = false]
   (let checked (== ($head value) CheckedOutcome))
   (let raw (if checked value/value else value))
   (let candidate (if (== ($head raw) Outcome) raw else (Outcome ^prompt raw)))
@@ -284,7 +284,7 @@
   (if ($present? item/form) (set header $"${header} ${(abbreviated_form item/form)}"))
   header)
 
-(fn request_items [turn, validated, ^patch patch = nil, ^error error = nil, ^error_line error_line = nil, ^answers answers = nil, ^result_line result_line = nil]
+(fn request_items [turn, validated, ^patch = nil, ^error = nil, ^error_line = nil, ^answers = nil, ^result_line = nil]
   (let rendered [])
   (if ($present? patch)
     (let patch_id (implicit_id turn "patch"))
@@ -322,7 +322,7 @@
   (let suffix (if (== count 0) label else $"${label}#${(+ count 1)}"))
   $"${turn/turn}.${suffix}")
 
-(fn render_request [turn, validated, ^patch patch = nil, ^error error = nil, ^error_line error_line = nil, ^answers answers = nil, ^result_line result_line = nil]
+(fn render_request [turn, validated, ^patch = nil, ^error = nil, ^error_line = nil, ^answers = nil, ^result_line = nil]
   (let rendered [])
   (for item in (request_items ^patch patch ^error error ^error_line error_line ^answers answers ^result_line result_line turn validated)
     (rendered .push

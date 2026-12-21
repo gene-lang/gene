@@ -90,12 +90,8 @@ call:
 - Named arguments can come anywhere in the call.
 - A named parameter without a default must be passed:
   `function 'greet' missing named argument: ending`.
-- A name after the named parameter gives it a different local name:
-  `[^from start]` is passed as `^from` and read as `start`.
-
-> **Watch out:** that local-name rule means a comma matters in a parameter
-> list. `[^from start]` is one named parameter, while `[^from, start]` is a
-> named `from` followed by a positional `start`.
+- `:local` after the named parameter gives it a different local name:
+  `[^from:start]` is passed as `^from` and read as `start`.
 
 ## Rest arguments and spread
 

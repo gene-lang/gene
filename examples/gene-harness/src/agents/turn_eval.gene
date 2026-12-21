@@ -327,7 +327,7 @@
     (set index (+ index 1)))
   "")
 
-(fn base_repair_hint [message : Str, ^forms forms = nil, ^in_response in_response : Bool = true, ^line line = nil, ^last_line last_line = nil] : Str
+(fn base_repair_hint [message : Str, ^forms = nil, ^in_response : Bool = true, ^line = nil, ^last_line = nil] : Str
   (if ($str/contains? message "code after the last block")
     (return
       ($to_str
@@ -542,7 +542,7 @@
         opened/groups/3 "' where that form ends.")))
   ($to_str "Line " line ": " shown "\n" fix " Count that line's closers against its openers before resending. "))
 
-(fn response_repair_hint [message : Str, ^forms forms = nil, ^in_response in_response : Bool = true, ^code code : Str = "", ^line line = nil, ^last_line last_line = nil] : Str
+(fn response_repair_hint [message : Str, ^forms = nil, ^in_response : Bool = true, ^code : Str = "", ^line = nil, ^last_line = nil] : Str
   # `last_line` is the last form's first line, not where a multi-line form ends.
   (let code_end (if (== code "") nil else ($size ($str/split code "\n"))))
   (let end_line (if (== code_end nil) last_line
@@ -604,18 +604,18 @@
     else nil))
 
 (fn evaluate_turn [number : Int, workspace_root : Str, text : Str,
-                   ^bindings bindings = {}, ^timeout_ms timeout_ms : Int = 600000,
-                   ^max_memory_mb max_memory_mb : Int = 1024,
-                   ^console_sink console_sink = nil, ^recall recall_function = nil,
-                   ^record record = nil, ^context inherited = nil,
-                   ^normalize_outcome normalize_outcome = nil,
-                   ^outcome_binding outcome_binding = nil,
-                   ^coordinated coordinated : Bool = false,
-                   ^turn_sink turn_sink = nil,
-                   ^validators validators = {},
-                   ^renderers renderers = {},
-                   ^fail_after_renames fail_after_renames : Int = -1,
-                   ^after_patch_rename after_patch_rename = nil]
+                   ^bindings = {}, ^timeout_ms : Int = 600000,
+                   ^max_memory_mb : Int = 1024,
+                   ^console_sink = nil, ^recall:recall_function = nil,
+                   ^record = nil, ^context:inherited = nil,
+                   ^normalize_outcome = nil,
+                   ^outcome_binding = nil,
+                   ^coordinated : Bool = false,
+                   ^turn_sink = nil,
+                   ^validators = {},
+                   ^renderers = {},
+                   ^fail_after_renames : Int = -1,
+                   ^after_patch_rename = nil]
   (let console ($cell []))
   (let bytes ($cell 0))
   (let truncated ($cell false))

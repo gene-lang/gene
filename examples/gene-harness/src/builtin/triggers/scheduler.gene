@@ -20,7 +20,7 @@
 (const watermark_kind "triggers/watermark")
 (const last_kind "triggers/last")
 
-(fn new_scheduler [host, admission, ^hook hook = nil] : TriggerScheduler
+(fn new_scheduler [host, admission, ^hook = nil] : TriggerScheduler
   (TriggerScheduler ^host host ^admission admission ^gate ($sync/gate) ^last_retention ($cell 0) ^hook hook))
 
 (fn invalid [message : Str]
@@ -141,7 +141,7 @@
 
 # --- operations --------------------------------------------------------
 
-(fn create_trigger [s, input, ^now now = nil]
+(fn create_trigger [s, input, ^now = nil]
   (let definition (validate_definition input (?? now ($os/wall_ms))))
   (s/gate (fn []
     (if ($present? (s/host .PluginHost:record definition_kind definition/id))
@@ -185,7 +185,7 @@
     (clear_waiting_notice s id)
     removed)))
 
-(fn list_occurrences [s, ^trigger trigger = nil, ^active active : Bool = false]
+(fn list_occurrences [s, ^trigger = nil, ^active : Bool = false]
   (let result [])
   (map_for [id occurrence] in (occurrence_map s)
     (if (&& active (! (["due" "started"] .contains? occurrence/state))) (continue))
@@ -229,7 +229,7 @@
     (if (== occurrence/state "started") (return true)))
   false)
 
-(fn ^^private record_due [s, definition, at, ^missed missed : Bool = false]
+(fn ^^private record_due [s, definition, at, ^missed : Bool = false]
   (let id $"${definition/id}@${at}")
   (if ($present? (s/host .PluginHost:record occurrence_kind id)) (return nil))
   (let watermark (s/host .PluginHost:record watermark_kind definition/id))
@@ -351,7 +351,7 @@
   (&& (== record/kind "heartbeat") (== record/status "done")
       (!= record/has_patch true) (!= record/has_registration true) (!= record/attention true)))
 
-(fn apply_retention [s, ^now now = nil]
+(fn apply_retention [s, ^now = nil]
   (let instant (?? now ($os/wall_ms)))
   (let removed [])
   (let sessions (s/admission .AdmissionHost:sessions ^origin_owner "triggers"))
@@ -400,7 +400,7 @@
       (save_definition s definition)
       (clear_waiting_notice s ($to_str id)))))
 
-(fn tick_triggers [s, ^now now = nil, ^boot boot : Bool = false]
+(fn tick_triggers [s, ^now = nil, ^boot : Bool = false]
   (let instant (?? now ($os/wall_ms)))
   (s/gate (fn []
     (sync_plugin_triggers s instant)
@@ -413,7 +413,7 @@
       (s/last_retention .set instant))))
   nil)
 
-(fn run_scheduler [s, ^poll_ms poll_ms : Int = 100]
+(fn run_scheduler [s, ^poll_ms : Int = 100]
   # The first tick after start reconciles what a previous producer admitted
   # and applies the missed-occurrence policy to downtime.
   (try (tick_triggers s ^^boot) catch Error

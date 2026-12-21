@@ -8,7 +8,7 @@
       ["signing_keys_unavailable" nil true] ["refresh_failed" 503 true]
       ["invalid_client" nil false] ["invalid_id_token" nil false]
       ["signature_backend_unavailable" nil false] ["invalid_grant" 401 false]]
-      (let provider (chatgpt_row ^root "/tmp/fixture-auth" ^access (fn [^root root = nil]
+      (let provider (chatgpt_row ^root "/tmp/fixture-auth" ^access (fn [^root = nil]
         (fail (ProviderError ^code code ^status status ^_msg "Fixture failure")))))
       (let connection (provider/connection))
       ($assert (== connection/stale stale) code)

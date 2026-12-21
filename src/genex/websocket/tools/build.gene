@@ -3,7 +3,7 @@
 # environment overrides and no command is interpreted by a shell.
 (type BuildError : Error)
 
-(fn checked [command : Str, args, ^environment environment = {}]
+(fn checked [command : Str, args, ^environment = {}]
   (let result (await ($os/exec_async command args... ^env environment
     ^timeout_ms 120000 ^max_bytes 4194304)))
   (if (|| result/timed_out result/truncated (!= result/status 0))

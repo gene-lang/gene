@@ -20,7 +20,7 @@
       (host .PluginHost:contribute "functions"
         {^name "ui_action_receipts" ^doc "Read recent workspace UI action outcomes without creating a conversation. Filter by view, status or input_id; before is the returned pagination cursor."
          ^tags ["ui" "actions" "receipts" "diagnostics"] ^docs ["harness/ui/publication"]
-         ^fn (fn [^view view : Str = "", ^status status : Str = "", ^input_id input_id : Str = "", ^before before : Int = 0, ^limit limit : Int = 25]
+         ^fn (fn [^view : Str = "", ^status : Str = "", ^input_id : Str = "", ^before : Int = 0, ^limit : Int = 25]
            (ui .UiHost:receipts ^view view ^status status ^input_id input_id ^before before ^limit limit))})
       (contribute_doc host "harness/ui/configuration"
         "Enable a panel; layout, width, theme tokens and default-UI recovery."

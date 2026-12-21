@@ -2,7 +2,7 @@
 (mod turn_data)
 (type TurnDataError : Error)
 
-(fn freeze_turn_data [value, ^depth depth : Int = 0]
+(fn freeze_turn_data [value, ^depth : Int = 0]
   (if (> depth 32) (fail (TurnDataError ^_msg "Turn extension data exceeds 32 levels.")))
   (let kind ($head value))
   (if ([Nil Nil Bool Int Float Str Sym] .contains? kind) (return value))

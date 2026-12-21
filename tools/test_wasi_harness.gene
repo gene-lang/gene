@@ -32,7 +32,7 @@
     catch Throwable nil)
   nil)
 
-(fn launch [fixture workspace ^recover recover : Bool = false]
+(fn launch [fixture workspace ^recover : Bool = false]
   (let input ($io/pipe))
   (let channel ($channel ^capacity 4096))
   (let errors ($io/pipe))
@@ -78,7 +78,7 @@
   (send-raw session value)
   (read-response session value/id))
 
-(fn submit [session text ^request_id request_id : Str = "" ^sequence sequence = nil]
+(fn submit [session text ^request_id : Str = "" ^sequence = nil]
   (let payload {^op "submit" ^id $"submit-${($crypto/random_hex 6)}"
                 ^session "default" ^text text})
   (if (!= request_id "") (payload .put "request_id" request_id))

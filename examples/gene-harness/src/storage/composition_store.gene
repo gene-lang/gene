@@ -99,7 +99,7 @@
 (fn active_revision_path [workspace : Workspace] : Str
   $"${workspace/root}/ACTIVE")
 
-(fn open_workspace [root : Str, ^blob_root blob_root : Str = "", ^state_root state_root : Str = "", ^workspace_root workspace_root : Str = "", ^generated_dir generated_dir : Str = ""] : Workspace
+(fn open_workspace [root : Str, ^blob_root : Str = "", ^state_root : Str = "", ^workspace_root : Str = "", ^generated_dir : Str = ""] : Workspace
   (var canonical_root (real_path root))
   (var canonical_blob_root
     (if (== blob_root "")
@@ -171,7 +171,7 @@
       (fail (CompositionError ^_msg "composition checkpoint disagrees with its history record"))))
   identity)
 
-(fn composition_history [workspace : Workspace, ^limit limit : Int = 100, ^before before = nil]
+(fn composition_history [workspace : Workspace, ^limit : Int = 100, ^before = nil]
   (require_open workspace)
   (history_list ^limit limit ^before before workspace/store workspace/history_head/.get))
 
@@ -179,7 +179,7 @@
   (if ($present? workspace/history_head/.get)
     (append_history_result workspace/store workspace/history_head/.get result)))
 
-(fn commit_composition [workspace : Workspace, entries, ^origin origin = nil]
+(fn commit_composition [workspace : Workspace, entries, ^origin = nil]
   (require_open workspace)
   (if ($absent? workspace/history_build/.get)
     (fail (CompositionError ^_msg "attach the executing host identity before changing archived composition")))

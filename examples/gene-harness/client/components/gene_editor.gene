@@ -568,7 +568,7 @@
 # Analysis
 # ---------------------------------------------------------------------------
 
-(fn request_analysis [state : EditorState, ^force force : Bool = false] : Nil
+(fn request_analysis [state : EditorState, ^force : Bool = false] : Nil
   # `force` is an explicit request from the embedding (or the panel's
   # availability change): it is allowed to leave the degraded state that an
   # automatic retry must not hammer.

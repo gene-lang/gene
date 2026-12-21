@@ -72,7 +72,7 @@
       (host .PluginHost:contribute "functions"
         {^name "trigger_occurrences" ^doc "Trigger occurrences and their outcomes, optionally for one trigger id."
          ^tags ["schedule" "triggers"] ^docs ["harness/triggers"]
-         ^fn (fn [^trigger trigger = nil] (list_occurrences scheduler ^trigger trigger))})
+         ^fn (fn [^trigger = nil] (list_occurrences scheduler ^trigger trigger))})
       (contribute_doc host "harness/triggers"
         "Schedule heartbeat, one-shot and cron work; policies and verification."
         "examples/gene-harness/docs/book/triggers.md" ^tags ["schedule" "heartbeat" "cron" "triggers"]))))

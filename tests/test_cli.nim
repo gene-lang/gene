@@ -1800,6 +1800,15 @@ suite "cli — gene parse/fmt/compile":
     check formatted.exitCode == 0
     check formatted.output == source
 
+    let paramFmtPath = writeCliProgram("fmt_params.gene",
+      "(fn slice [xs : (List Int) ^from:start : Int = 0 ^to:stop : Int = 10] : (List Int)\n" &
+      "  xs)\n")
+    let paramFmt = runGene(["fmt", paramFmtPath])
+    check paramFmt.exitCode == 0
+    check paramFmt.output ==
+      "(fn slice [xs : (List Int), ^from:start : Int = 0, ^to:stop : Int = 10] : (List Int)\n" &
+      "  xs)\n"
+
     let path = writeCliProgram("fmt_style_layout.gene",
       "(fn layout [cond]\n" &
       "    (var value\n" &

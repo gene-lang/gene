@@ -111,7 +111,7 @@
 # Saves
 # ---------------------------------------------------------------------------
 
-(fn conflict_payload [decoded : Any, ^code code : Str = "", ^message message : Str = ""] : Any
+(fn conflict_payload [decoded : Any, ^code : Str = "", ^message : Str = ""] : Any
   {^status 409
    ^body
    {^ok false ^conflict true

@@ -7,7 +7,7 @@ template reflectionCheck(source, expected: string) =
 suite "callable reflection":
   test "ordinary declarations expose shape, aliases, rest and safe types":
     reflectionCheck """
-      (fn search [query : Str, ^limit count : Int = 10, tags... : Str] : Str
+      (fn search [query : Str, ^limit:count : Int = 10, tags... : Str] : Str
         ^errors [] @doc "Search documents." query)
       (let s ($runtime/signature search))
       [s/category s/origin s/shape_known s/completeness s/doc
@@ -238,7 +238,7 @@ suite "language callable reflection":
     reflectionCheck """
       (alias MaybeInt Int?)
       (protocol P
-        (message copy [other : Self, ^limit count : MaybeInt = nil] : Self ^errors [] self))
+        (message copy [other : Self, ^limit:count : MaybeInt = nil] : Self ^errors [] self))
       (let s ($runtime/signature P:copy))
       (let b ($runtime/bind_shape s [nil nil] {}))
       [s/category s/origin s/resolution s/abstract_self s/execution
@@ -481,14 +481,14 @@ suite "runtime/messages":
   const messagesPrelude = """
     (protocol Named
       (message title [] : Str)
-      (message rename [name : Str, ^revision revision : Int = 0] : Str))
+      (message rename [name : Str, ^revision : Int = 0] : Str))
     (type Base ^props {^id Str}
       (message describe [] : Str @doc "Describe the receiver." "base")
       (message shared [] : Str "base"))
     (type Item : Base ^props {^tag Str}
       (impl Named
         (message title [] : Str "t")
-        (message rename [name : Str, ^revision revision : Int = 0] : Str name))
+        (message rename [name : Str, ^revision : Int = 0] : Str name))
       (message shared ^^override [] : Str "item")
       (message tagged [suffix : Str] : Str suffix))
     (let item (Item ^id "x" ^tag "y"))

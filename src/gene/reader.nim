@@ -1398,7 +1398,12 @@ proc parseList(r: var Reader, closing: TokenKind, immutable = false): Value =
     r.skipDatumComments()
     let k = r.peekKind()
     if k == closing or k == tkEof: break
+    if k == tkComma:
+      r.raiseReadErrorAt(r.peek(), "unexpected ',' in list")
     items.add r.parseForm()
+    r.skipDatumComments()
+    if r.peekKind() == tkComma:
+      discard r.next()
   if r.peekKind() == tkEof:
     r.raiseReadIncomplete("unexpected EOF: unclosed '['")
   discard r.next() # consume closing
@@ -1895,7 +1900,8 @@ proc parseNode(r: var Reader, closing: TokenKind, immutable = false): Value =
       segmentLoc = SourceLoc()
       first = true
     of tkComma:
-      discard r.next()
+      r.raiseReadErrorAt(tok,
+        "unexpected ',': commas are only allowed as separators in lists and maps")
     else:
       if not segmentLoc.hasSourceLoc:
         segmentLoc = sourceLoc(tok, r.sourceName)
@@ -1931,6 +1937,8 @@ proc parseMap(r: var Reader, closing: TokenKind, immutable = false): Value =
     let k = r.peekKind()
     if k == closing or k == tkEof: break
     let tok = r.peek()
+    if tok.kind == tkComma:
+      r.raiseReadErrorAt(tok, "unexpected ',' in map")
     if tok.kind notin {tkCaret, tkCaretCaret, tkCaretBang}:
       r.raiseReadErrorAt(tok,
         "prop map entries must start with '^', '^^' or '^!'")
@@ -1943,6 +1951,7 @@ proc parseMap(r: var Reader, closing: TokenKind, immutable = false): Value =
       if r.options.rejectDuplicateProps and items.hasKey(key):
         r.raiseReadErrorAt(keyTok, "duplicate map property '^" & key & "'")
       items[key] = (if tok.kind == tkCaretCaret: TRUE else: FALSE)
+      r.skipDatumComments()
       if r.peekKind() == tkComma: discard r.next()
       continue
     var val: Value
@@ -1957,6 +1966,7 @@ proc parseMap(r: var Reader, closing: TokenKind, immutable = false): Value =
     if r.options.rejectDuplicateProps and items.hasKey(key):
       r.raiseReadErrorAt(keyTok, "duplicate map property '^" & key & "'")
     items[key] = val
+    r.skipDatumComments()
     if r.peekKind() == tkComma: discard r.next()
   if r.peekKind() == tkEof:
     r.raiseReadIncomplete("unexpected EOF: unclosed '{'")
@@ -1973,6 +1983,8 @@ proc parseHashMap(r: var Reader): Value =
       if r.peek(1).kind == tkRBrace:
         break
       r.raiseReadIncomplete("unexpected EOF: unclosed '{{'")
+    if k == tkComma:
+      r.raiseReadErrorAt(r.peek(), "unexpected ',' in map")
     let key = r.parseForm()
     if r.peekKind() != tkColon:
       r.raiseReadError("general map entries require ':' between key and value")
@@ -1981,6 +1993,7 @@ proc parseHashMap(r: var Reader): Value =
       r.raiseReadError("general map entry requires a value")
     let val = r.parseForm()
     entries.add HashMapEntry(key: key, val: val)
+    r.skipDatumComments()
     if r.peekKind() == tkComma: discard r.next()
   if r.peekKind() == tkEof:
     r.raiseReadIncomplete("unexpected EOF: unclosed '{{'")
@@ -2042,9 +2055,9 @@ proc parseInterpolatedString(lexeme, sourceName: string,
 
 proc parseWrapOperand(r: var Reader, marker: Token, label: string): Value =
   r.skipDatumComments()
-  while r.peekKind() == tkComma:
-    discard r.next()
-    r.skipDatumComments()
+  if r.peekKind() == tkComma:
+    r.raiseReadErrorAt(r.peek(),
+      "unexpected ',': commas are only allowed as separators in lists and maps")
   if r.peekKind() == tkEof:
     raiseReadIncompleteAt(r.sourceName, marker.line, marker.col,
       "#@ requires " & label, r.context.snapshot(r.sourceName))
@@ -2219,7 +2232,9 @@ proc parseForm(r: var Reader): Value =
   of tkAtBang: finish newSym("@!")
   of tkColon: finish newSym(":")
   of tkEqual: finish newSym("=")
-  of tkComma: finish newSym(",")
+  of tkComma:
+    r.raiseReadErrorAt(tok,
+      "unexpected ',': commas are only allowed as separators in lists and maps")
   of tkTilde:
     r.raiseReadErrorAt(tok,
       "spaced '~' has no meaning; '->' is the value-pipeline delimiter and " &

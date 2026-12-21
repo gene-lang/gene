@@ -26,5 +26,5 @@
            ^doc "Publish a saved edition-demo review milestone; returns the notification receipt."
            ^tags ["edition" "review" "notifications"]
            ^docs ["review_notifier/usage"]
-           ^fn (fn [^revision revision : Str, ^summary summary : Str]
+           ^fn (fn [^revision : Str, ^summary : Str]
              (publish_review_notice host revision summary))})))))

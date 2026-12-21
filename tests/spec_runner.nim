@@ -202,16 +202,32 @@ proc checkCRuns(source, label, expected: string,
     doAssert ran.output.strip() == expected, ran.output & " != " & expected
 
 suite "spec — reader surface from design":
-  test "a comma separates list items as it does call and map items":
+  test "a comma separates list and map items and is rejected elsewhere":
     check_eval("[1, 2, 3]", "[1 2 3]")
+    check_eval("[1, 2,]", "[1 2]")
     check_eval("#[1, 2]", "#[1 2]")
     check_eval("(let ys [3, 4]) [1, ys..., 5]", "[1 3 4 5]")
-    check_eval("[(+ 1, 2) {^a 1, ^b 2}]", "[3 {^a 1 ^b 2}]")
-    # In a parameter list the comma still ends a named parameter: `[^a, b]`
-    # is named `a` then positional `b`, while `[^a b]` gives `a` the local `b`.
+    check_eval("[{^a 1, ^b 2} {^a 1,} {{\"a\" : 1, \"b\" : 2,}}]",
+               "[{^a 1 ^b 2} {^a 1} {{\"a\" : 1 \"b\" : 2}}]")
+    # Quoted lists do not leak commas as symbols.
+    check_eval("(quote [1, 2, 3])", "[1 2 3]")
+    # In a parameter list, `^from:start` renames the local binding; `[^a b]`
+    # and `[^a, b]` both declare named `a` followed by positional `b`.
     check_eval("(fn f [^a, b] [a b]) (f ^a 1 2)", "[1 2]")
-    check_eval("(fn g [^a b] b) (g ^a 1)", "1")
+    check_eval("(fn f2 [^a b] [a b]) (f2 ^a 1 2)", "[1 2]")
+    check_eval("(fn g [^a:b] b) (g ^a 1)", "1")
+    check_eval("(fn h [^from:start : Int = 10, ^width : Int = (+ start 5)] [start width]) " &
+               "[(h) (h ^from 2)]", "[[10 15] [2 7]]")
     check_eval("(let [x, y] [1, 2]) [y x]", "[2 1]")
+    for invalid in ["(+ 1, 2)", "(f a, b)", "#@ , f x", ",",
+                    "[, 1]", "[1,, 2]", "[,]", "{, ^a 1}", "{^a 1,, ^b 2}",
+                    "{{, \"a\" : 1}}", "{{\"a\" : 1,, \"b\" : 2}}"]:
+      expect ReadError:
+        discard readAll(invalid)
+    for badParam in ["(fn f [^from: : Str] 1)",
+                     "(fn f [^from:a:b] 1)",
+                     "(fn f [^attrs:xs...] 1)"]:
+      check_compile_error(badParam, "named")
   test "Path literals and construction have the same callable value":
     check_eval("(let datum {^a {^b [10 20]}}) " &
                "[(== /a/b/1 (Path \"a\" \"b\" 1)) " &
@@ -778,22 +794,22 @@ suite "spec — macros from design":
     check_eval("(macro add_one [x] (+ x 1)) (add_one 2)", "3")
 
   test "macro call props bind named syntax parameters":
-    check_eval("(macro scaled [value ^by n] `(+ %value %n)) " &
+    check_eval("(macro scaled [value ^by:n] `(+ %value %n)) " &
                "(scaled ^by 3 7)",
                "10")
-    check_eval("(macro scaled [value ^by amount] `(+ %value %amount)) " &
+    check_eval("(macro scaled [value ^by:amount] `(+ %value %amount)) " &
                "(scaled ^by 4 9)",
                "13")
-    check_eval("(macro tagged [value ^tag t] `(quote (%t %value))) " &
+    check_eval("(macro tagged [value ^tag:t] `(quote (%t %value))) " &
                "(tagged ^tag item 7)",
                "(item 7)")
     expect GeneError:
       discard run(compileSource(
-        "(macro scaled [value ^by n] `(+ %value %n)) " &
+        "(macro scaled [value ^by:n] `(+ %value %n)) " &
         "(scaled 7)"), newGlobalScope())
     expect GeneError:
       discard run(compileSource(
-        "(macro scaled [value ^by n] `(+ %value %n)) " &
+        "(macro scaled [value ^by:n] `(+ %value %n)) " &
         "(scaled ^other 3 7)"), newGlobalScope())
 
   test "macro parameters destructure syntax patterns":
@@ -803,7 +819,7 @@ suite "spec — macros from design":
     check_eval("(macro pick_prop [{^value v}] `%v) " &
                "(pick_prop {^value (+ 2 3)})",
                "5")
-    check_eval("(macro named_pair [^entry [k v]] `(+ %k %v)) " &
+    check_eval("(macro named_pair [^entry:[k v]] `(+ %k %v)) " &
                "(named_pair ^entry [2 3])",
                "5")
     expect GeneError:
@@ -821,7 +837,7 @@ suite "spec — macros from design":
     check_eval("(macro keep_syms [(items : (List Sym))] `(quote %items)) " &
                "(keep_syms [a b])",
                "[a b]")
-    check_eval("(macro keep_entry [^entry item : (List Sym)] `(quote %item)) " &
+    check_eval("(macro keep_entry [^entry:item : (List Sym)] `(quote %item)) " &
                "(keep_entry ^entry [a b])",
                "[a b]")
     expect GeneError:
@@ -844,7 +860,7 @@ suite "spec — macros from design":
     check_eval("(macro second_or_first [x y = x] `%y) " &
                "[(second_or_first (+ 1 2)) (second_or_first 1 4)]",
                "[3 4]")
-    check_eval("(macro named_default [^value v = (+ 2 3)] `%v) " &
+    check_eval("(macro named_default [^value:v = (+ 2 3)] `%v) " &
                "[(named_default) (named_default ^value 8)]",
                "[5 8]")
     check_eval("(macro optional [x = nil] `%x) (optional)", "nil")
@@ -7962,7 +7978,7 @@ suite "spec — field optionality is the type, parameter optionality is a defaul
     for source in ["(type T ^props {^a? Str})",
                    "(fn f [^w? : Int] nil)",
                    "(fn f [x?] nil)",
-                   "(macro m [^a? x] `x)"]:
+                   "(macro m [^a?:x] `x)"]:
       try:
         discard run(compileSource(source), newGlobalScope())
         check false

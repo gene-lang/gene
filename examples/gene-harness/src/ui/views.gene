@@ -38,7 +38,7 @@
         ^_msg (if (== ($head fault) Panic) $"component render panicked: ${message}" else message)))
     else (fail (WebComponentError ^_msg "component render exceeded its budget or was cancelled"))))
 
-(fn render_component [h, callback, context, ^interactive interactive : Bool = false, ^sidebar sidebar : Bool = false]
+(fn render_component [h, callback, context, ^interactive : Bool = false, ^sidebar : Bool = false]
   (bounded_component_view ^interactive interactive ^sidebar sidebar
     (bounded_render_call h callback [context])))
 
@@ -78,7 +78,7 @@
   (for child in tree/children (validate_view_actions child candidate snapshot))
   nil)
 
-(fn ui_render [runtime, session : Str, name : Str, revision : Str, state, ^instance instance : Str = "preview", ^sequence sequence : Str = "0"]
+(fn ui_render [runtime, session : Str, name : Str, revision : Str, state, ^instance : Str = "preview", ^sequence : Str = "0"]
   (let h runtime/h)
   (let lease (acquire_snapshot ^label "ui/render" h/snapshots))
   (try
@@ -112,7 +112,7 @@
 # Checks a fragment that a view embeds, such as a Settings section, against the
 # component contract and that view's declared actions and state, so the embedding
 # view can show a failure in place instead of failing whole.
-(fn ui_validate_fragment [runtime, tree, ^view view : Str = ""]
+(fn ui_validate_fragment [runtime, tree, ^view : Str = ""]
   (let checked (bounded_component_view ^interactive true tree))
   (if (!= view "")
     (let snapshot (current_snapshot runtime/h/snapshots))
@@ -121,7 +121,7 @@
     (validate_view_actions checked record/payload snapshot))
   nil)
 
-(fn ui_preview [runtime, name : Str, state = {}, ^session session : Str = ""]
+(fn ui_preview [runtime, name : Str, state = {}, ^session : Str = ""]
   (let chosen (if (== session "") (?? (/session ($runtime/context)) "") else session))
   (ui_render runtime chosen name "" state))
 

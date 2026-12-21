@@ -18,7 +18,7 @@ suite "reader — #@ wrapping prefix":
       ("#@f x y", "(f x) y"),
       ("#@f #@g x", "(f (g x))"),
       ("#@ #@f g x", "((f g) x)"),
-      ("#@\n f,\n (+ 1 2)\n next", "(f (+ 1 2)) next"),
+      ("#@\n f\n (+ 1 2)\n next", "(f (+ 1 2)) next"),
       ("#@ obj .get", "(obj .get)")
     ]:
       checkpoint pair[0]
@@ -62,7 +62,7 @@ suite "reader — #@ wrapping prefix":
       expect ReadIncompleteError: discard readAll(source)
     for source in ["(#@ f)", "[#@ f]", "{^value #@ f}",
                    "#@ f ^name 1", "#@ f @name 1", "#@ f -> g",
-                   "#@ f ; g", "#@ f : x"]:
+                   "#@ f ; g", "#@ f : x", "#@ f, x", "#@ , f x"]:
       expect ReadError: discard readAll(source)
     expect ReadError:
       discard readAll("#@f #@g #@h x", options = ReadOptions(maxDepth: 1))

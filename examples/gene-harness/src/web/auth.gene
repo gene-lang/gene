@@ -35,7 +35,7 @@
 (fn create_cookie [auth : BrowserAuth]
   (auth/gate (fn [] (issue_cookie auth))))
 
-(fn exchange [auth : BrowserAuth, token : Str, ^cookie cookie : Str = ""]
+(fn exchange [auth : BrowserAuth, token : Str, ^cookie : Str = ""]
   (if_not (accepts_token auth token)
     (fail (AuthError ^code "unauthorized" ^_msg "Use gene-harness link to retrieve the current owner connection link.")))
   # Admission may wait behind reset; recheck under the gate.

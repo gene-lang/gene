@@ -37,7 +37,7 @@
   catch Error
     "unreadable"))
 
-(fn corpus_key [package_root : Str, ^program program = nil] : Str
+(fn corpus_key [package_root : Str, ^program = nil] : Str
   # The manifest chooses which directories the builder reads, and the builder decides
   # how they become pages, so both are inputs alongside the files themselves.
   (let builder (?? program (builder_program)))
@@ -303,7 +303,7 @@
       (try (remove_tree path) catch Error nil)))
   target)
 
-(fn open_docs_corpus [state_root : Str, ^package_root package_root = nil, ^dir dir = nil]
+(fn open_docs_corpus [state_root : Str, ^package_root = nil, ^dir = nil]
   # `^dir` names an existing corpus to serve as it is; tests use it so that
   # they do not run a build.
   (let state {^state_root state_root ^package_root (?? package_root this_pkg/root)

@@ -241,7 +241,7 @@
     ^full rendered/full ^settled rendered/settled ^media rendered/media})
   rendered/full)
 
-(fn record_turn_result [runtime, session : Str, round, number : Int, result, ^reply reply : Bool = true]
+(fn record_turn_result [runtime, session : Str, round, number : Int, result, ^reply : Bool = true]
   (let outcome (?? result/validated/outcome nil))
   (if ($present? result/patch)
     (update_session runtime/sessions session {^^has_patch})
@@ -287,7 +287,7 @@
   (try (claimed? (dispatch_round_event runtime "round/outstanding" {^session session ^round round/id}))
     catch Error false))
 
-(fn run_round [runtime, session : Str, round, ^resume resume : Bool = false]
+(fn run_round [runtime, session : Str, round, ^resume : Bool = false]
   (let metadata (require_record runtime/sessions session))
   (let config (session_settings metadata (effective_config runtime)))
   (let selection (?? round/selection (resolve_selection runtime config)))
@@ -552,7 +552,7 @@
         catch Error
           {^text text ^blobs {}}))
       (let response_recorded ($cell false))
-      (fn record_response [files, ^hint hint = nil]
+      (fn record_response [files, ^hint = nil]
         (if response_recorded/.get (return nil))
         (transcript
           runtime

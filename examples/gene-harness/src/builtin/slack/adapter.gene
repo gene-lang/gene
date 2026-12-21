@@ -10,7 +10,7 @@
 
 (type SlackClients ^props {^clients Cell ^gate Any ^requester Any?})
 
-(fn open_clients [^requester requester = nil]
+(fn open_clients [^requester = nil]
   (SlackClients ^clients ($cell {}) ^gate ($sync/gate) ^requester requester))
 
 (fn account_api [clients, account]
@@ -48,7 +48,7 @@
    ^remove (fn [request] (remove_part api request))
    ^reconcile (fn [request] (reconcile_parts api request))})
 
-(fn slack_adapter [^requester requester = nil, ^state state = nil]
+(fn slack_adapter [^requester = nil, ^state = nil]
   (let clients (open_clients ^requester requester))
   (let users (open_users ^requester requester))
   {^clients clients

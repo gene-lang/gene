@@ -21,7 +21,7 @@
         [{^name "computer_targets" ^doc "List computer windows granted by the operator to this conversation."
           ^fn (fn [] computer/.ComputerHost:targets)}
          {^name "computer_observe" ^doc "Observe one granted target; append its UI state and screenshot for the next model turn."
-          ^fn (fn [target : Str, ^query query : Str = ""] (computer .ComputerHost:observe target ^query query))}
+          ^fn (fn [target : Str, ^query : Str = ""] (computer .ComputerHost:observe target ^query query))}
          {^name "computer_receipt" ^doc "Read a durable action outcome by request ID without dispatch, including after restart."
           ^fn (fn [request : Str] (computer .ComputerHost:receipt request))}
          {^name "computer_act" ^doc "Dispatch a scoped action once, using a fresh observation and stable request ID. Observe again to verify."

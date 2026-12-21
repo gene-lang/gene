@@ -76,7 +76,7 @@
     (return context/snapshot))
   state/current/.get)
 
-(fn acquire_snapshot [state : CompositionState, ^label label : Str = "unlabelled"] : SnapshotLease
+(fn acquire_snapshot [state : CompositionState, ^label : Str = "unlabelled"] : SnapshotLease
   (require_open state)
   (if state/closing/.get (fail (CompositionClosed ^_msg "workspace composition is closing")))
   (while true
@@ -126,7 +126,7 @@
     ; .push change)
   nil)
 
-(fn take_composition_changes [state : CompositionState, ^origin origin = nil]
+(fn take_composition_changes [state : CompositionState, ^origin = nil]
   (require_open state)
   (let ready []) (let waiting [])
   (for change in (state/pending .swap [])
@@ -154,7 +154,7 @@
   nil)
 
 (fn publish_snapshot [state : CompositionState, registries, instances,
-  ^plugins plugins = [], ^registry_owners registry_owners = {}] : CompositionSnapshot
+  ^plugins = [], ^registry_owners = {}] : CompositionSnapshot
   (require_open state)
   (state/publishing (fn [] (publish_snapshot_serial state registries instances
     ^plugins plugins ^registry_owners registry_owners))))
@@ -194,7 +194,7 @@
   found)
 
 (fn publish_snapshot_serial [state : CompositionState, registries, instances,
-  ^plugins plugins = [], ^registry_owners registry_owners = {}] : CompositionSnapshot
+  ^plugins = [], ^registry_owners = {}] : CompositionSnapshot
   (let previous state/current/.get)
   (let id (state/next_id .swap (+ state/next_id/.get 1)))
   (let snapshot ($freeze_shallow

@@ -7,7 +7,7 @@
 (import evaluate_harness_turn ^from "../../../src/agents/harness_turn")
 (import row ^from "../../../src/kernel")
 
-(fn workflow_source [delay : Int, ^repair_delay repair_delay : Int = 0]
+(fn workflow_source [delay : Int, ^repair_delay : Int = 0]
   `(mod plugin
     (import ImageHost Plugin PluginHost ^from "src/plugin_api.gene")
     (fn init [descriptor]
@@ -19,9 +19,9 @@
             {^name "image/usage" ^summary "Stored image workflow" ^text "Generate and review PNGs."})
           (host .PluginHost:contribute "functions"
             {^name "image_generate" ^doc "Generate PNG using the shared ImageHost contract."
-             ^fn (fn [prompt : Str, ^reference_images references = [], ^max_attempts attempts : Int = 3,
-                      ^generator generator = nil, ^generation_model model = nil,
-                      ^size size = nil, ^background background = nil]
+             ^fn (fn [prompt : Str, ^reference_images:references = [], ^max_attempts:attempts : Int = 3,
+                      ^generator = nil, ^generation_model:model = nil,
+                      ^size = nil, ^background = nil]
                (let input {^prompt prompt ^reference_images references ^max_attempts attempts})
                (map_for [key value] in {^generator generator ^generation_model model ^size size ^background background}
                  (if_not ($absent? value) (input .put key value)))

@@ -21,12 +21,12 @@
 #     refresh;
 #   - analysis and formatting go through gene-viewer's machine mode.
 
-(fn raw [client, method : Str, path : Str, headers, ^body body : Str = "{}"]
+(fn raw [client, method : Str, path : Str, headers, ^body : Str = "{}"]
   (let pending (request ^method method ^url $"${client/connection/origin}${path}"
     ^headers headers ^body body ^timeout_ms 10000 ^max_bytes 65536))
   (try (await pending) ensure pending/.cancel))
 
-(fn owner_headers [client, ^csrf csrf : Bool = false]
+(fn owner_headers [client, ^csrf : Bool = false]
   (let headers
     {^origin client/connection/origin
      ^cookie client/credentials/cookie
@@ -55,7 +55,7 @@
   (body response))
 
 (fn save [client, relative : Str, text : Str, base : Str,
-          ^line_endings line_endings : Str = "lf", ^bom bom : Bool = false]
+          ^line_endings : Str = "lf", ^bom : Bool = false]
   (post_route client "/p/editor/save"
     {^path relative ^text text ^base_revision base
      ^line_endings line_endings ^bom bom}))

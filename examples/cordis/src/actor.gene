@@ -29,7 +29,7 @@
 
 (fn owned_actor
   [owner, label : Str, init, handler,
-   ^mailbox mailbox : Int = 64, ^type message_type = nil]
+   ^mailbox : Int = 64, ^type:message_type = nil]
   (var ready ($channel ^capacity 1))
   (var initial
     (invoke_effect_owner owner PluginCallKind/activate init []))

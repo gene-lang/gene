@@ -2,7 +2,7 @@
 
 # Keep owned callbacks on resumable VM frames, with an explicit deadline and
 # a join boundary for errors, panics and cancellation.
-(fn supervised_call [callable, args, limits, ^deadline_ms deadline_ms = nil]
+(fn supervised_call [callable, args, limits, ^deadline_ms = nil]
   (let deadline_at (if ($absent? deadline_ms)
     (+ ($os/monotonic_ms) limits/timeout_ms)
     else ($math/min deadline_ms (+ ($os/monotonic_ms) limits/timeout_ms))))

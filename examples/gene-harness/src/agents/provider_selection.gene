@@ -18,7 +18,7 @@
     (return {^state "unavailable" ^reason "Checking connection…"}))
   {})
 
-(fn provider_reason [candidate, ^connection connection = nil]
+(fn provider_reason [candidate, ^connection = nil]
   (if ($present? connection/state)
     (return (if (== connection/state "ready")
       nil
@@ -52,7 +52,7 @@
    ^GENE_HARNESS_MODEL ($os/env? "GENE_HARNESS_MODEL")
    ^GENE_HARNESS_THINKING_EFFORT ($os/env? "GENE_HARNESS_THINKING_EFFORT")})
 
-(fn provider_choice [runtime, settings, ^environment supplied = nil, ^selection selection = nil]
+(fn provider_choice [runtime, settings, ^environment:supplied = nil, ^selection = nil]
   (let environment (environment_values supplied))
   (let catalog (catalog_snapshot runtime))
   (let defaults catalog/default)
@@ -85,7 +85,7 @@
       ^reason $"${candidate/name} connection changed; start a new round to use it"}))
   {^name candidate/name ^reason nil ^row candidate ^connection connection ^automatic ($absent? name)})
 
-(fn readiness_info [runtime, settings, ^selection selection = nil]
+(fn readiness_info [runtime, settings, ^selection = nil]
   (for requirement in (?? runtime/profile/requires [])
     (let registry ($to_str requirement/0))
     (let key ($to_str requirement/1))
@@ -96,7 +96,7 @@
     (return {^code (?? choice/code "not_ready") ^reason $"${runtime/profile/name} cannot run: ${choice/reason}"}))
   {^reason nil ^code nil})
 
-(fn readiness_report [runtime, settings, ^selection selection = nil]
+(fn readiness_report [runtime, settings, ^selection = nil]
   (/reason (readiness_info ^selection selection runtime settings)))
 
 (fn selection_metadata [runtime, candidate, id]
@@ -143,8 +143,8 @@
         (if ($present? value) (pins .put key value))))
   pins)
 
-(fn select_provider [runtime, settings, ^environment supplied = nil, ^selection selection = nil,
-  ^allow_unready allow_unready : Bool = false, ^model_only model_only : Bool = false]
+(fn select_provider [runtime, settings, ^environment:supplied = nil, ^selection = nil,
+  ^allow_unready : Bool = false, ^model_only : Bool = false]
   (let choice (provider_choice ^environment supplied ^selection selection runtime settings))
   (if (&& ($present? choice/reason) (|| (! allow_unready) ($absent? choice/row)))
     (fail (HarnessError ^code (?? choice/code "not_ready") ^_msg choice/reason)))
@@ -190,7 +190,7 @@
     (if ($present? (snapshot .get key)) (configured .put key ($thaw ($freeze (snapshot .get key))))))
   {^name choice/name ^row choice/row ^settings configured ^selection snapshot ^reason choice/reason})
 
-(fn resolve_selection [runtime, settings, ^environment supplied = nil]
+(fn resolve_selection [runtime, settings, ^environment:supplied = nil]
   (/selection (select_provider ^environment supplied runtime settings)))
 
 (fn session_settings [metadata, settings]
@@ -206,7 +206,7 @@
   (effective .put "selection_source" "session")
   effective)
 
-(fn selection_view [runtime, settings, ^metadata metadata = nil, ^round round = nil]
+(fn selection_view [runtime, settings, ^metadata = nil, ^round = nil]
   (var selected nil)
   (var reason nil)
   (if (&& ($present? round/selection) (["running" "waiting"] .contains? round/state))

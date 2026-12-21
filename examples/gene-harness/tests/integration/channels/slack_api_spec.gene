@@ -5,7 +5,7 @@
 
 (type ProbeError : Error)
 
-(fn response [body, ^status status = 200, ^headers headers = []]
+(fn response [body, ^status = 200, ^headers = []]
   {^status status ^headers headers ^body ($binary/from_str ($json/stringify body))})
 
 (describe "Slack API boundary"

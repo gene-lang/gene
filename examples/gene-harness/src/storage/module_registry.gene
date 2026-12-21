@@ -53,7 +53,7 @@
     else form))
 
 (fn canonical_module_source
-  [source, ^require_init require_init : Bool = true]
+  [source, ^require_init : Bool = true]
   (if_not (== ($head source) (quote mod))
     (fail (CompositionError
       ^_msg "module source must be a quoted mod node")))
@@ -161,7 +161,7 @@
     (write_text_atomic path source))
   path)
 
-(fn load_entry_descriptor [workspace : Workspace, h : Harness, entry, ^events events : Bool = true]
+(fn load_entry_descriptor [workspace : Workspace, h : Harness, entry, ^events : Bool = true]
   (let mismatch (interface_diagnostic entry/interfaces workspace/interfaces))
   (if (!= mismatch "") (fail (CompositionError ^_msg mismatch)))
   (if_not (entry/closure .contains? entry/module_digest)
@@ -213,7 +213,7 @@
       (fail (CompositionError ^_msg $"event type ${name} is already owned by ${existing/owner}"))))
   descriptor)
 
-(fn descriptor_entry_options [workspace : Workspace, entry, ^activation activation = nil]
+(fn descriptor_entry_options [workspace : Workspace, entry, ^activation = nil]
   (let options
     {
       ^module $"${(digest_hex entry/module_digest)}.gene"

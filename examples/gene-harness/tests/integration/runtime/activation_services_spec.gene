@@ -10,7 +10,7 @@
 
 # A producer that records its own lifecycle in the shared feature records:
 # `<label>/started` while it runs and `<label>/quiesced` once it stops.
-(fn producer_source [id : Str, label : Str, ^slot slot = nil, ^takeover takeover : Bool = false, ^fails fails : Bool = false]
+(fn producer_source [id : Str, label : Str, ^slot = nil, ^takeover : Bool = false, ^fails : Bool = false]
   `(mod plugin
     (import Plugin PluginHost ^from "src/plugin_api.gene")
     (fn init [descriptor]

@@ -10,7 +10,7 @@
 (import put_cordis_plugin ^from "../../../src/kernel")
 (import QuestionError ^from "../../../src/runtime/questions")
 
-(fn await_round [controller, session, id, ^timeout_ms timeout_ms : Int = 15000]
+(fn await_round [controller, session, id, ^timeout_ms : Int = 15000]
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (loop
     (let receipt (round_receipt controller session id))
@@ -27,7 +27,7 @@
     (close_round_controller controller)
     (close_runtime runtime)))
 
-(fn wait_for [predicate, message : Str, ^timeout_ms timeout_ms : Int = 15000]
+(fn wait_for [predicate, message : Str, ^timeout_ms : Int = 15000]
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (while (! (predicate))
     ($assert (< ($os/monotonic_ms) deadline) message)
@@ -39,7 +39,7 @@
   (map_for [key value] in changes (config .put key value))
   ($fs/write_text_atomic path ($serde/write_data config)))
 
-(fn model_provider [runtime, reply, ^models models = []]
+(fn model_provider [runtime, reply, ^models = []]
   (put_cordis_plugin ^^replace runtime/h
     (Plugin ^id "delegation_test_models" ^provides [["providers" "delegation_test_models"]]
       ^activate (fn [host]

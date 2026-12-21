@@ -113,7 +113,7 @@
     (image_error "invalid_configuration" "Fallbacks require an explicit compatible provider allowlist."))
   {^only only ^allow_fallbacks fallback})
 
-(fn configure_openrouter_images [input, ^transport transport = image_http]
+(fn configure_openrouter_images [input, ^transport = image_http]
   (if (|| (!= ($head input/model) Str) (== ($str/trim input/model) ""))
     (image_error "invalid_configuration" "Select an OpenRouter image model explicitly."))
   (let route (routing_options (?? input/options {})))
@@ -231,7 +231,7 @@
    ^timeout_ms call/timeout_ms ^max_response_bytes 16777216 ^max_image_bytes 10485760})
 
 (fn send_openrouter_image [prepared, image_source,
-                          ^transport transport = image_http, ^key_source key_source = image_api_key]
+                          ^transport = image_http, ^key_source = image_api_key]
   (let key (key_source))
   (if ($absent? key) (image_error "unavailable" "OPENROUTER_API_KEY (or OPENROUTER_KEY) is unavailable."))
   (let body ($thaw ($freeze prepared/body)))

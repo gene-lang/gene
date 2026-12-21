@@ -35,7 +35,7 @@
 
 (fn create_question_editors [notices : Notices,
   api : (Fn [Str Str Any (Fn [Int Any] Nil)] Nil), changed : (Fn [Str] Nil),
-  ^stage stage : (Fn [Str] Nil) = (fn [text : Str] : Nil nil)] : QuestionEditors
+  ^stage : (Fn [Str] Nil) = (fn [text : Str] : Nil nil)] : QuestionEditors
   (var controller (QuestionEditors ^editors {} ^mounts {}
     ^pending (restored_map "gene-harness/question-replies")
     ^drafts (restored_map "gene-harness/question-drafts") ^!ready

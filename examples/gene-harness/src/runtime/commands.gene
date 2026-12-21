@@ -453,14 +453,14 @@ Stopped.""")))
   (command_changed manager session record)
   record)
 
-(fn submit_command [manager, session : Str, text : Str, ^request_id request_id : Str = "", ^sequence sequence = nil,
-                     ^expected expected = nil, ^on_admit on_admit = nil, ^on_finish on_finish = nil]
+(fn submit_command [manager, session : Str, text : Str, ^request_id : Str = "", ^sequence = nil,
+                     ^expected = nil, ^on_admit = nil, ^on_finish = nil]
   (with_body_use manager/runtime
     (fn [] (submit_command_impl ^request_id request_id ^sequence sequence ^expected expected ^on_admit on_admit ^on_finish on_finish
       manager session text))))
 
-(fn submit_command_impl [manager, session : Str, text : Str, ^request_id request_id : Str = "", ^sequence sequence = nil,
-                         ^expected expected = nil, ^on_admit on_admit = nil, ^on_finish on_finish = nil]
+(fn submit_command_impl [manager, session : Str, text : Str, ^request_id : Str = "", ^sequence = nil,
+                         ^expected = nil, ^on_admit = nil, ^on_finish = nil]
   (let digest ($crypto/sha256 text))
   (if ($present? expected)
     (if (|| (!= ($head expected) Map) (== request_id ""))
@@ -497,7 +497,7 @@ Stopped.""")))
     (if (&& ($present? lease) (!= parsed/lease_transferred true))
       (release_snapshot manager/runtime/h/snapshots lease))))
 
-(fn submit_routed_command [manager, session : Str, parsed, ^lease supplied_lease = nil]
+(fn submit_routed_command [manager, session : Str, parsed, ^lease:supplied_lease = nil]
   (if (! manager/accepting/.get)
     (fail (CommandError ^code "stopped" ^_msg "workspace is stopping")))
   (if_not (== parsed/kind "command")

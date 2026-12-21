@@ -88,7 +88,7 @@
 (import feature_request ^from "./routes/catalog")
 (import plugin_route ^from "./routes/plugin_routes")
 
-(fn main [argv, ^profile supplied_profile = nil, ^channel_options channel_options = nil, ^on_open on_open = nil]
+(fn main [argv, ^profile:supplied_profile = nil, ^channel_options = nil, ^on_open = nil]
   (manager_client)
   (var args [])
   (for arg in argv (args .push ($to_str arg)))

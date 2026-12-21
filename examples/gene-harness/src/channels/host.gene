@@ -48,8 +48,8 @@
     (message tick [] : Any
       (tick_transport (channel_service self)))))
 
-(fn local_channel_host [service, ^options options = nil]
+(fn local_channel_host [service, ^options = nil]
   (HostedChannels ^token nil ^service service ^options options))
 
-(fn channel_host_binding [runtime, ^options options = nil]
+(fn channel_host_binding [runtime, ^options = nil]
   (service_binding runtime "channels" (fn [token] (HostedChannels ^token token)) ^config options))

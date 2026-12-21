@@ -39,8 +39,8 @@
         {^name "decide"
          ^doc "Ask a quick decision engine narrow questions about a small state. Returns ^status \"ok\" with ^answers, or another status; engine problems never raise."
          ^tags ["decisions" "judge" "classification"] ^docs ["harness/decisions"]
-         ^fn (fn [^use use : Str = "code/decide", ^state state = nil, ^questions questions = nil,
-                  ^timeout_ms timeout_ms : Int = 10000, ^fence fence = nil]
+         ^fn (fn [^use : Str = "code/decide", ^state = nil, ^questions = nil,
+                  ^timeout_ms : Int = 10000, ^fence = nil]
            (service .DecisionHost:decide
              {^use use ^state state ^questions questions ^timeout_ms timeout_ms ^fence fence}))})
       (host .PluginHost:contribute "functions"

@@ -236,6 +236,8 @@ proc declarationPrefixCount(head: string, body: openArray[Value]): int =
     if n < body.len and body[n].kind == vkList: inc n
     if n + 1 < body.len and body[n].isSym(":"): n += 2
     n
+  of "derive":
+    if body.len > 0 and body[0].kind == vkList: 1 else: 0
   else:
     0
 
@@ -280,14 +282,11 @@ proc addProps(sb: var string, props: PropTable, sigil: string) =
       sb.add sigil & k & " " & oneLine(val)
 
 proc joinItems(items: openArray[Value]): string =
-  ## Space-joined, but a bare `,` symbol glues to the previous item.
+  ## Space-joined, with `^` / `@` glued to the following key.
   var sb = ""
   var glueNext = false
   for item in items:
-    if item.isSym(","):
-      sb.add ","
-      glueNext = false
-    elif item.isSym("^") or item.isSym("@"):
+    if item.isSym("^") or item.isSym("@"):
       if sb.len > 0: sb.add ' '
       sb.add oneLine(item)
       glueNext = true
@@ -296,6 +295,78 @@ proc joinItems(items: openArray[Value]): string =
       sb.add oneLine(item)
       glueNext = false
   sb
+
+proc paramListIndex(v: Value): int =
+  ## Index of the parameter list in `v.body`, or -1 when `v` is not a
+  ## callable declaration with a parameter vector.
+  if v.kind != vkNode or v.nodeImmutable:
+    return -1
+  if v.head.kind == vkSymbol:
+    case v.head.symVal
+    of "fn":
+      if v.body.len >= 2 and v.body[0].kind == vkSymbol and v.body[1].kind == vkList:
+        return 1
+      if v.body.len >= 1 and v.body[0].kind == vkList:
+        return 0
+    of "macro", "message":
+      if v.body.len >= 2 and v.body[0].kind == vkSymbol and v.body[1].kind == vkList:
+        return 1
+    of "ctor", "derive":
+      if v.body.len >= 1 and v.body[0].kind == vkList:
+        return 0
+    else:
+      discard
+  elif v.head.kind == vkNode and v.head.head.isSym("path") and
+      v.head.body.len == 2 and v.head.body[0].isSym("ffi") and
+      v.head.body[1].kind == vkSymbol and
+      v.head.body[1].symVal in ["fn", "callback", "signature"]:
+    if v.body.len >= 2 and v.body[0].kind == vkSymbol and v.body[1].kind == vkList:
+      return 1
+  -1
+
+proc formatParamName(v: Value): string =
+  if v.kind == vkNode and v.head.isSym("msg") and
+      v.props.len == 0 and v.meta.len == 0 and not v.nodeImmutable and
+      v.body.len == 2 and
+      v.body[0].kind == vkSymbol and v.body[1].kind == vkSymbol:
+    return v.body[0].symVal & ":" & v.body[1].symVal
+  oneLine(v)
+
+proc formatParamList(v: Value): string =
+  ## Format a parameter vector with `, ` separating parameters.
+  if v.kind != vkList:
+    return oneLine(v)
+  let items = v.listItems
+  var params: seq[string]
+  var i = 0
+  while i < items.len:
+    var part = ""
+    if items[i].isSym("^") or items[i].isSym("^^"):
+      part = items[i].symVal
+      inc i
+      if i < items.len:
+        part.add formatParamName(items[i])
+        let isMacroPatternAlias =
+          items[i].kind == vkSymbol and items[i].symVal.endsWith(":") and
+          items[i].symVal.len > 1 and
+          i + 1 < items.len and items[i + 1].kind in {vkList, vkMap, vkNode}
+        inc i
+        if isMacroPatternAlias:
+          part.add oneLine(items[i])
+          inc i
+    else:
+      part = oneLine(items[i])
+      inc i
+    while i < items.len and (items[i].isSym(":") or items[i].isSym("=")):
+      let marker = items[i].symVal
+      inc i
+      if i < items.len:
+        part.add " " & marker & " " & oneLine(items[i])
+        inc i
+      else:
+        part.add " " & marker
+    params.add part
+  (if v.listImmutable: "#[" else: "[") & params.join(", ") & "]"
 
 proc sendDescriptor(callee: Value, optional: bool): string =
   result = if optional: "?." else: "."
@@ -496,12 +567,17 @@ proc oneLine(v: Value): string =
     var sb = (if v.nodeImmutable: "#(" else: "(") & oneLine(v.head)
     let head = if v.head.kind == vkSymbol: v.head.symVal else: ""
     let start = attributePrefixCount(v, head)
+    let paramIdx = paramListIndex(v)
     for i in 0 ..< start:
-      sb.add " " & oneLine(v.body[i])
+      sb.add " " & (if i == paramIdx: formatParamList(v.body[i]) else: oneLine(v.body[i]))
     addProps(sb, v.meta, "@")
     addProps(sb, v.props, "^")
     if v.body.len > start:
-      sb.add " " & joinItems(v.body[start .. ^1])
+      if paramIdx >= start:
+        for i in start ..< v.body.len:
+          sb.add " " & (if i == paramIdx: formatParamList(v.body[i]) else: oneLine(v.body[i]))
+      else:
+        sb.add " " & joinItems(v.body[start .. ^1])
     sb & ")"
   of vkList:
     (if v.listImmutable: "#[" else: "[") & joinItems(v.listItems) & "]"
@@ -756,15 +832,16 @@ proc breakNode(v: Value, indent: int): string =
   var sb = (if v.nodeImmutable: "#(" else: "(") & oneLine(v.head)
   let head = if v.head.kind == vkSymbol: v.head.symVal else: ""
   let start = attributePrefixCount(v, head)
+  let paramIdx = paramListIndex(v)
   for index in 0 ..< start:
-    sb.add " " & oneLine(v.body[index])
+    sb.add " " & (if index == paramIdx: formatParamList(v.body[index]) else: oneLine(v.body[index]))
   addProps(sb, v.meta, "@")
   addProps(sb, v.props, "^")
   let body = v.body
   var i = start
   let inline = max(headerBodyCount(head, body), start)
   while i < body.len and i < inline:
-    sb.add " " & oneLine(body[i])
+    sb.add " " & (if i == paramIdx: formatParamList(body[i]) else: oneLine(body[i]))
     inc i
   if head == "try":
     # catch/ensure align with `try`; their bodies remain one level inside.

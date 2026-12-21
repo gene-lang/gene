@@ -18,7 +18,7 @@
 
 # {^start Bool ^verdict Str ^status Str}. start stays true unless the engine
 # is confident the message is for other people.
-(fn channel_addressed [runtime, text : Str, ^session session = nil]
+(fn channel_addressed [runtime, text : Str, ^session = nil]
   (let service runtime/services/values/decisions)
   (if (! (decision_available? service addressed_use))
     (return {^start true ^verdict "default" ^status "unavailable"}))

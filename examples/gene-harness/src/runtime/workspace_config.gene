@@ -107,7 +107,7 @@
 # read of cached catalogs. A failure leaves the saved value inspectable. A
 # transaction passes its complete candidate `values`; otherwise the current values
 # for the scope are used with any `drafts` laid over them.
-(fn setting_choices [runtime, definition, ^values values = nil, ^drafts drafts = {}, ^scope scope : Str = "workspace"]
+(fn setting_choices [runtime, definition, ^values = nil, ^drafts = {}, ^scope : Str = "workspace"]
   (let name definition/choices)
   (if ($absent? name) (return nil))
   (let complete (if ($present? values) values else (current_scope_values runtime scope)))
@@ -187,7 +187,7 @@
 (fn listed_definitions [runtime, group : Str]
   ($filter (rows runtime/h "settings") (fn [definition] (|| (== group "") (== group definition/group)))))
 
-(fn list_settings [runtime, ^group group : Str = ""]
+(fn list_settings [runtime, ^group : Str = ""]
   (let config (read_config runtime))
   (let shared (shared_values_for runtime))
   (let active (active_settings runtime))
@@ -202,7 +202,7 @@
   (let shared (shared_values_for runtime))
   (setting_view runtime definition (read_config runtime) shared/values (active_settings runtime)))
 
-(fn list_shared_settings [runtime, ^group group : Str = ""]
+(fn list_shared_settings [runtime, ^group : Str = ""]
   (let shared (shared_values_for runtime))
   (let views [])
   (for definition in (listed_definitions runtime group)
@@ -256,7 +256,7 @@
 
 # Refreshes open Settings screens when another host changes the shared file.
 # Execution never depends on this: consumers read settings.gene on use.
-(fn observe_shared_settings [runtime, ^interval_ms interval_ms : Int = 1000]
+(fn observe_shared_settings [runtime, ^interval_ms : Int = 1000]
   (let watch {^closed ($cell false) ^worker ($cell nil)})
   (let shared_root (shared_settings_root runtime))
   (let state (settings_state runtime))
@@ -295,8 +295,8 @@
 
 # One commit to config.gene. `mutate` edits the candidate read under the gate,
 # for keyboard helpers that change one entry of a map setting.
-(fn commit_workspace [runtime, ^set changes = {}, ^reset reset = [], ^mutate mutate = nil,
-  ^touches touches = [], ^expected expected : Str = ""]
+(fn commit_workspace [runtime, ^set:changes = {}, ^reset = [], ^mutate = nil,
+  ^touches = [], ^expected : Str = ""]
   (let keys (request_keys changes reset))
   (for key in touches (if_not (keys .contains? key) (keys .push key)))
   (if keys/.empty? (invalid "A save needs at least one setting to set or reset."))
@@ -330,11 +330,11 @@
     (views .push (setting_view runtime (definitions .get key) committed/config shared/values active)))
   {^settings views ^digest committed/digest ^scope "workspace"})
 
-(fn set_settings [runtime, changes, ^reset reset = [], ^expected expected : Str = ""]
+(fn set_settings [runtime, changes, ^reset = [], ^expected : Str = ""]
   (if (!= ($head changes) Map) (invalid "Settings changes must be a map of key to value."))
   (commit_workspace runtime ^set changes ^reset reset ^expected expected))
 
-(fn set_setting [runtime, key : Str, value, ^expected expected : Str = ""]
+(fn set_setting [runtime, key : Str, value, ^expected : Str = ""]
   (let changes {})
   (changes .put key value)
   (let result (commit_workspace runtime ^set changes ^expected expected))
@@ -342,7 +342,7 @@
   (view .put "digest" result/digest)
   view)
 
-(fn reset_setting [runtime, key : Str, ^expected expected : Str = ""]
+(fn reset_setting [runtime, key : Str, ^expected : Str = ""]
   (let result (commit_workspace runtime ^reset [key] ^expected expected))
   (let view result/settings/0)
   (view .put "digest" result/digest)
@@ -351,7 +351,7 @@
 # One commit to the shared settings.gene, under its cross-process lock. Only keys
 # whose definitions advertise shared scope belong there; anything else is
 # refused before writing, including model defaults, which live in models.gene.
-(fn commit_shared [runtime, ^set changes = {}, ^reset reset = [], ^expected expected : Str = ""]
+(fn commit_shared [runtime, ^set:changes = {}, ^reset = [], ^expected : Str = ""]
   (let keys (request_keys changes reset))
   (if keys/.empty? (invalid "A save needs at least one setting to set or reset."))
   (let definitions {})
@@ -378,7 +378,7 @@
   (for key in keys (views .push (shared_view (definitions .get key) saved/values)))
   {^settings views ^digest saved/digest ^scope "shared"})
 
-(fn set_shared_setting [runtime, key : Str, value, ^expected expected : Str = ""]
+(fn set_shared_setting [runtime, key : Str, value, ^expected : Str = ""]
   (let changes {})
   (changes .put key value)
   (let result (commit_shared runtime ^set changes ^expected expected))
@@ -386,7 +386,7 @@
   (view .put "digest" result/digest)
   view)
 
-(fn reset_shared_setting [runtime, key : Str, ^expected expected : Str = ""]
+(fn reset_shared_setting [runtime, key : Str, ^expected : Str = ""]
   (let result (commit_shared runtime ^reset [key] ^expected expected))
   (let view result/settings/0)
   (view .put "digest" result/digest)

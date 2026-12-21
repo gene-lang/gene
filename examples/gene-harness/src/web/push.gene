@@ -140,7 +140,7 @@
       (send_record_log hub peer message/record))
   catch ChannelClosed nil))
 
-(fn add_peer [hub : PushHub, connection, session : Str, expires : Int, ^safe safe : Bool = false, ^client_id client_id : Str = ""]
+(fn add_peer [hub : PushHub, connection, session : Str, expires : Int, ^safe : Bool = false, ^client_id : Str = ""]
   (var peer {^connection connection ^session session ^expires expires
     ^sequence 0 ^!closed ^!viewing ^safe safe ^client_id client_id})
   (let filter (if (== session "") nil else {^session session}))

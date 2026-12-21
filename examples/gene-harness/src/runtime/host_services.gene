@@ -45,7 +45,7 @@
     (if_not changed (fail (HostServiceError ^_msg "Host service dependencies contain a cycle."))))
   ordered)
 
-(fn new_host_services [context, specs, ^observe observe = nil, ^values values = nil]
+(fn new_host_services [context, specs, ^observe = nil, ^values = nil]
   (service_order specs "normal")
   (service_order specs "recovery")
   (service_order specs "doctor")

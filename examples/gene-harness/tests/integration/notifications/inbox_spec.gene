@@ -11,7 +11,7 @@
   publish_progress
   ^from "../../../src/notifications/inbox")
 
-(fn definition [title, ^detail detail = nil]
+(fn definition [title, ^detail = nil]
   {
     ^key "review"
     ^scope "workspace"

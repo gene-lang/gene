@@ -217,7 +217,7 @@
       else $"${operation/target} +${operation/added} -${operation/removed}${note}")))
   ($str/join summaries ", "))
 
-(fn commit_patch [plan, ^fail_after_renames fail_after_renames : Int = -1, ^after_rename after_rename = nil]
+(fn commit_patch [plan, ^fail_after_renames : Int = -1, ^after_rename = nil]
   (let changed [])
   (var current "")
   (var renames 0)
@@ -282,7 +282,7 @@
         else {^status "partial" ^text $"partial: changed paths ${partial_names}; failed writing ${current}: ${reason}"
          ^files partial ^^attention})))
 
-(fn apply_patch [root : Str, text : Str, ^fail_after_renames fail_after_renames : Int = -1]
+(fn apply_patch [root : Str, text : Str, ^fail_after_renames : Int = -1]
   (try
     (with_patch_gate root (fn []
       (commit_patch (prepare_patch root text) ^fail_after_renames fail_after_renames)))

@@ -55,7 +55,7 @@
       (let runtime (/runtime (require_service self)))
       (let result (media_pdf_page (open_media_store runtime/state_root) id page))
       (attach_media runtime result/media/id))
-    (message store [name : Str, data, ^source source : Str = "upload"] : Any
+    (message store [name : Str, data, ^source : Str = "upload"] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (put_media (open_media_store runtime/state_root) name data ^source source)))))
 

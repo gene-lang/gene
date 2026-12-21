@@ -147,8 +147,6 @@ proc typeAfterColon*(st: SourceText, offset: int): ByteSpan =
     case st.tokens[i].kind
     of tkColon:
       inc i
-      while i < st.tokens.len and st.tokens[i].kind == tkComma:
-        inc i
       if i >= st.tokens.len or not startsDatum(st.tokens[i].kind):
         return ByteSpan(startByte: -1, endByte: -1)
       return st.datumSpan(i).span

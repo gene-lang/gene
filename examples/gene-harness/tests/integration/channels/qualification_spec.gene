@@ -15,8 +15,8 @@
 (import receive_slack ^from "../../channel_support")
 (import api_adapter ^from "../../../src/builtin/slack/adapter")
 
-(fn frame [ts : Str, text : Str, ^author author : Str = "UOWNER", ^thread thread = nil,
-           ^team team : Str = "T123", ^channel channel : Str = "C123"]
+(fn frame [ts : Str, text : Str, ^author : Str = "UOWNER", ^thread = nil,
+           ^team : Str = "T123", ^channel : Str = "C123"]
   {^type "events_api" ^envelope_id ts ^payload {^type "event_callback" ^event_id ts
     ^team_id team ^api_app_id "A123"
     ^event {^type "message" ^user author ^channel channel ^ts ts ^thread_ts thread ^text text}}})

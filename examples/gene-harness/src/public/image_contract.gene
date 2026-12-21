@@ -70,7 +70,7 @@
 (fn invalid_review [message : Str]
   {^valid false ^error message})
 
-(fn image_usage [value, ^depth depth : Int = 0]
+(fn image_usage [value, ^depth : Int = 0]
   (if (|| (!= ($head value) Map) (> depth 4)) (return nil))
   (let result {})
   (map_for [key item] in value

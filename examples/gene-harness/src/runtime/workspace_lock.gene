@@ -13,7 +13,7 @@
       else nil)
     catch Error nil))
 
-(fn acquire_workspace_lock [root : Str, entry : Str, ^wait_ms wait_ms : Int = 0] : WorkspaceLock
+(fn acquire_workspace_lock [root : Str, entry : Str, ^wait_ms : Int = 0] : WorkspaceLock
   (let canonical ($fs/real_path root))
   (let state_root $"${canonical}/.gene-harness")
   ($fs/make_dir state_root)

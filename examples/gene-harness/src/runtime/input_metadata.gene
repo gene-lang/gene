@@ -2,7 +2,7 @@
 (import normalize_voice_input ^from "./voice_state")
 (import channel_error normalize_channel_input ^from "../channels/model")
 
-(fn normalize_round_input [value, ^channel channel : Bool = false]
+(fn normalize_round_input [value, ^channel : Bool = false]
   (if ($absent? value) (return nil))
   (if (== value/kind "channel")
     (if_not channel

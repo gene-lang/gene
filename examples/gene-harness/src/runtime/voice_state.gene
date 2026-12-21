@@ -25,7 +25,7 @@
     ^gate ($sync/gate) ^closed ($cell false) ^timings ($cell [])))
 
 (fn record_voice_timing [voice : VoiceState, session : Str, kind : Str, elapsed : Int,
-                        ^identity identity : Str = "", ^input_kind input_kind : Str = ""]
+                        ^identity : Str = "", ^input_kind : Str = ""]
   (voice/gate (fn []
     (let timing {^session session ^kind kind ^elapsed_ms elapsed ^at_ms ($os/wall_ms)
       ^identity identity ^input_kind input_kind})
@@ -62,7 +62,7 @@
   state)
 
 (fn claim_voice [voice : VoiceState, session : Str, owner : Str, output : Bool,
-                 ^token token : Str = ""]
+                 ^token : Str = ""]
   (if (|| voice/closed/.get (== owner "") (> ($str/byte_size owner) 128))
     (voice_error "invalid_request" "A voice claim needs a browser client identity."))
   (voice/gate (fn []
@@ -101,7 +101,7 @@
       (if connected 0 else (+ ($os/monotonic_ms) 10000))))))
   (voice_changed voice))
 
-(fn voice_connected [voice, owner : Str, ^transport transport : Str = "events"]
+(fn voice_connected [voice, owner : Str, ^transport : Str = "events"]
   (if (|| ($absent? voice) (== owner "")) (return nil))
   (voice/gate (fn []
     (let key ($to_str transport "/" owner))
@@ -111,7 +111,7 @@
       (voice/claim .set (claim .assoc "expires_ms" 0)))))
   nil)
 
-(fn voice_disconnected [voice, owner : Str, ^transport transport : Str = "events"]
+(fn voice_disconnected [voice, owner : Str, ^transport : Str = "events"]
   (if (|| ($absent? voice) (== owner "")) (return nil))
   (voice/gate (fn []
     (let key ($to_str transport "/" owner))

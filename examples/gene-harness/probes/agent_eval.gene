@@ -34,7 +34,7 @@
         ($fs/write_bytes ($fs/path/join to entry/relative_path)
           ($fs/read_bytes ($fs/path/join from entry/relative_path)))))))
 
-(fn cli [run, args, ^dir dir = nil, ^timeout_ms timeout = 120000]
+(fn cli [run, args, ^dir = nil, ^timeout_ms:timeout = 120000]
   ($os/exec run/gene "run" "--package-root" run/harness "harness" "--workspace" run/workspace args...
     ^dir (?? dir run/workspace) ^env run/env ^timeout_ms timeout ^max_bytes 1048576))
 

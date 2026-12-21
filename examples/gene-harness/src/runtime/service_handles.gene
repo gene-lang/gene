@@ -19,7 +19,7 @@
   (find_handle handles (fn [record]
     (&& (same? record/runtime runtime) (same? record/host host) (== record/name name)))))
 
-(fn service_binding [runtime, name : Str, constructor, ^config config = nil]
+(fn service_binding [runtime, name : Str, constructor, ^config = nil]
   (HostServiceBinding ^factory (fn [host]
     (if (|| runtime/closed/.get (! (same? host/h runtime/h)))
       (fail (ServiceError ^code "unavailable" ^_msg "Host service belongs to a closed or different workspace.")))

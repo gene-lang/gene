@@ -297,7 +297,7 @@ ELIDED
 """)
     ^blobs refs})
 
-(fn append_message [runtime, session : Str, role : Str, text : Str, ^settled settled = nil, ^round round : Str = "", ^turn turn : Int = 0, ^media media = []]
+(fn append_message [runtime, session : Str, role : Str, text : Str, ^settled = nil, ^round : Str = "", ^turn : Int = 0, ^media = []]
   (history_gate (fn []
     (let state (history_state runtime session))
     (let message {^role role ^content text ^settled (?? settled text) ^round round ^turn turn})
@@ -389,7 +389,7 @@ ELIDED
 """))
 
 (fn compact_history [runtime, session : Str, instructions : Str, window_tokens : Int,
-                     summarize, ^policy policy, ^memory_notice memory_notice = nil]
+                     summarize, ^policy, ^memory_notice = nil]
   (set policy (normalize_history_policy policy))
   (let state (history_state runtime session))
   (let trigger policy/trigger_bytes)

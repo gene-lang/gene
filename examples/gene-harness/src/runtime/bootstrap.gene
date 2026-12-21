@@ -9,7 +9,7 @@
 (type HarnessRuntime ^props {^root Str ^state_root Str ^epoch Str ^h Any ^workspace Any ^profile Any ^events Any ^sessions Any ^body_users Any ^body_collecting Any ^body_gc_pending Any ^stopping Any ^exit_code Any ^ownership Any ^owns_ownership Bool ^owns_events Bool ^closed Any ^restarted Bool ^shutdown_watchdog Any ^listen_port Any? ^supervised Bool? ^recovery Bool? ^managed Bool? ^services Any? ^launch Any?})
 (type RuntimeCleanupError : Error)
 
-(fn prepare_workspace_root [^root root : Str = ""] : Str
+(fn prepare_workspace_root [^root : Str = ""] : Str
   (let chosen (if (== root "") ($os/launch_dir) else root))
   ($fs/make_dir chosen)
   ($fs/real_path chosen))
@@ -36,11 +36,11 @@
     (if ($present? watchdog) watchdog/.cancel watchdog/.join))
   nil)
 
-(fn open_runtime [root : Str, session : Str, profile, ^events supplied_events = nil,
-  ^ownership supplied_ownership = nil, ^entry entry : Str = "", ^event_scope event_scope : Str = "session",
-  ^activate activate : Bool = true, ^mode mode : Str = "normal", ^managed managed : Bool = false,
-  ^lock_wait_ms lock_wait_ms : Int = 0, ^service_event service_event = nil, ^launch launch = nil,
-  ^objects objects = nil] : HarnessRuntime
+(fn open_runtime [root : Str, session : Str, profile, ^events:supplied_events = nil,
+  ^ownership:supplied_ownership = nil, ^entry : Str = "", ^event_scope : Str = "session",
+  ^activate : Bool = true, ^mode : Str = "normal", ^managed : Bool = false,
+  ^lock_wait_ms : Int = 0, ^service_event = nil, ^launch = nil,
+  ^objects = nil] : HarnessRuntime
   # Identify the mutation host before acquiring ownership or writing state.
   (if_not (["normal" "doctor" "recovery"] .contains? mode)
     (fail (HostServiceError ^_msg $"Unknown runtime startup mode ${mode}.")))

@@ -19,7 +19,7 @@
     elif ($absent? right) left
     else ($math/min left right)))
 
-(fn open_execution_scope [kind : Str, limits, context, ^owner owner = nil]
+(fn open_execution_scope [kind : Str, limits, context, ^owner = nil]
   (let source (if ($absent? context) {} else context))
   (let parent (find_scope source/execution_scope))
   (let native ($runtime/execution_budget))
@@ -68,7 +68,7 @@
   (origin/finalizers/.get .push finalize)
   nil)
 
-(fn with_callback_budget [limits, operation, ^owner owner = nil]
+(fn with_callback_budget [limits, operation, ^owner = nil]
   (let scope (open_execution_scope "callback" limits ($runtime/context) ^owner owner))
   (try
     (let outcome ($runtime/with_context scope/context (fn []

@@ -33,7 +33,7 @@
     ($runtime/bind_call ^named call/named record/callable forwarded) []))
 
 (fn retain_callback [owner, label : Str, callable,
-                     ^host_context host_context = nil, ^inject_context inject_context : Bool = false]
+                     ^host_context = nil, ^inject_context : Bool = false]
   # `owner` is the EffectScope of the exact activation revision that
   # contributed this callback, so a plugin ID or later ActivationContext lookup
   # cannot rebind it to a replacement. Cordis drains admitted calls before that

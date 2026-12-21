@@ -12,7 +12,7 @@
   (if ($fs/exists? path) ($serde/read_data ($fs/read_text path))
     else {^parent 0 ^a 0 ^b 0}))
 
-(fn recovery_controller [runtime, ^slow_children slow_children : Bool = false]
+(fn recovery_controller [runtime, ^slow_children : Bool = false]
   (let counting ($sync/gate))
   (test_controller runtime (fn [call]
     (let metadata (require_record runtime/sessions call/session))

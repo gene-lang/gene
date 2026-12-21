@@ -32,7 +32,7 @@
   (let evidence (turn_evidence terminal))
   {^turn number ^round "r" ^response $"response ${number}" ^result evidence/line ^evidence evidence})
 
-(fn failing_turn [number : Int, ^patch patch = nil, ^output output = "", ^error error = "test_quoted_keys failed"]
+(fn failing_turn [number : Int, ^patch = nil, ^output = "", ^error = "test_quoted_keys failed"]
   (recorded_turn number {^kind "error" ^error error ^patch patch
     ^request_items (if (== output "") [] else [{^id $"${number}.tests" ^value output}])}))
 

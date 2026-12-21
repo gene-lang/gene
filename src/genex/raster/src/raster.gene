@@ -2,7 +2,7 @@
 (type RasterError : Error ^props {^timed_out Bool?})
 (let root ($fs/path/parent ($fs/path/parent this_mod/.path)))
 
-(fn checked [command : Str, args, ^dir dir = nil, ^timeout_ms timeout_ms = 30000]
+(fn checked [command : Str, args, ^dir = nil, ^timeout_ms = 30000]
   (let result (if ($absent? dir)
     ($os/exec command args... ^timeout_ms timeout_ms ^max_bytes 1048576)
     else ($os/exec command args... ^timeout_ms timeout_ms ^max_bytes 1048576 ^dir dir)))
@@ -12,7 +12,7 @@
     (fail (RasterError ^_msg $"Raster tool failed: ${result/stderr}")))
   ($str/trim result/stdout))
 
-(fn default_worker [^version version = 1] : Str
+(fn default_worker [^version = 1] : Str
   (if (== version 2)
     (?? ($os/env? "GENE_RASTER_WORKER_V2") ($fs/path/join root "build" "raster-worker-v2"))
     else (?? ($os/env? "GENE_RASTER_WORKER") ($fs/path/join root "build" "raster-worker"))))
@@ -49,7 +49,7 @@
             else (records .push [path "system-shared-cache"]))))))
   ($order/sort_by records (fn [item] item/0)))
 
-(fn worker_profile [^version version = 1, ^worker override = nil]
+(fn worker_profile [^version = 1, ^worker:override = nil]
   (let worker (?? override (default_worker ^version version)))
   (if_not ($fs/exists? worker)
     (fail (RasterError ^_msg "Build genex/raster/tools/build.gene first, or set GENE_RASTER_WORKER.")))
@@ -71,7 +71,7 @@
   (checked profile/worker [] ^dir directory ^timeout_ms 25000))
 
 (fn decode_png [profile, bytes : Bytes, directory : Str,
-                ^timeout_ms timeout_ms : Int = 30000]
+                ^timeout_ms : Int = 30000]
   (if (<= timeout_ms 0)
     (fail (RasterError ^_msg "PNG decoding requires a positive time budget.")))
   (if (> ($binary/size bytes) 16777216) (fail (RasterError ^_msg "Reference PNG exceeds 16 MiB.")))

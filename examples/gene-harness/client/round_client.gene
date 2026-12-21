@@ -102,7 +102,7 @@
     (recover_round client)))
 
 (fn dispatch_round [client : RoundClient, session : Str, value : Str, input : Any,
-                    done : (Fn [Int Any] Nil), ^model_settings model_settings : Any = nil] : Nil
+                    done : (Fn [Int Any] Nil), ^model_settings : Any = nil] : Nil
   (if (|| client/resolving ($present? client/pending))
     (done
       409

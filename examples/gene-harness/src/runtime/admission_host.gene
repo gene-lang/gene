@@ -76,8 +76,8 @@
 
 (type HostedAdmission ^^private ^props {^token Any}
   (impl AdmissionHost
-    (message create_session [^id id : Str = "", ^kind kind : Str = "automated", ^title title : Str = "",
-                             ^first_request first_request : Str = "", ^origin origin = nil] : Any
+    (message create_session [^id : Str = "", ^kind : Str = "automated", ^title : Str = "",
+                             ^first_request : Str = "", ^origin = nil] : Any
       (let context (controller_of self))
       (session_view (create_session context/runtime/sessions ^id id ^kind kind
         ^title (if (== title "") "Automated work" else title) ^first_request first_request
@@ -86,7 +86,7 @@
       (let context (controller_of self))
       (if ($absent? (context/runtime/sessions/index/.get .get session)) (return nil))
       (session_view (require_record context/runtime/sessions session)))
-    (message sessions [^origin_owner owner : Str = ""] : Any
+    (message sessions [^origin_owner:owner : Str = ""] : Any
       (let context (controller_of self))
       (let out [])
       (for record in (list_sessions ^^all context/runtime/sessions)
@@ -108,8 +108,8 @@
     (message receipt [session : Str, request_id : Str] : Any
       (let context (controller_of self))
       (receipt_view (find_receipt context/controller context/runtime session request_id)))
-    (message submit [session : Str, request_id : Str, text : Str, ^initiator initiator : Str,
-                     ^input input = nil, ^model_settings model_settings = nil] : Any
+    (message submit [session : Str, request_id : Str, text : Str, ^initiator : Str,
+                     ^input = nil, ^model_settings = nil] : Any
       (let context (controller_of self))
       # A retried request id returns its recorded receipt rather than
       # admitting the same work twice.

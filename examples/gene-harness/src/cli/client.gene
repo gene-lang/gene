@@ -4,7 +4,7 @@
 (import read_connection unavailable ^from "../web/connection")
 (import $net/http_client/request)
 
-(fn wire [connection, method : Str, path : Str, data = nil, ^credentials credentials = nil, ^deadline deadline : Int = 0]
+(fn wire [connection, method : Str, path : Str, data = nil, ^credentials = nil, ^deadline : Int = 0]
   (let timeout (if (== deadline 0) 30000 else (- deadline ($os/monotonic_ms))))
   (if (<= timeout 0) (problem ^code "control_timeout" "Workspace control timed out."))
   (let headers {^origin connection/origin ^content-type "application/json"})
@@ -27,7 +27,7 @@
       (?? response/body/message $"HTTP ${response/status}")))
   response/body)
 
-(fn discover [root : Str, ^deadline deadline : Int = 0]
+(fn discover [root : Str, ^deadline : Int = 0]
   (let connection (read_connection root))
   (let response
     (try
@@ -40,7 +40,7 @@
       (problem ^code "connection_mismatch" "The host changed or its protocol is incompatible. Retry discovery.")))
   connection)
 
-(fn connect [root : Str, ^deadline deadline : Int = 0]
+(fn connect [root : Str, ^deadline : Int = 0]
   (let connection (discover ^deadline deadline root))
   (let cache $"${root}/.gene-harness/cli_cookie")
   (var credentials (try ($serde/read_data ($fs/read_text cache)) catch Error nil))
@@ -62,7 +62,7 @@
   ($fs/write_text_atomic ^^owner_only cache ($serde/write_data credentials))
   {^connection connection ^credentials credentials})
 
-(fn api [client, method : Str, path : Str, data = nil, ^deadline deadline : Int = 0]
+(fn api [client, method : Str, path : Str, data = nil, ^deadline : Int = 0]
   # Mutations are never retried here. A lost response is resolved by its request
   # identity/receipt; resetting a cookie must not replay an admitted operation.
   (try
@@ -73,7 +73,7 @@
     (problem ^code "connection_lost"
       "Connection lost. Work already admitted remains on the host; look up its receipt before retrying.")))
 
-(fn connection_link [root : Str, ^deadline deadline : Int = 0]
+(fn connection_link [root : Str, ^deadline : Int = 0]
   (let connection (discover ^deadline deadline root))
   (let link ($str/trim ($fs/read_text $"${root}/.gene-harness/link")))
   (let token ($fs/read_text $"${root}/.gene-harness/web_secret"))
@@ -85,7 +85,7 @@
   (if (== session "") (problem "This operation requires --session ID."))
   $"/sessions/${($url/encode_component session)}${suffix}")
 
-(fn execution_receipt [client, session : Str, id : Str, kind : Str, ^deadline deadline : Int = 0]
+(fn execution_receipt [client, session : Str, id : Str, kind : Str, ^deadline : Int = 0]
   (let section (if (== kind "command") "commands" else "rounds"))
   (api ^deadline deadline client "GET" (session_path session $"/${section}/${($url/encode_component id)}")))
 

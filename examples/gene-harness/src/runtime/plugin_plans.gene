@@ -86,7 +86,7 @@
     (if (!= entry/id id) (kept .push entry)))
   kept)
 
-(fn change_entries [runtime, current, changes, ^revision revision = nil]
+(fn change_entries [runtime, current, changes, ^revision = nil]
   (let workspace runtime/workspace)
   (var next (data_copy current))
   (let seen [])
@@ -298,7 +298,7 @@
     (result .put "valid" errors/.empty?)
     result)))
 
-(fn record_validation_failure [runtime, request, message : Str, ^plan plan = nil]
+(fn record_validation_failure [runtime, request, message : Str, ^plan = nil]
   (let captured
     (try
       (data_copy request)

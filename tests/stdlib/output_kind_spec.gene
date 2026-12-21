@@ -7,7 +7,7 @@
 (import $output_kind/[code_kind detect gene_lex gene_tokens json_format json_lines_scan
   json_scan json_tokens kind_for_fence kind_for_path])
 
-(fn expect [label : Str, text : Str, kind : Str, confidence : Str, ^hint hint : Str = "", ^path path : Str = ""]
+(fn expect [label : Str, text : Str, kind : Str, confidence : Str, ^hint : Str = "", ^path : Str = ""]
   (var result (detect text ^hint hint ^path path))
   ($assert (== result/kind kind)
     $"${label}: expected kind ${kind}, got ${result}")

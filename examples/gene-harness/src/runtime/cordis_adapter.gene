@@ -47,11 +47,11 @@
         self/host/.RegistryHost:leave_call))))
 
 (type Composition ^props {^token Any}
-  (message reconcile [plugins, ^entries entries = #{}]
+  (message reconcile [plugins, ^entries = #{}]
     (reconcile_composition self plugins entries))
   (message reconcile_available [plugins, entries, failed_ids]
     (reconcile_available_plugins self plugins entries failed_ids))
-  (message reconcile_strict [plugins, entries, accept, commit, ^pending pending : Bool = false]
+  (message reconcile_strict [plugins, entries, accept, commit, ^pending : Bool = false]
     (let record (composition_record self))
     (let previous_base record/base_owner/.get)
     (let previous_policies record/policies/.get)
@@ -228,7 +228,7 @@
     (if (== record/token handle/token) (return record)))
   (fail (EffectDisposed ^_msg "Harness composition is closed or foreign")))
 
-(fn new_composition [host : RegistryHost, ^options options = nil, ^limits limits = nil]
+(fn new_composition [host : RegistryHost, ^options = nil, ^limits = nil]
   (let ceiling (if ($absent? limits) (invocation_limits) else limits))
   (let configured
     (if ($absent? options)
@@ -428,7 +428,7 @@
   false)
 
 (fn reconcile_composition ^^private [handle, plugins : (List Plugin), entry_options,
-  ^strict strict : Bool = false, ^allow_pending allow_pending : Bool = false, ^accept accept = nil, ^commit commit = nil]
+  ^strict : Bool = false, ^allow_pending : Bool = false, ^accept = nil, ^commit = nil]
   (let record (composition_record handle))
   (if record/busy/.get
     (fail (EffectDisposed ^_msg "Harness reconciliation is already active")))

@@ -446,9 +446,9 @@ suite "reader — datum comments are spacing":
     check_read("(a b #_ c)", "(a b)")
 
 suite "reader — vectors (flat token stream)":
-  test "vector preserves tokens":
+  test "vector preserves tokens and drops separator commas":
     check_read("[req : Request, ^color : \"red\"]",
-               "[req : Request , ^ color : \"red\"]")
+               "[req : Request ^ color : \"red\"]")
 
 suite "readAll — multi-form programs":
   test "two forms":
@@ -707,3 +707,25 @@ CD
       var scanner = initStreamReader("input.gene", ReadOptions(maxDepth: 3), maxBytes)
       expect ReadError:
         discard scanner.readNextForm(proc(): string = result = move pending)
+
+  test "commas are accepted only as separators in lists and maps":
+    check_read("[1, 2, 3]", "[1 2 3]")
+    check_read("[1, 2,]", "[1 2]")
+    check_read("#[1, 2,]", "#[1 2]")
+    check_read("{^a 1, ^b 2,}", "{^a 1 ^b 2}")
+    check_read("{{\"a\" : 1, \"b\" : 2,}}", "{{\"a\" : 1 \"b\" : 2}}")
+    check_read("(quote [1, 2, 3])", "(quote [1 2 3])")
+    for invalid in ["(f a, b)", "(+ 1, 2)", ",", "1, 2", "#@ , f x",
+                    "[, 1]", "[1,, 2]", "[,]",
+                    "{, ^a 1}", "{^a 1,, ^b 2}", "{,}",
+                    "{{, \"a\" : 1}}", "{{\"a\" : 1,, \"b\" : 2}}"]:
+      checkpoint invalid
+      expect ReadError:
+        discard readAll(invalid)
+
+  test "formatter emits commas in parameter lists and preserves ^from:start":
+    check formatSource("(fn f [a : Int ^from:start : Str = \"x\" rest...] a)") ==
+      "(fn f [a : Int, ^from:start : Str = \"x\", rest...]\n  a)\n"
+    check formatSource("(macro m [x ^entry:[k v]] `(+ %x %k %v))") ==
+      "(macro m [x, ^entry:[k v]]\n  `(+ %x %k %v))\n"
+    check formatSource("(fn [a b] (+ a b))") == "(fn [a, b]\n  (+ a b))\n"

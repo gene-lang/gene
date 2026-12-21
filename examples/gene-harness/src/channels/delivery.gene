@@ -113,7 +113,7 @@
         (result .push record)))
     ($order/sort_by result /sequence))))
 
-(fn defer_output [queues, id : Str, ^error error : Str = "handoff_unavailable"]
+(fn defer_output [queues, id : Str, ^error : Str = "handoff_unavailable"]
   (mutate queues (fn [state]
     (let record (state/outbox .get id))
     (let delay ($math/min 30000 (* 2 (?? record/check_delay 500))))
@@ -203,7 +203,7 @@
 # Empty history scans never cause a resend. A retry may duplicate a post if the
 # owner declares it absent incorrectly; the reason is retained with the part.
 (fn resolve_output [owner, id : Str, revision : Int, index : Int, decision : Str,
-                    reason : Str, ^ts ts = nil, ^review_revision expected : Int = 0]
+                    reason : Str, ^ts = nil, ^review_revision:expected : Int = 0]
   (required_text reason "delivery resolution reason" ^max_bytes 1024)
   (if (! (["sent" "retry" "failed"] .contains? decision))
     (channel_error "invalid_request" "Choose sent, retry or failed for the delivery part."))
@@ -291,7 +291,7 @@
     (summarize_delivery record)
     record) ^changes {^deliveries [id] ^rate_limits nil}))
 
-(fn deliver_output [owner, adapter, id : Str, ^max_parts maximum : Int = 512]
+(fn deliver_output [owner, adapter, id : Str, ^max_parts:maximum : Int = 512]
   (let original (output_result owner id))
   (let revision original/intent/revision)
   (let account (read owner (fn [state] (state/accounts .get original/intent/account))))
@@ -408,7 +408,7 @@
 (fn delivery_adapter [service, account, supplied]
   (if ($present? supplied) supplied else (transport_row service/runtime account/transport)))
 
-(fn deliver_pending [service, ^adapter supplied = nil]
+(fn deliver_pending [service, ^adapter:supplied = nil]
   (let owner service/owner)
   (let state (read owner (fn [state]
     (let active {})

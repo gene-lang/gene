@@ -58,7 +58,7 @@
   (parent/rounds .put round created)
   created)
 
-(fn parent_admissions [parent, ^round round = nil]
+(fn parent_admissions [parent, ^round = nil]
   (let result [])
   (map_for [id record] in parent/records
     (for admission in record/admissions
@@ -71,14 +71,14 @@
   (for admission in (parent_admissions parent) (result .put admission/source admission))
   result)
 
-(fn checkpoint_delegations [service, parent, ^changed changed = []]
+(fn checkpoint_delegations [service, parent, ^changed = []]
   (save_delegation_parent service/runtime parent ^changed changed)
   (map_for [id record] in parent/records
     (service/children .put record/session {^parent parent/session ^id id}))
   (if ($present? service/checkpoint) (service/checkpoint "saved" parent/session))
   parent)
 
-(fn delegation_turn [service, ^stage stage : Bool = false]
+(fn delegation_turn [service, ^stage : Bool = false]
   (let context ($runtime/context))
   (let turn (require_turn context/turn))
   (if (|| ($absent? context/delegations)
@@ -194,11 +194,11 @@
     false)))
 
 (fn delegation_context [service, session : Str, round : Str, count : Int, limit : Int, collection : Bool,
-                        ^staged staged]
+                        ^staged]
   {^token service/token ^round_turn count ^turn_limit limit ^collection collection
    ^staged staged})
 
-(fn admission_result_item [service, record, admission, turn : Int, ^question question : Bool = false]
+(fn admission_result_item [service, record, admission, turn : Int, ^question : Bool = false]
   (let source (if question (delegation_question_source admission) else admission/source))
   (let suffix (if question ".question" else ""))
   (let id $"${turn}.delegation.${admission/id}@${admission/number}${suffix}")
@@ -218,7 +218,7 @@
   {^id id ^header $"[${id}] ${record/title} · ${admission/state} · ${record/session}"
    ^value ($serde/write_data details) ^delegation_source source})
 
-(fn delegation_request_items [service, session : Str, round : Str, turn : Int, ^carry carry : Bool = false]
+(fn delegation_request_items [service, session : Str, round : Str, turn : Int, ^carry : Bool = false]
   (service/gate (fn []
     (let parent (service/parents .get session))
     (if ($absent? parent) (return []))
@@ -253,8 +253,8 @@
   nil)
 
 (fn commit_delegation_turn [service, session : Str, round : Str, turn : Int, result,
-                            ^limit limit : Int, ^count count : Int, ^collection collection : Bool = false,
-                            ^staged staged = []]
+                            ^limit : Int, ^count : Int, ^collection : Bool = false,
+                            ^staged = []]
   (let extensions (?? result/validated/outcome/extensions {}))
   (if (extensions .has_key? "delegation/result")
     (result .put "result" (extensions .get "delegation/result")))
@@ -457,7 +457,7 @@
       (if_not owner/closed (close_owner_unlocked service parent round reason))))))
   nil)
 
-(fn cancel_delegation_admission [service, session : Str, id : Str, number : Int, ^round round = nil]
+(fn cancel_delegation_admission [service, session : Str, id : Str, number : Int, ^round = nil]
   (service/gate (fn []
     (with_session_gate service/runtime/sessions $"round/${session}" (fn []
       (let parent (delegation_parent service session))
@@ -685,7 +685,7 @@
               {^state "failed" ^message ($to_str $err/.message) ^turn_count 0}))))))
   nil)
 
-(fn process_delegations [service, ^recovering recovering : Bool = false]
+(fn process_delegations [service, ^recovering : Bool = false]
   (service/gate (fn []
     (service/inbox .set [])
     (let removed [])

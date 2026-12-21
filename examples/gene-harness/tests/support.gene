@@ -56,8 +56,8 @@
   (start_delegation_host runtime/services/values/delegations)
   runtime/services/values/controller)
 
-(fn test_service [^workspace workspace : Str = "", ^provider provider, ^without_plugins without_plugins = [],
-  ^channel_options channel_options = nil, ^plugins extra = []]
+(fn test_service [^workspace : Str = "", ^provider, ^without_plugins = [],
+  ^channel_options = nil, ^plugins:extra = []]
   (let cell ($cell provider))
   (let base (baseline_profile))
   (let plugins [])
@@ -98,7 +98,7 @@
       else ($fs/remove entry/path)))
   ($fs/remove_dir root))
 
-(fn isolated [spec_path : Str, name : Str, body, ^timeout_ms timeout_ms : Int = 120000]
+(fn isolated [spec_path : Str, name : Str, body, ^timeout_ms : Int = 120000]
   (let selected active_workspace/.get)
   (if ($present? selected) (return (body selected)))
   (let workspace ($fs/path/join source_root $"tmp/spec-${($crypto/random_hex 12)}"))

@@ -52,7 +52,7 @@
     (slack_error "invalid_credentials" "Slack credentials need a channel ID."))
   values)
 
-(fn open_api [bot : Str, ^requester requester = nil]
+(fn open_api [bot : Str, ^requester = nil]
   (SlackApi ^bot bot ^closed ($cell false) ^requester requester
     ^client (if ($absent? requester)
       (await ($net/http_client/open ^max_connections 2 ^max_connections_per_origin 2)) else nil)))
@@ -71,8 +71,8 @@
       (return (* 1000 ($math/max 1 (try ($parse/parse_int pair/1) catch Error 1))))))
   1000)
 
-(fn api_call [api : SlackApi, method : Str, data = {}, ^token token = nil,
-              ^http_method http_method : Str = "POST"]
+(fn api_call [api : SlackApi, method : Str, data = {}, ^token = nil,
+              ^http_method : Str = "POST"]
   (if api/closed/.get (slack_error "closed" "The Slack API client is closed."))
   (if ($absent? (#"^[a-zA-Z][a-zA-Z0-9.]+$" .match method))
     (slack_error "invalid_method" "Invalid Slack API method."))

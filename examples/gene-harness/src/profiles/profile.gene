@@ -27,7 +27,7 @@
 
 (type Profile ^props {^name Str ^plugins Any ^limits Any? ^requires Any? ^provider Str? ^voice Any?})
 
-(fn profile_admissions [p : Profile, ^limits supplied = nil]
+(fn profile_admissions [p : Profile, ^limits:supplied = nil]
   # The whole of it: stage every plugin, then reconcile once. There is no merge
   # step and no overlay resolution; the profile *is* the configuration.
   #
@@ -45,7 +45,7 @@
          else {^^host ^limits limits})}))
   admissions)
 
-(fn boot [p : Profile, ^h supplied = nil] : Harness
+(fn boot [p : Profile, ^h:supplied = nil] : Harness
   (var h (if (== supplied nil) (new_harness ^limits p/limits) else supplied))
   (let admissions (profile_admissions p))
   (put_cordis_plugins h admissions)

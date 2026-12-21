@@ -102,7 +102,7 @@
     (changed manager session reason))
   nil)
 
-(fn close_mode [manager, session : Str, reason : Str, ^instance instance = nil]
+(fn close_mode [manager, session : Str, reason : Str, ^instance = nil]
   (if ($absent? manager) (return nil))
   (with_session_gate manager/runtime/sessions $"round/${session}" (fn []
     (let state (manager/states/.get .get session))
@@ -159,7 +159,7 @@
       (changed manager session "finished"))))
   nil)
 
-(fn expire_modes [manager, ^now now = nil]
+(fn expire_modes [manager, ^now = nil]
   (let instant (?? now ($os/monotonic_ms)))
   (let due [])
   (map_for [session state] in manager/states/.get

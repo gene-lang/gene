@@ -38,7 +38,7 @@
                 (host .PluginHost:contribute "event_types"
                   {^name "action_probe/event" ^version 1 ^^ignorable ^origin "plugin" ^owner "action_probe"})
                 (host .PluginHost:contribute "functions"
-                  {^name "probe_action" ^doc "Probe workspace action context." ^fn (fn [^emit emit : Bool = false, ^spin spin : Bool = false, ^payload payload = nil]
+                  {^name "probe_action" ^doc "Probe workspace action context." ^fn (fn [^emit : Bool = false, ^spin : Bool = false, ^payload = nil]
                     ($assert ($absent? (/session ($runtime/context))) "action inherited a conversation")
                     (entered .set true)
                     (if emit (host .PluginHost:emit_event "action_probe/event" {^value "workspace"}))

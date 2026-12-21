@@ -253,7 +253,7 @@
 
 (fn finish [source : Str, segment_name : Str, raw : Bytes, segment : Any,
             payload : Any, gap : Str, redact : (Fn [Str] Str),
-            ^note note : Str = ""] : Any
+            ^note : Str = ""] : Any
   (let joined ($str/join payload/lines "\n"))
   (let redacted (redact joined))
   (var lines : (List Str) [])
@@ -334,7 +334,7 @@
 
 (fn combined_finish [source : Str, first : Any, second : Any,
                      active_raw : Bytes, active : Any, redact : (Fn [Str] Str),
-                     ^note note : Str] : Any
+                     ^note : Str] : Any
   (var lines : (List Str) [])
   (var raws [])
   (for line in first/lines (lines .push line))

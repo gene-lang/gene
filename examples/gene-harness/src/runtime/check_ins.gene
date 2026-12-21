@@ -305,7 +305,7 @@
 
 # Runs one check at a committed boundary and returns its durable record, or nil
 # when the round stopped owning the boundary before the answer was applied.
-(fn run_check_in [runtime, session : Str, round, boundary : Int, ^interval interval : Int, ^use use : Str = check_in_use]
+(fn run_check_in [runtime, session : Str, round, boundary : Int, ^interval : Int, ^use : Str = check_in_use]
   (let key (check_in_key round boundary))
   # A committed boundary is never asked again, across restarts too.
   (let committed (core_state runtime/events "session" session key))
@@ -352,7 +352,7 @@
    ^operator_now (/value (/operator_now record/answers)) ^rule (/rule record/rule)
    ^evidence record/evidence ^boundary record/boundary})
 
-(fn check_in_notice [record, turn : Int, ^children children : Bool = false] : Str
+(fn check_in_notice [record, turn : Int, ^children : Bool = false] : Str
   ($to_str "Paused after turn " turn ": " record/evidence
     (if ($str/ends_with? record/evidence ".") " " else ". ")
     "Continue, or tell it what to change."

@@ -35,7 +35,7 @@
 
 # Runs change on a copy of the current values under the cross-process lock and
 # writes the result atomically. A stale expected digest changes nothing.
-(fn write_shared_settings [root : Str, expected : Str, change, ^wait_ms wait_ms : Int = 1000]
+(fn write_shared_settings [root : Str, expected : Str, change, ^wait_ms : Int = 1000]
   (if (== root "")
     (fail (ServiceError ^code "unavailable" ^_msg "No manager root is known, so shared settings cannot be saved.")))
   ($fs/make_dir ($fs/path/join root ".gene-harness"))

@@ -132,7 +132,7 @@
 (fn action_output [log : ActionLog, id : Str, value : Str]
   (update_action log id {^append_output value}))
 
-(fn list_action_receipts [log : ActionLog, ^view view : Str = "", ^status status : Str = "", ^input_id input_id : Str = "", ^before before : Int = 0, ^limit limit : Int = 25]
+(fn list_action_receipts [log : ActionLog, ^view : Str = "", ^status : Str = "", ^input_id : Str = "", ^before : Int = 0, ^limit : Int = 25]
   (if (|| (< limit 1) (> limit 100) (< before 0))
     (ui_error "invalid_request" "Receipt limit must be 1–100 and cursor nonnegative."))
   (let records log/state/.get/records)

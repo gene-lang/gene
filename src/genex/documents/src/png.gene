@@ -16,7 +16,7 @@
 
 # This validates the PNG container, including CRCs, without decompressing
 # IDAT. Pixel/alpha inspection is a separate, bounded decoder operation.
-(fn inspect_png [bytes : Bytes, ^max_bytes max_bytes : Int = 10485760]
+(fn inspect_png [bytes : Bytes, ^max_bytes : Int = 10485760]
   (let size ($binary/size bytes))
   (if (|| (< size 8) (> size max_bytes)
           (!= ($binary/slice bytes 0 8)

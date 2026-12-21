@@ -10,7 +10,7 @@ suite "read-only execution budget":
       (let make ($runtime/bind_call ^policy {^timeout_ms 20}
         (fn []
           (let captured 40)
-          (fn [x = 1, ^y y = (do (repeat 100 nil) 1)] (+ captured x y))) []))
+          (fn [x = 1, ^y = (do (repeat 100 nil) 1)] (+ captured x y))) []))
       (let callback (make))
       ($sleep 50)
       (let args [1])
@@ -20,7 +20,7 @@ suite "read-only execution budget":
   test "captured required named arguments also discard an expired creation budget":
     check evaluate("""
       (let make ($runtime/bind_call ^policy {^timeout_ms 20}
-        (fn [] (let captured 40) (fn [^x x : Int] (+ captured x))) []))
+        (fn [] (let captured 40) (fn [^x : Int] (+ captured x))) []))
       (let callback (make))
       ($sleep 50)
       (repeat 100 ($assert (== (callback ^x 2) 42)))
@@ -35,7 +35,7 @@ suite "read-only execution budget":
       maxMemoryMb: -1, timeoutMs: 20)
     let callback = run(compileSource("""
       (let captured 42)
-      (fn [^value value = (do ($sleep 40) (repeat 100 nil) captured)] value)
+      (fn [^value = (do ($sleep 40) (repeat 100 nil) captured)] value)
     """), moduleScope)
     let caller = newGlobalScope(app)
     caller.define("callback", callback)
@@ -54,7 +54,7 @@ suite "read-only execution budget":
       maxMemoryMb: -1, timeoutMs: 500)
     let callback = run(compileSource("""
       (let captured 42)
-      (fn [^value value = (do ($sleep 150) captured)]
+      (fn [^value = (do ($sleep 150) captured)]
         (let budget ($runtime/execution_budget))
         [value (> budget/remaining_ms 0) (<= budget/remaining_ms 400)])
     """), moduleScope)

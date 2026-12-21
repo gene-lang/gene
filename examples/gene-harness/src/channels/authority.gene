@@ -17,7 +17,7 @@
 # `config` (host-owned references such as a credential file), never a copy of
 # a secret. Only owner tooling calls this configuration API; only the account's
 # transport plugin reads `config`.
-(fn configure_account [owner, id : Str, identity, ^config config = {}]
+(fn configure_account [owner, id : Str, identity, ^config = {}]
   (account_id id)
   (if (!= ($head config) Map) (channel_error "invalid_request" "Channel account config must be a map."))
   (let transport (transport_name identity/transport))
@@ -43,8 +43,8 @@
     {^account id ^transport transport ^owner state/id ^policy_revision state/policy_revision})))
 
 (fn configure_route [owner, account : Str, channel : Str, workspace : Str,
-                     ^approved approved = nil, ^require_mention require_mention : Bool = true,
-                     ^enabled enabled : Bool = true]
+                     ^approved = nil, ^require_mention : Bool = true,
+                     ^enabled : Bool = true]
   (identifier channel "channel ID")
   (required_text workspace "workspace directory" ^max_bytes 4096)
   (if_not (workspace .starts_with? "/")
@@ -84,10 +84,10 @@
   {^allowed allowed ^owner state/id ^policy_revision state/policy_revision
    ^route (if ($absent? selected) nil else (copy selected)) ^author user})
 
-(fn authorize [owner, id : Str, user : Str, ^workspace workspace = nil]
+(fn authorize [owner, id : Str, user : Str, ^workspace = nil]
   (read owner (fn [state] (authorize_state state id user workspace))))
 
-(fn authorize_parts [owner, id : Str, parts, ^workspace workspace = nil]
+(fn authorize_parts [owner, id : Str, parts, ^workspace = nil]
   (let decisions {})
   (read owner (fn [state]
     (for part in parts

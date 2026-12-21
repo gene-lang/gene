@@ -37,7 +37,7 @@
         (expire_notice notices item version)
         else (remove_notice notices item/source item/scope item/key)))))
 
-(fn put_notice [notices : Notices, target : EventTarget, source : Str, scope : Str, key : Str, text : Str, severity : Str, sticky : Bool, origin : Any, ^action action : Any = nil] : Nil
+(fn put_notice [notices : Notices, target : EventTarget, source : Str, scope : Str, key : Str, text : Str, severity : Str, sticky : Bool, origin : Any, ^action : Any = nil] : Nil
   (if (== text "")
     (remove_notice notices source scope key)
     (return))

@@ -180,10 +180,10 @@
 (type Loader ^props {^token Any}
   (message reconcile [manifest, mode = nil]
     (loader_reconcile self manifest mode))
-  (message reconcile_plugins [manifest, plugins, ^strict strict : Bool = false,
-                              ^pending pending : Bool = false, ^accept accept = nil,
-                              ^commit commit = nil, ^carry carry : Bool = false,
-                              ^changed changed = #[]]
+  (message reconcile_plugins [manifest, plugins, ^strict : Bool = false,
+                              ^pending : Bool = false, ^accept = nil,
+                              ^commit = nil, ^carry : Bool = false,
+                              ^changed = #[]]
     (loader_reconcile_plugins ^strict strict ^pending pending ^accept accept ^commit commit
       ^carry carry ^changed changed self manifest plugins))
   (message reload [changed_paths]
@@ -493,7 +493,7 @@
 
 # --- trusted key constructors ---------------------------------------------
 
-(fn service_key [id : Str, contract, ^check check, ^config_schema config_schema = nil, ^merge_config merge_config = nil, ^bind bind = nil] : ServiceKey
+(fn service_key [id : Str, contract, ^check, ^config_schema = nil, ^merge_config = nil, ^bind = nil] : ServiceKey
   ($runtime/require_root_lane)
   (if (== id "") (cordis_failure ServiceContractError "service key id cannot be empty"))
   (if_not (callable? check)
@@ -506,7 +506,7 @@
   (service_key_records/.get .push key)
   key)
 
-(fn hook_key [id : Str, mode : HookMode, ^payload_schema payload_schema = nil] : HookKey
+(fn hook_key [id : Str, mode : HookMode, ^payload_schema = nil] : HookKey
   ($runtime/require_root_lane)
   (if (== id "") (cordis_failure HookDispatchError "hook key id cannot be empty"))
   (if (&& (! (absent? payload_schema)) (! (callable? payload_schema)))
@@ -3487,8 +3487,8 @@
 
 (fn loader_reconcile_staged_carry ^^private
   [loader, manifest, rows, force_ids, admitted, changed_ids,
-   ^strict strict : Bool = false, ^pending pending : Bool = false,
-   ^accept accept = nil, ^commit commit = nil]
+   ^strict : Bool = false, ^pending : Bool = false,
+   ^accept = nil, ^commit = nil]
   (var old_entries (carry_copy_map loader/entries/.get))
   (var old_order (copy_list loader/order/.get))
   (var changed (fresh_map))
@@ -3667,7 +3667,7 @@
     ($freeze (staged_changed_ids old_entries entries))))
 
 (fn loader_reconcile_staged ^^private [loader, manifest, rows, force_ids = #[], host_plugins = nil,
-  ^strict strict : Bool = false, ^pending pending : Bool = false, ^accept accept = nil, ^commit commit = nil]
+  ^strict : Bool = false, ^pending : Bool = false, ^accept = nil, ^commit = nil]
   (var admitted (if (absent? host_plugins) loader/host_plugins/.get else host_plugins))
   (var old_entries (copy_map loader/entries/.get))
   (var old_order (copy_list loader/order/.get))
@@ -3722,8 +3722,8 @@
   (loader_snapshot loader "staged" ($freeze changed)))
 
 (fn loader_reconcile_plugins ^^private [handle : Loader, manifest, plugins,
-  ^strict strict : Bool = false, ^pending pending : Bool = false, ^accept accept = nil,
-  ^commit commit = nil, ^carry carry : Bool = false, ^changed changed = #[]]
+  ^strict : Bool = false, ^pending : Bool = false, ^accept = nil,
+  ^commit = nil, ^carry : Bool = false, ^changed = #[]]
   ($runtime/require_root_lane)
   (var loader (loader_record handle))
   (if_not (== loader/state/.get "open")

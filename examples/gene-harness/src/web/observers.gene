@@ -57,7 +57,7 @@
     ^quiesce (fn [ctx, watch] (close_shared_observation watch))
     ^close (fn [ctx, watch] (close_shared_observation watch))}])
 
-(fn open_session_lifecycle [service, publish, on_event, ^channel_options channel_options = nil, ^observe observe = nil]
+(fn open_session_lifecycle [service, publish, on_event, ^channel_options = nil, ^observe = nil]
   (let ctx {^service service ^channel_options channel_options ^observe observe ^subscriptions []})
   (let owner (new_host_services ctx (session_service_specs publish on_event)
     ^observe (fn [phase name]

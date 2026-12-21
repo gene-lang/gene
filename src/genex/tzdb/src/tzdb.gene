@@ -7,7 +7,7 @@
     ($pkg/read_bytes this_pkg $"zoneinfo/${zone}")
     instant zone "2026d"))
 
-(fn resolve_local [datetime : DateTime zone : Str ^fold fold : Str = "reject"]
+(fn resolve_local [datetime : DateTime zone : Str ^fold : Str = "reject"]
   ($temporal/_tzif_resolve_local
     ($pkg/read_bytes this_pkg $"zoneinfo/${zone}")
     datetime zone "2026d" fold))

@@ -236,7 +236,7 @@
 (import $css/[css decl rule])
 
 (describe "Web component style contributions"
-  (fn board [style ^scoped scoped = nil]
+  (fn board [style ^scoped = nil]
     (let candidate {^name "board" ^slot "view" ^title "Board" ^view_state {}
       ^render (fn [ctx] (quote (div ^class_name "board_grid"))) ^style style})
     (if ($present? scoped) (candidate .put "style_scoped" scoped))

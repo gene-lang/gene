@@ -11,8 +11,8 @@
   ($json/stringify {^score score ^comments ["Check the requested lettering."]
     ^revision (if (< score 85) "Correct the lettering; preserve the subject and palette." else "")}))
 
-(fn image_fixture [workspace : Str, replies, ^config config = {}, ^extra_plugins extra_plugins = [],
-                   ^main_reply main_reply = nil]
+(fn image_fixture [workspace : Str, replies, ^config = {}, ^extra_plugins = [],
+                   ^main_reply = nil]
   (let generated ($cell [])) (let reviewed ($cell [])) (let reply_index ($cell 0))
   (let mode ($cell "ok")) (let main_model ($cell "main-image-model"))
   (let entered ($cell false))
@@ -85,8 +85,8 @@
   {^runtime runtime ^generated generated ^reviewed reviewed ^mode mode ^entered entered
    ^main_model main_model ^captured ($cell nil) ^reviewer_caps reviewer_caps ^generator_caps generator_caps})
 
-(fn evaluate_image [fixture, prompt : Str, ^options options = {}, ^round round : Str = "image-round",
-                    ^prefix prefix : Str = "", ^timeout_ms timeout_ms : Int = 20000]
+(fn evaluate_image [fixture, prompt : Str, ^options = {}, ^round : Str = "image-round",
+                    ^prefix : Str = "", ^timeout_ms : Int = 20000]
   (let parts ["(image_generate " ($to_str `(quote %prompt))])
   (map_for [key value] in options
     (parts .push ($to_str " ^" key " " ($to_str `(quote %value)))))

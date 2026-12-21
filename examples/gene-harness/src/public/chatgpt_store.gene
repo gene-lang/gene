@@ -27,7 +27,7 @@
   ($fs/set_mode ($fs/path/join directory "accounts") 448)
   directory)
 
-(fn with_store_lock [root, name : Str, operation, ^wait_ms wait_ms : Int = 5000]
+(fn with_store_lock [root, name : Str, operation, ^wait_ms : Int = 5000]
   (let directory (ensure_store root))
   (let lock (try_lock_wait ($fs/path/join directory name) wait_ms))
   (if ($absent? lock)
@@ -139,7 +139,7 @@
 (fn with_chatgpt_account [root, id : Str, operation]
   (with_chatgpt_account_checkpoint root id (fn [current checkpoint] (operation current))))
 
-(fn save_chatgpt_account [root, record, ^activate activate : Bool = true]
+(fn save_chatgpt_account [root, record, ^activate : Bool = true]
   (let id (account_id record))
   (with_chatgpt_account root id (fn [current]
     (if (== current/plan_welcome_ack true) (record .put "plan_welcome_ack" true))

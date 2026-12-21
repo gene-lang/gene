@@ -21,7 +21,7 @@
       ($fs/remove ($fs/path/join directory file)))
     ($fs/remove_dir directory)))
 
-(fn converter [command : Str, args, ^max_bytes max_bytes : Int = 262144]
+(fn converter [command : Str, args, ^max_bytes : Int = 262144]
   (let result
     (try
       (await ($os/exec_async command args... ^timeout_ms 20000 ^max_bytes max_bytes))
@@ -63,7 +63,7 @@
 
 # Extract a bounded initial context. PDF page images are always included: a
 # nonempty text layer does not imply charts or scanned regions were captured.
-(fn extract_document [root : Str, name : Str, data : Bytes, ^preview_pages preview_pages : Int = 2]
+(fn extract_document [root : Str, name : Str, data : Bytes, ^preview_pages : Int = 2]
   (if (|| (< preview_pages 0) (> preview_pages 4))
     (fail (DocumentError ^_msg "PDF preview page count must be in 0..4.")))
   (conversion root name data (fn [metadata source directory]

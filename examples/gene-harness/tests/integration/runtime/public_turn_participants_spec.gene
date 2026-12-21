@@ -9,7 +9,7 @@
 (import put_cordis_plugin row ^from "../../../src/kernel")
 (import ExecutionLimits ^from "../../../src/plugin_api")
 
-(fn notes_source [version : Str = "one", ^broken broken : Bool = false, ^delay delay : Int = 0]
+(fn notes_source [version : Str = "one", ^broken : Bool = false, ^delay : Int = 0]
   `(mod plugin
      (import Plugin PluginHost ServiceError ^from "src/plugin_api.gene")
      (fn init [descriptor]
@@ -65,7 +65,7 @@
   watcher/.join
   (round_receipt controller "default" receipt/id))
 
-(fn declaration_source [id : Str, registry : Str, definition, ^duplicate duplicate : Bool = false]
+(fn declaration_source [id : Str, registry : Str, definition, ^duplicate : Bool = false]
   `(mod plugin
      (import Plugin PluginHost ^from "src/plugin_api.gene")
      (fn init [descriptor]

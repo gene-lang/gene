@@ -102,10 +102,10 @@
       (for definition in
         [{^name "memory_search"
           ^doc "Rank this workspace's remembered notes against a short query. Returns bounded views with id, revision, key, text, provenance and score; an empty list means nothing relevant is remembered."
-          ^fn (fn [query : Str, ^limit limit = nil] (notes .MemoryHost:search query ^limit (?? limit 5)))}
+          ^fn (fn [query : Str, ^limit = nil] (notes .MemoryHost:search query ^limit (?? limit 5)))}
          {^name "memory_get"
           ^doc "Read one note by its id, optionally at an older revision. Returns nil for an unknown or forgotten note."
-          ^fn (fn [id : Str, ^revision revision = nil] (notes .MemoryHost:get id ^revision revision))}
+          ^fn (fn [id : Str, ^revision = nil] (notes .MemoryHost:get id ^revision revision))}
          {^name "memory_sources"
           ^doc "The quoted evidence behind a note: handles, source class, digest and excerpt."
           ^fn (fn [id : Str] (notes .MemoryHost:sources id))}]
@@ -137,13 +137,13 @@
       # cannot call them.
       (for definition in
         [{^name "memory_ui_pin" ^doc "Pin or unpin a note from the memory view."
-          ^fn (fn [^id id : Str ^pinned pinned : Bool] (notes .MemoryHost:pin id pinned))}
+          ^fn (fn [^id : Str ^pinned : Bool] (notes .MemoryHost:pin id pinned))}
          {^name "memory_ui_forget" ^doc "Forget a note from the memory view."
-          ^fn (fn [^id id : Str] (notes .MemoryHost:forget id))}
+          ^fn (fn [^id : Str] (notes .MemoryHost:forget id))}
          {^name "memory_ui_correct" ^doc "Correct a note's text from the memory view."
-          ^fn (fn [^id id : Str ^revision revision : Int ^text text : Str] (notes .MemoryHost:correct id text revision))}
+          ^fn (fn [^id : Str ^revision : Int ^text : Str] (notes .MemoryHost:correct id text revision))}
          {^name "memory_ui_merge" ^doc "Fold one note's evidence into another and forget it."
-          ^fn (fn [^keep keep : Str ^drop drop : Str] (notes .MemoryHost:merge keep drop))}]
+          ^fn (fn [^keep : Str ^drop : Str] (notes .MemoryHost:merge keep drop))}]
         (host .PluginHost:contribute "ui_actions" definition))
       (host .PluginHost:contribute "web_components"
         {^name "memory" ^slot "view" ^title "Memory"

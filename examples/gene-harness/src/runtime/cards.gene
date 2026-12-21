@@ -220,7 +220,7 @@
   (try (bounded_card_view tree "live")
     catch WebComponentError (card_fail "card_failed" $"view: ${$err/.message}")))
 
-(fn public_card [card, ^transient transient : Bool = false]
+(fn public_card [card, ^transient : Bool = false]
   {^id card/id ^title card/title ^kind card/kind
    ^definition_revision card/definition_revision ^revision card/revision
    ^round card/round ^placement_round card/placement_round ^turn card/turn
@@ -382,7 +382,7 @@
   (record_core_state runtime/events "session" session "card/action" "card_actions" meta))
 
 # The public record plus the action generation a page sends with its clicks.
-(fn shown_card [runtime, session : Str, card, ^transient transient : Bool = false]
+(fn shown_card [runtime, session : Str, card, ^transient : Bool = false]
   (let shown (public_card ^transient transient card))
   (shown .put "action_generation" (/generation (action_meta runtime session)))
   shown)
@@ -655,7 +655,7 @@
 # --- Response bindings ----------------------------------------------------------
 
 (fn card_bindings [runtime, session : Str, round : Str, turn : Int]
-  {^card_at (fn [line : Int, id, tree = nil, ^title title = nil, ^state state = nil, ^view view = nil, ^update update = nil]
+  {^card_at (fn [line : Int, id, tree = nil, ^title = nil, ^state = nil, ^view = nil, ^update = nil]
       (try
         (define_card runtime session round turn id
           {^title title ^tree tree ^state state ^view view ^update update})
@@ -665,7 +665,7 @@
       (fail (OutcomeError ^_msg "call card directly as (card \"id\" ^title \"...\" ...) so its functions are kept as source")))
    # Plugin functions reach this through plugin_api show_card and the turn
    # context; their ^view and ^update arrive already quoted.
-   ^card_from_plugin (fn [id, tree = nil, ^title title = nil, ^state state = nil, ^view view = nil, ^update update = nil]
+   ^card_from_plugin (fn [id, tree = nil, ^title = nil, ^state = nil, ^view = nil, ^update = nil]
       (define_card runtime session round turn id
         {^title title ^tree tree ^state state ^view view ^update update}))
    ^card_update (fn [id, state] (update_card_state runtime session round id state))

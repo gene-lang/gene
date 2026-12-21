@@ -16,12 +16,12 @@
 (import restore_plugin revert_entry revert_plugin set_plugin_enabled
   ^from "../../../src/storage/workspace_repair")
 
-(fn profile [^builtin builtin : Bool = false]
+(fn profile [^builtin : Bool = false]
   (let plugins [(plugin_admin) (core_commands) (provider_offline)])
   (if builtin (plugins .push (Plugin ^id "probe" ^activate (fn [host] nil))))
   (Profile ^name "source-test" ^plugins plugins ^provider "offline"))
 
-(fn source [id : Str, version : Int, ^bad_init bad_init : Bool = false, ^bad_activation bad_activation : Bool = false]
+(fn source [id : Str, version : Int, ^bad_init : Bool = false, ^bad_activation : Bool = false]
   `(mod plugin
      (import Plugin ^from "src/plugin_api.gene")
      (fn version [] %version)
@@ -30,7 +30,7 @@
        (Plugin ^id %id ^activate (fn [host]
          (if %bad_activation (fail (Error ^_msg "activation failure"))))))))
 
-(fn statement [id : Str, version : Int, ^replace replace : Bool = false]
+(fn statement [id : Str, version : Int, ^replace : Bool = false]
   ($to_str "(register_plugin \"" id "\" (quote " (source id version) ")"
     (if replace " ^^replace" else "") ")"))
 

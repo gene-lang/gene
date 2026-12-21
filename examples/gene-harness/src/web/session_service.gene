@@ -159,7 +159,7 @@
   (contribution/value/save config expected)
   (model_configuration service))
 
-(fn model_login [service, action : Str, value : Str, ^account account = nil]
+(fn model_login [service, action : Str, value : Str, ^account = nil]
   (let contribution (row service/runtime/h "seams" "models/catalog"))
   (if ($absent? contribution)
     (fail (ServiceError ^code "unavailable" ^_msg "The Models contribution is disabled or unavailable.")))
@@ -169,7 +169,7 @@
     when "cancel" (contribution/value/cancel_login value)
     else (fail (ServiceError ^code "invalid_request" ^_msg "Unknown sign-in action."))))
 
-(fn model_accounts [service, ^action action = nil, ^id id = nil]
+(fn model_accounts [service, ^action = nil, ^id = nil]
   (let contribution (row service/runtime/h "seams" "models/catalog"))
   (if ($absent? contribution)
     (fail (ServiceError ^code "unavailable" ^_msg "The Models contribution is disabled or unavailable.")))
@@ -207,7 +207,7 @@
   (let state (contribution/value/set_default selection expected))
   {^^ok ^revision state/id ^digest state/digest ^default state/default})
 
-(fn public_session [service, record, ^rounds rounds = nil]
+(fn public_session [service, record, ^rounds = nil]
   (let copy ($thaw ($freeze record)))
   (copy .put "slack_available" (&& ($present? service/runtime/services/values/channels) (sharing_available? service/runtime)))
   (copy .put "revision" ($to_str (?? record/revision 0)))
@@ -244,7 +244,7 @@
     (fail (RoundError ^code "unavailable" ^_msg "Slack is unavailable in recovery mode.")))
   (public_session service (share_session service/runtime/services/values/channels id revision)))
 
-(fn publish_message [service, kind : Str, session : Str, data, ^reason reason = nil]
+(fn publish_message [service, kind : Str, session : Str, data, ^reason = nil]
   (let publisher service/publisher/.get)
   (if ($present? publisher)
     (let message {^type kind ^session session ^data data})
@@ -536,7 +536,7 @@
     (log_refresh_redactions)
     catch Error nil))
 
-(fn open_session_service [^workspace workspace : Str = "", ^offline offline : Bool = false, ^profile supplied_profile = nil, ^ownership ownership = nil, ^managed managed : Bool = false, ^channel_options channel_options = nil, ^service_event service_event = nil, ^launch launch = nil]
+(fn open_session_service [^workspace : Str = "", ^offline : Bool = false, ^profile:supplied_profile = nil, ^ownership = nil, ^managed : Bool = false, ^channel_options = nil, ^service_event = nil, ^launch = nil]
   (let canonical (prepare_workspace_root ^root workspace))
   (let profile (workspace_profile ^base supplied_profile ^offline offline ^models_root launch/root canonical))
   (let runtime
@@ -607,7 +607,7 @@
   (result .put "revision" ($to_str (?? record/revision 0)))
   result)
 
-(fn list_sessions [service, ^after after : Str = "", ^limit limit : Int = 100, ^kind kind = nil, ^status status = nil, ^attention attention = nil, ^trigger trigger = nil, ^q q : Str = "", ^since since : Str = "", ^until until : Str = ""]
+(fn list_sessions [service, ^after : Str = "", ^limit : Int = 100, ^kind = nil, ^status = nil, ^attention = nil, ^trigger = nil, ^q : Str = "", ^since : Str = "", ^until : Str = ""]
   (let results [])
   (let slack_available (&& ($present? service/runtime/services/values/channels) (sharing_available? service/runtime)))
   (for record in (session_records ^kind kind ^status status ^attention attention ^trigger trigger ^q q ^since since ^until until service/runtime/sessions)
@@ -623,7 +623,7 @@
     (results .push shown))
   {^sessions results ^needs_attention ($map (session_records ^^attention service/runtime/sessions) public_session_index) ^next ""})
 
-(fn create_session [service, ^title title : Str = "New conversation"]
+(fn create_session [service, ^title : Str = "New conversation"]
   (let record (create_record ^title title service/runtime/sessions))
   (public_session service record))
 
@@ -656,7 +656,7 @@
   (if record/attention (update_session service/runtime/sessions id {^!attention}))
   {^^ok})
 
-(fn remove_session [service, id : Str, revision : Int, ^memory memory : Str = "keep"]
+(fn remove_session [service, id : Str, revision : Int, ^memory : Str = "keep"]
   (if_not (["keep" "forget"] .contains? memory)
     (fail (RoundError ^code "invalid_request" ^_msg "memory must be keep or forget")))
   (require_record service/runtime/sessions id)
@@ -674,7 +674,7 @@
   (if_not (delete_session ^^explicit ^revision revision service/runtime/sessions id) (busy))
   (if ($present? learned) {^deleted ids ^memory learned} else {^deleted ids}))
 
-(fn submit [service, session : Str, request_id : Str, sequence : Int, text : Str, ^media media = [], ^card card = nil, ^model_settings model_settings = nil]
+(fn submit [service, session : Str, request_id : Str, sequence : Int, text : Str, ^media = [], ^card = nil, ^model_settings = nil]
   (if_not (== ($head media) List)
     (fail (RoundError ^code "invalid_request" ^_msg "Attachments must be a list of media IDs.")))
   # A card send is always a chat message, never a slash command.
@@ -686,7 +686,7 @@
   (if (== parsed/kind "command")
     (submit_command service/runtime/services/values/commands session text)
     else (submit_round ^model_settings model_settings ^media media service/runtime/services/values/controller session request_id sequence parsed/text)))
-(fn command [service, session : Str, text : Str, ^request_id request_id : Str = "", ^sequence sequence = nil, ^expected expected = nil, ^card card = nil]
+(fn command [service, session : Str, text : Str, ^request_id : Str = "", ^sequence = nil, ^expected = nil, ^card = nil]
   (if ($absent? card)
     (return (submit_command ^request_id request_id ^sequence sequence ^expected expected service/runtime/services/values/commands session text)))
   # A card's command button names the card revisions behind the clicked tree.
@@ -789,7 +789,7 @@
   (if ($absent? result)
     (fail (RoundError ^code "not_found" ^_msg "Round receipt is not retained.")))
   (public_round service session result))
-(fn answer [service, session : Str, batch_id : Str, values, ^dismiss dismiss : Bool = false]
+(fn answer [service, session : Str, batch_id : Str, values, ^dismiss : Bool = false]
   (answer_round ^dismiss dismiss ^^operator_input service/runtime/services/values/controller session batch_id values))
 (fn cancel [service, session : Str, id : Str]
   (cancel_round service/runtime/services/values/controller session id))
@@ -811,7 +811,7 @@
    ^round_id data/round ^turn data/turn ^role "assistant" ^kind "delegation"
    ^phase "delegation" ^order data/queued_at_ms ^text "" ^delegation data ^^durable})
 
-(fn snapshot [service, id : Str, ^after after : Int = -1, ^before before : Int = -1, ^safe safe : Bool = false, ^console console : Bool = true]
+(fn snapshot [service, id : Str, ^after : Int = -1, ^before : Int = -1, ^safe : Bool = false, ^console : Bool = true]
   (let metadata (require_record service/runtime/sessions id))
   (let loaded (load_session service/runtime/sessions id))
   (let records [])
@@ -1003,7 +1003,7 @@
     (components .push item))
   components)
 
-(fn host_status [service, ^session session : Str = "", ^safe safe : Bool = false]
+(fn host_status [service, ^session : Str = "", ^safe : Bool = false]
   (let lease (acquire_snapshot ^label "web/status" service/runtime/h/snapshots))
   (try
     ($runtime/with_context
@@ -1018,7 +1018,7 @@
     (let current service/revision/.load)
     (if (service/revision .compare_exchange current (+ current 1)) (return current))))
 
-(fn host_status_in_snapshot [service, session : Str, ^safe safe : Bool = false]
+(fn host_status_in_snapshot [service, session : Str, ^safe : Bool = false]
   # Capture freshness before callbacks can park. A render begun before a state
   # change must not be stamped with the revision current at its completion.
   (let composition (current_snapshot service/runtime/h/snapshots))
@@ -1086,23 +1086,23 @@
   (message command_receipt [id : Str] : Any
     @doc "The durable receipt of one operator command."
     (operator_receipt self self/id id))
-  (message transcript [^after after : Int = -1, ^before before : Int = -1] : Any
+  (message transcript [^after : Int = -1, ^before : Int = -1] : Any
     @doc "The same records the operator sees, including commands and REPL activity. Page with after and before."
     (snapshot ^after after ^before before self/workspace/service/.get self/id))
-  (message rename [title : Str, ^revision revision = nil] : Any
+  (message rename [title : Str, ^revision = nil] : Any
     @doc "Rename the session immediately. Uses the current revision unless one is given."
     (edit_session self self/id {^title title}
       (?? revision (?? (/revision (require_record self/runtime/sessions self/id)) 0))))
-  (message edit [changes, ^revision revision = nil] : Any
+  (message edit [changes, ^revision = nil] : Any
     @doc "Change title or pinned immediately. Uses the current revision unless one is given."
     (edit_session self self/id changes
       (?? revision (?? (/revision (require_record self/runtime/sessions self/id)) 0))))
-  (message delete [^revision revision = nil, ^memory memory = "keep"] : Any
+  (message delete [^revision = nil, ^memory = "keep"] : Any
     @doc "Delete this session and its children immediately. Fails with busy while work is running. `^memory` is \"keep\" (default: notes learned here stay, with their quoted evidence) or \"forget\" (withdraw them first); the result reports the choice."
     (remove_session ^memory memory self self/id
       (?? revision (?? (/revision (require_record self/runtime/sessions self/id)) 0))))
-  (message submit [text : Str, ^request_id request_id = nil, ^sequence sequence = nil, ^media media = [],
-                   ^model_settings model_settings = nil] : Any
+  (message submit [text : Str, ^request_id = nil, ^sequence = nil, ^media = [],
+                   ^model_settings = nil] : Any
     @doc "Submit text like the operator's composer: a model round, or a command when it starts with a slash. Returns the admission receipt; work continues after it. This is not delegation and has none of its budget or parent ownership."
     (submit ^media media ^model_settings model_settings self self/id
       (?? request_id $"gene-${($crypto/random_hex 16)}")
@@ -1111,14 +1111,14 @@
   (message command [text : Str] : Any
     @doc "Run one operator command such as /help in this session. Returns its record; work may continue after it."
     (command self self/id text))
-  (message cancel [^round round_id = nil] : Any
+  (message cancel [^round:round_id = nil] : Any
     @doc "Cancel a round, by default the current one."
     (let loaded (load_session self/runtime/sessions self/id))
     (cancel self self/id (?? round_id (/id loaded/round/.get))))
   (message cancel_command [id : Str] : Any
     @doc "Cancel a running operator command."
     (cancel_operator_command self self/id id))
-  (message answer [batch : Str, values, ^dismiss dismiss : Bool = false] : Any
+  (message answer [batch : Str, values, ^dismiss : Bool = false] : Any
     @doc "Answer or dismiss a pending question batch."
     (answer ^dismiss dismiss self self/id batch values))
   (message model [] : Any
@@ -1183,7 +1183,7 @@
   (message workspace [id : Str] : Any
     @doc "Inspect one workspace with startup diagnostics. Needs the manager host."
     (manager_inspect (require_live_manager self) id))
-  (message control [operation : Str, values = {}, ^confirmed confirmed : Bool = false] : Any
+  (message control [operation : Str, values = {}, ^confirmed : Bool = false] : Any
     @doc "Run a manager operation such as start, stop, restart, create, port, rename, archive or restore. Needs the manager host."
     (manager_operation ^confirmed confirmed (require_live_manager self) operation values))
   (message models [] : Any
@@ -1201,22 +1201,22 @@
   (message set_default_model [selection, expected : Str] : Any
     @doc "Save the shared default model immediately. A stale digest fails with a revision conflict."
     (set_model_default self selection expected))
-  (message settings [^group group : Str = ""] : Any
+  (message settings [^group : Str = ""] : Any
     @doc "Shared setting defaults in the manager root's settings.gene: each shared-capable setting's value, default and source, with that file's digest. Works without a running manager."
     (list_shared_settings ^group group self/runtime))
   (message setting [key : Str] : Any
     @doc "One shared setting default."
     (read_shared_setting self/runtime key))
-  (message set_setting [key : Str, value, ^expected expected : Str = ""] : Any
+  (message set_setting [key : Str, value, ^expected : Str = ""] : Any
     @doc "Save a shared setting default for every workspace without its own override. Running hosts use it from their next applicable round. A stale digest fails with a revision conflict."
     (set_shared_setting ^expected expected self/runtime key value))
-  (message set_settings [changes, ^reset reset = [], ^expected expected : Str = ""] : Any
+  (message set_settings [changes, ^reset = [], ^expected : Str = ""] : Any
     @doc "Save and reset several shared setting defaults in one locked write to settings.gene. Keys without shared scope, including model defaults, are refused before writing."
     (commit_shared ^set changes ^reset reset ^expected expected self/runtime))
-  (message reset_setting [key : Str, ^expected expected : Str = ""] : Any
+  (message reset_setting [key : Str, ^expected : Str = ""] : Any
     @doc "Remove a shared setting default so workspaces without an override use the definition default."
     (reset_shared_setting ^expected expected self/runtime key))
-  (message connect [provider : Str, ^account account = nil] : Any
+  (message connect [provider : Str, ^account = nil] : Any
     @doc "Start sign-in for a provider. Returns an attempt with its id and browser URL; read login_status for progress."
     (model_login ^account account self "connect" provider))
   (message login_status [id : Str] : Any
@@ -1235,9 +1235,9 @@
 (type HarnessWorkspace ^props {^runtime Any ^service Any ^root Str ^state_root Str ^h Any ^workspace Any ^profile Any
   ^logs Any?
                                ^events Any ^sessions Any ^services Any ^manager Any}
-  (message sessions [^q q : Str = "", ^kind kind = nil, ^status status = nil, ^attention attention = nil,
-                     ^trigger trigger = nil, ^since since : Str = "", ^until until : Str = "",
-                     ^after after : Str = "", ^limit limit : Int = 100] : Any
+  (message sessions [^q : Str = "", ^kind = nil, ^status = nil, ^attention = nil,
+                     ^trigger = nil, ^since : Str = "", ^until : Str = "",
+                     ^after : Str = "", ^limit : Int = 100] : Any
     @doc "Find sessions. Returns their records, those needing attention, and a next cursor."
     (list_sessions ^q q ^kind kind ^status status ^attention attention ^trigger trigger
       ^since since ^until until ^after after ^limit limit self))
@@ -1245,7 +1245,7 @@
     @doc "One session by id."
     (require_record self/sessions id)
     (HarnessSession ^id id ^runtime self/runtime ^workspace self))
-  (message create_session [^title title : Str = "New conversation"] : HarnessSession
+  (message create_session [^title : Str = "New conversation"] : HarnessSession
     @doc "Create a conversation immediately."
     (let created (create_session ^title title self))
     (HarnessSession ^id created/id ^runtime self/runtime ^workspace self))
@@ -1261,7 +1261,7 @@
   (message revision [] : Int
     @doc "The composition revision the caller is reading. Session metadata and configuration have their own revisions."
     (/id (current_snapshot self/h/snapshots)))
-  (message plugins [^q q : Str = "", ^state state : Str = ""] : Any
+  (message plugins [^q : Str = "", ^state : Str = ""] : Any
     @doc "The plugin catalog: declared and observed contributions, state, errors and diagnostics for every plugin, including disabled and failed ones."
     (plugin_catalog ^query q ^state state self/runtime))
   (message plugin [id : Str] : Any
@@ -1287,7 +1287,7 @@
   (message plugin_plan_result [id : Str] : Any
     @doc "The durable result of a plan."
     (plan_result self/runtime id))
-  (message plugin_history [id : Str = "", ^limit limit : Int = 50, ^before before = nil] : Any
+  (message plugin_history [id : Str = "", ^limit : Int = 50, ^before = nil] : Any
     @doc "Retained composition revisions, optionally for one plugin."
     (plugin_history_catalog ^limit limit ^before before self/runtime id))
   (message revert_plugin [id : Str, revision : Int, expected : Int] : Any
@@ -1296,7 +1296,7 @@
   (message pin_plugin_history [revision : Int, pinned : Bool] : Any
     @doc "Pin or unpin a retained composition revision."
     (pin_history self/workspace/store self/workspace/history_head/.get revision pinned))
-  (message search_sessions [query : Str, ^limit limit : Int = 50] : Any
+  (message search_sessions [query : Str, ^limit : Int = 50] : Any
     @doc "Search session titles and transcripts."
     (search_sessions ^limit limit self/sessions query))
   # Trigger methods call the triggers plugin's published functions, the same
@@ -1313,7 +1313,7 @@
   (message delete_trigger [id : Str] : Any
     @doc "Delete a trigger immediately."
     ((feature_function self/runtime "delete_trigger") id))
-  (message trigger_occurrences [^trigger trigger = nil] : Any
+  (message trigger_occurrences [^trigger = nil] : Any
     @doc "Trigger occurrences and their outcomes, optionally for one trigger."
     ((feature_function self/runtime "trigger_occurrences") ^trigger trigger))
   (message notifications [] : Any
@@ -1377,19 +1377,19 @@
   (message metadata [] : Any
     @doc "This workspace's stored metadata: port and role."
     (read_workspace_settings self/root))
-  (message update_metadata [changes, ^expected expected : Str = ""] : Any
+  (message update_metadata [changes, ^expected : Str = ""] : Any
     @doc "Change this workspace's stored metadata immediately. A stale digest fails with a revision conflict."
     (update_workspace_settings ^expected expected self/root changes))
-  (message settings [^group group : Str = ""] : Any
+  (message settings [^group : Str = ""] : Any
     @doc "Every setting's definition, value, default and source, with the config digest. Source is launch, workspace or default."
     (list_settings ^group group self/runtime))
   (message setting [key : Str] : Any
     @doc "One setting's definition, value, default and source."
     (read_setting self/runtime key))
-  (message set_setting [key : Str, value, ^expected expected : Str = ""] : Any
+  (message set_setting [key : Str, value, ^expected : Str = ""] : Any
     @doc "Save a workspace setting immediately. Its applies field says whether it takes effect at once, from the next round or after a restart. A stale digest fails with a revision conflict."
     (set_setting ^expected expected self/runtime key value))
-  (message set_settings [changes, ^reset reset = [], ^expected expected : Str = ""] : Any
+  (message set_settings [changes, ^reset = [], ^expected : Str = ""] : Any
     @doc "Save several workspace settings and reset others in one write to config.gene. One invalid value or a stale digest saves nothing. Returns the settings and the new digest."
     (set_settings ^reset reset ^expected expected self/runtime changes))
   (message model_selection [] : Any
@@ -1398,23 +1398,23 @@
   (message settings_groups [] : Any
     @doc "The Settings sidebar: every setting group plus contributed settings_groups rows with their label, order, doc and section, in display order."
     (list_settings_groups self/runtime))
-  (message setting_choices [key : Str, ^values values = {}, ^scope scope : Str = "workspace"] : Any
+  (message setting_choices [key : Str, ^values = {}, ^scope : Str = "workspace"] : Any
     @doc "The options a setting's choice source offers for the scope's current values with any draft values laid over them, whether they are complete or closed, and why any are unavailable. Reads cached catalogs only."
     (setting_choices ^drafts values ^scope scope self/runtime (require_definition self/runtime key)))
   (message keyboard [] : Any
     @doc "Every keyboard action with its binding, default, source, context, conflicts and owning plugin, with the config digest."
     (keyboard_state self/runtime))
-  (message bind_key [id : Str, chord : Str, ^expected expected : Str = ""] : Any
+  (message bind_key [id : Str, chord : Str, ^expected : Str = ""] : Any
     @doc "Bind an action to a chord such as Ctrl+Shift+KeyK, using event codes. Connected browsers pick it up at once. The binding is kept if the owning plugin is disabled. A stale digest fails with a revision conflict."
     (let state (bind_key ^expected expected self/runtime id chord))
     (announce_keyboard self)
     state)
-  (message clear_key [id : Str, ^expected expected : Str = ""] : Any
+  (message clear_key [id : Str, ^expected : Str = ""] : Any
     @doc "Leave an action with no binding. A stale digest fails with a revision conflict."
     (let state (clear_key ^expected expected self/runtime id))
     (announce_keyboard self)
     state)
-  (message restore_key [id : Str, ^expected expected : Str = ""] : Any
+  (message restore_key [id : Str, ^expected : Str = ""] : Any
     @doc "Restore an action's default binding. A stale digest fails with a revision conflict."
     (let state (restore_key ^expected expected self/runtime id))
     (announce_keyboard self)
@@ -1422,26 +1422,26 @@
   (message clients [] : Any
     @doc "Connected browser tabs: client id, watched session and whether each is in safe mode."
     (connected_clients self/service/.get))
-  (message client_request [client : Str, operation : Str, args = {}, ^timeout_ms timeout_ms : Int = 5000] : Any
+  (message client_request [client : Str, operation : Str, args = {}, ^timeout_ms : Int = 5000] : Any
     @doc "Ask one connected browser tab to run a client operation and wait for its reply. Fails with unavailable when the tab is absent or does not answer in time."
     (client_request ^timeout_ms timeout_ms self/service/.get client operation args))
   (message client_view [client : Str] : Any
     @doc "Read one tab's selected view and presentation. This reads tab state only and changes no workspace default."
     (client_request self/service/.get client "view/state" {}))
-  (message navigate_client [client : Str, view : Str, ^presentation presentation : Str = ""] : Any
+  (message navigate_client [client : Str, view : Str, ^presentation : Str = ""] : Any
     @doc "Switch one tab to a view. This changes that tab only, not workspace defaults."
     (client_request self/service/.get client "view/navigate" {^view view ^presentation presentation}))
   (message invoke_client_action [client : Str, id : Str] : Any
     @doc "Run a keyboard action's operation in one tab, with no keypress."
     (client_request self/service/.get client "action/invoke" {^id id}))
-  (message reset_setting [key : Str, ^expected expected : Str = ""] : Any
+  (message reset_setting [key : Str, ^expected : Str = ""] : Any
     @doc "Remove a workspace override so the setting inherits its shared value or default. A stale digest fails with a revision conflict."
     (reset_setting ^expected expected self/runtime key))
-  (message stop [^session session : Str = "", ^confirm confirm : Bool = false] : Any
+  (message stop [^session : Str = "", ^confirm : Bool = false] : Any
     @doc "Stop this host. Other running sessions need confirm."
     (request_stop self/services/values/controller session 0 confirm)
     {^^ok})
-  (message restart [^session session : Str = "", ^confirm confirm : Bool = false] : Any
+  (message restart [^session : Str = "", ^confirm : Bool = false] : Any
     @doc "Restart this host under its supervisor. Other running sessions need confirm."
     (request_stop self/services/values/controller session 75 confirm)
     {^^ok}))
@@ -1457,7 +1457,7 @@
 
 # One request to one browser tab, over the push socket. The reply arrives on an
 # authenticated route. All tabs see the frame and only the named one answers.
-(fn client_request [service, client : Str, operation : Str, args, ^timeout_ms timeout_ms : Int = 5000]
+(fn client_request [service, client : Str, operation : Str, args, ^timeout_ms : Int = 5000]
   (let present ($filter (connected_clients service) (fn [peer] (== peer/client_id client))))
   (if present/.empty?
     (fail (ServiceError ^code "unavailable" ^_msg $"Browser client ${client} is not connected.")))
@@ -1515,7 +1515,7 @@
     ^service live))
   (let workspace (HarnessWorkspace ^runtime runtime ^root runtime/root ^state_root runtime/state_root
     ^service ($cell nil) ^h runtime/h ^workspace runtime/workspace ^profile runtime/profile
-    ^logs (fn [^type type : Str = "", ^target target = nil, ^limit limit : Int = 50] : Any
+    ^logs (fn [^type : Str = "", ^target = nil, ^limit : Int = 50] : Any
       (log_recent ^type type ^target target ^limit limit))
     ^events runtime/events ^sessions runtime/sessions ^services runtime/services ^manager manager))
   (let objects {^workspace workspace ^manager manager

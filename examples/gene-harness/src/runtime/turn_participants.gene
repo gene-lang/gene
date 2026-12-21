@@ -33,12 +33,12 @@
       (fail (participant_failure name phase "phase_reentered" "Callback already entered in this phase.")))
     (callback context state value)))
 
-(fn participant_failure [name : Str, phase : Str, code : Str, message : Str, ^cause cause = nil]
+(fn participant_failure [name : Str, phase : Str, code : Str, message : Str, ^cause = nil]
   (ParticipantFailure ^participant name ^phase phase ^code code ^_cause cause
     ^_msg $"Turn participant ${name} failed in ${phase}: ${message}"))
 
 (fn new_turn_transaction [context, participants,
-  ^limits limits = {^timeout_ms 600000 ^max_memory_mb 1024}, ^scope scope = nil, ^on_failure on_failure = nil]
+  ^limits = {^timeout_ms 600000 ^max_memory_mb 1024}, ^scope = nil, ^on_failure = nil]
   (let names {})
   (let selected [])
   (for participant in participants
@@ -65,7 +65,7 @@
     ^started ($cell false) ^closed ($cell false) ^failed ($cell false)
     ^last_phase ($cell -1) ^limits limits ^finishing ($cell false) ^scope scope ^on_failure on_failure))
 
-(fn fail_turn_participant [transaction, name : Str, phase : Str, code : Str, message : Str, ^cause cause = nil]
+(fn fail_turn_participant [transaction, name : Str, phase : Str, code : Str, message : Str, ^cause = nil]
   (let failure (participant_failure name phase code message ^cause cause))
   # Result admission can fail after callback dispatch has completed. It owns
   # the same transaction failure and reporting path as a callback failure.

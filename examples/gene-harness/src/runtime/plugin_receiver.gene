@@ -6,7 +6,7 @@
 
 (var records ^^private (new_handle_table))
 
-(fn host_record [token, ^required required : Bool = true]
+(fn host_record [token, ^required : Bool = true]
   (let found (lookup_handle records token))
   (if (&& required ($absent? found))
     (fail (ServiceError ^code "unavailable" ^_msg "This plugin activation has retired.")))
@@ -84,14 +84,14 @@
       (let record (host_record self/token))
       (record/host .PluginHost:subscribe_log selector (fn [logged]
         (handler ($freeze_shallow logged)))))
-    (message log [type : Str, message : Str, ^level level : Str = "info", ^data data = nil, ^event event = nil] : Nil
+    (message log [type : Str, message : Str, ^level : Str = "info", ^data = nil, ^event = nil] : Nil
       (let host (delegate self))
       (host .PluginHost:log type message ^level level ^data data ^event event))
     (message emit_event [name : Str, payload] : Any
       (let host (delegate self)) (host .PluginHost:emit_event name payload))
-    (message state [^session session = nil] : Any
+    (message state [^session = nil] : Any
       (let host (delegate self)) (host .PluginHost:state ^session session))
-    (message update_state [value, ^session session = nil] : Any
+    (message update_state [value, ^session = nil] : Any
       (let host (delegate self)) (host .PluginHost:update_state value ^session session))
     (message put_record [kind : Str, key : Str, value] : Any
       (let host (delegate self)) (host .PluginHost:put_record kind key (freeze_turn_data value)))
@@ -101,7 +101,7 @@
       (let host (delegate self)) (host .PluginHost:record kind key))
     (message records [kind : Str] : Any
       (let host (delegate self)) (host .PluginHost:records kind))
-    (message service [name : Str, body, ^slot slot = nil, ^quiesce quiesce = nil] : Str
+    (message service [name : Str, body, ^slot = nil, ^quiesce = nil] : Str
       (let host (delegate self)) (host .PluginHost:service name body ^slot slot ^quiesce quiesce))
     (message notify [message] : Any
       (let host (delegate self)) (host .PluginHost:notify message))

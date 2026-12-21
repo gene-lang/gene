@@ -135,8 +135,8 @@
     (slack_error "invalid_request" "Choose mrkdwn or markdown for Slack rendering."))
   surface)
 
-(fn render_reply [text : Str, reference : Str, ^surface surface : Str = "mrkdwn",
-                  ^max_bytes maximum : Int = 3000]
+(fn render_reply [text : Str, reference : Str, ^surface : Str = "mrkdwn",
+                  ^max_bytes:maximum : Int = 3000]
   (check_surface surface)
   (if (|| (< maximum 256) (> maximum 3000))
     (slack_error "invalid_request" "Slack part bounds must be 256–3000 bytes."))

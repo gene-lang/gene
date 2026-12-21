@@ -11,7 +11,7 @@
   {^providers {^identity {^connection {^state "ready" ^billing billing ^account account}
     ^models [{^id "model" ^window 128000 ^input ["text"] ^efforts ["low"] ^default_effort "low"}]}}})
 
-(fn identity_provider [send, ^credential credential = nil]
+(fn identity_provider [send, ^credential = nil]
   (Plugin ^id "identity_provider" ^provides [["providers" "identity"]]
     ^activate (fn [host]
       (host .PluginHost:contribute "providers"

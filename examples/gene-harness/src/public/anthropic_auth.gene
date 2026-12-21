@@ -8,7 +8,7 @@
 (fn auth_env [name : Str, environment]
   (if ($present? environment) (environment .get name) else ($os/env? name)))
 
-(fn anthropic_auth_source [^environment environment = nil]
+(fn anthropic_auth_source [^environment = nil]
   (if ($present? (nonempty (auth_env "ANTHROPIC_API_KEY" environment)))
     (return {^kind "api_key" ^label "Anthropic · ANTHROPIC_API_KEY" ^credential {^env "ANTHROPIC_API_KEY"}}))
   (let command (?? (nonempty (auth_env "GENE_HARNESS_ANT_COMMAND" environment)) "ant"))
@@ -21,7 +21,7 @@
   {^kind "ant" ^label "Anthropic · ant Console OAuth" ^credential {^command args}
    ^command command ^profile profile})
 
-(fn anthropic_headers [source, ^timeout_ms timeout_ms : Int = 5000, ^environment environment = nil]
+(fn anthropic_headers [source, ^timeout_ms : Int = 5000, ^environment = nil]
   (let secret (resolve_credential ^timeout_ms timeout_ms ^environment environment source/credential))
   (if (&& (== source/kind "api_key") ($str/starts_with? secret "sk-ant-oat"))
     (fail (ProviderError ^_msg "ANTHROPIC_API_KEY must be an API key, not a Claude subscription token")))

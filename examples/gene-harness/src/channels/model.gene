@@ -16,7 +16,7 @@
   ($regex/replace #"\[\d+\.user\]\n" text ""))
 (fn key [parts] ($crypto/sha256 ($serde/write_data parts)))
 
-(fn required_text [value, label : Str, ^max_bytes maximum : Int = 256] : Str
+(fn required_text [value, label : Str, ^max_bytes:maximum : Int = 256] : Str
   (if (|| (!= ($head value) Str) (== value "") (> value/.byte_size maximum))
     (channel_error "invalid_request" ($to_str "Invalid channel " label ".")))
   value)

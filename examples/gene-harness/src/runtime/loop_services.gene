@@ -84,7 +84,7 @@
     ^recover nil ^quiesce (fn [ctx, value] (close_bindings ctx))
     ^close (fn [ctx, value] (close_bindings ctx))}])
 
-(fn open_loop_services [runtime, ^channel_options channel_options = nil, ^observe observe = nil]
+(fn open_loop_services [runtime, ^channel_options = nil, ^observe = nil]
   (let ctx {^runtime runtime ^services nil ^channel_options channel_options
     ^controller_closed false ^bindings_closed false ^docs_corpus nil})
   (let owner (new_host_services ctx (loop_service_specs) ^values runtime/services/values

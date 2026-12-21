@@ -7,7 +7,7 @@
 (import append_core_event events_for flush_event_store ^from "./state")
 (import load_part ^from "../agents/model_recording")
 
-(fn record_image_usage [state, purpose : Str, call_id, usage, ^attempt attempt = nil]
+(fn record_image_usage [state, purpose : Str, call_id, usage, ^attempt = nil]
   (for item in state/usage
     (if (== item/call_id call_id)
       (if ($present? usage) (item .put "usage" (image_usage usage)))

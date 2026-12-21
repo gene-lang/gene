@@ -34,7 +34,7 @@
   (close_round_controller harness/controller)
   (close_runtime harness/runtime))
 
-(fn wait_until [check, ^ms ms : Int = 5000]
+(fn wait_until [check, ^ms : Int = 5000]
   (var waited 0)
   (while (&& (! (check)) (< waited ms)) ($sleep 20) (set waited (+ waited 20)))
   (check))

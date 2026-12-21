@@ -159,7 +159,7 @@
           ^fn (fn [id : Str] (manager .WorkspaceHost:inspect id))}
          {^name "workspace_create"
           ^doc "Create an empty workspace named NAME under the workspaces directory. Does not start it."
-          ^fn (fn [name : Str, ^port port = nil]
+          ^fn (fn [name : Str, ^port = nil]
             (manager .WorkspaceHost:operation "create" {^name name ^port port}))}
          {^name "workspace_start" ^doc "Start a workspace by name, or use its already running host."
           ^fn (fn [id : Str] (manager .WorkspaceHost:operation "start" {^id id}))}
@@ -186,9 +186,9 @@
         (host .PluginHost:contribute "functions" function))
       (host .PluginHost:contribute "ui_actions"
         {^name "manager_workspace_action" ^doc "Confirmed browser operations for the Workspaces view."
-         ^fn (fn [^operation operation : Str, ^id id : Str = "", ^name name : Str = "",
-                  ^port port = nil, ^confirm_dir confirm_dir : Str = "",
-                  ^confirm_busy confirm_busy : Bool = false, ^expected expected : Str = ""]
+         ^fn (fn [^operation : Str, ^id : Str = "", ^name : Str = "",
+                  ^port = nil, ^confirm_dir : Str = "",
+                  ^confirm_busy : Bool = false, ^expected : Str = ""]
            (workspace_action manager operation id name port confirm_dir confirm_busy expected))})
       (host .PluginHost:contribute "ui_links"
         {^name "workspace_open" ^doc "Authenticated browser-only redirect to a workspace."

@@ -13,7 +13,7 @@
   client_cache/.get)
 (import styles:manager_styles ^from "./style/manager" ^^export)
 
-(fn plugin_page [^appearance appearance = nil, ^workspace workspace : Str = ""] : Str
+(fn plugin_page [^appearance = nil, ^workspace : Str = ""] : Str
   (let chosen (if ($absent? appearance) (appearance_answer {}) else (if (== ($head appearance) Str) (appearance_answer {^mode appearance}) else appearance)))
   (let rendered chosen/rendered)
   (let preloads (appearance_preloads chosen))

@@ -64,7 +64,7 @@
           {^name "project_audit_scan"
            ^doc "Audit 1–8 relative files, write a Markdown report and persist the successful summary."
            ^tags ["audit" "files" "report"] ^docs ["project_audit/usage"]
-           ^fn (fn [^paths paths : List, ^report_path report_path : Str]
+           ^fn (fn [^paths : List, ^report_path : Str]
              (scan host paths report_path))})
         (host .PluginHost:contribute "functions"
           {^name "project_audit_last" ^doc "Read the last successful audit without reading files."

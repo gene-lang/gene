@@ -51,7 +51,7 @@
 
 # The transport renders text into its parts; the host chooses the transcript
 # link that may leave the workspace. kind "title" renders a thread root.
-(fn render_text [runtime, settings, transport : Str, text : Str, session : Str, ^kind kind : Str = "reply"]
+(fn render_text [runtime, settings, transport : Str, text : Str, session : Str, ^kind : Str = "reply"]
   (let parts (transport_call (transport_row runtime transport) "render"
     {^kind kind ^text text ^session session ^settings (?? settings {})
      ^reference (transcript_reference session (?? settings/public_url nil))}))

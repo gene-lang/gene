@@ -134,8 +134,8 @@
       catch Error (transport_health transport "transport" false (?? $err/code "transport_error")))
     ($sleep 100)))
 
-(fn open_transport [channels, ^driver driver = nil,
-                    ^requester requester = nil, ^start start : Bool = true]
+(fn open_transport [channels, ^driver = nil,
+                    ^requester = nil, ^start : Bool = true]
   (let transport (SlackTransport ^channels channels ^closed ($cell false)
     ^jobs ($cell {}) ^task ($cell nil)
     ^driver (if ($absent? driver) (default_driver) else driver) ^requester requester))

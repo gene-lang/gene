@@ -87,8 +87,8 @@
   ($freeze candidate))
 
 (fn include_file
-  [loader, path : Str, ^patches patches = #[],
-   ^writable writable : Bool = false] : IncludeHandle
+  [loader, path : Str, ^patches = #[],
+   ^writable : Bool = false] : IncludeHandle
   (IncludeHandle ^loader loader ^path (real_path path)
                  ^patches ($freeze patches) ^writable writable
                  ^active ($cell true) ^warnings ($cell ($thaw #[]))))

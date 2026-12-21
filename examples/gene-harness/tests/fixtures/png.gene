@@ -24,15 +24,15 @@
     ($binary/put_u16 (- 65535 samples/.size))
     ($binary/from_list samples) (big_u32 (+ (* b 65536) a))]))
 
-(fn header [^width width : Int = 1, ^height height : Int = 1,
-            ^color color : Int = 6, ^depth depth : Int = 8]
+(fn header [^width : Int = 1, ^height : Int = 1,
+            ^color : Int = 6, ^depth : Int = 8]
   (chunk "IHDR" ($binary/concat [(big_u32 width) (big_u32 height)
     ($binary/from_list [depth color 0 0 0])])) )
 
-(fn png [^color color : Int = 6, ^depth depth : Int = 8,
-         ^samples samples = [0 80 100 120 255], ^palette palette = nil,
-         ^transparency transparency = nil,
-         ^width width : Int = 1, ^height height : Int = 1, ^note note : Str = ""]
+(fn png [^color : Int = 6, ^depth : Int = 8,
+         ^samples = [0 80 100 120 255], ^palette = nil,
+         ^transparency = nil,
+         ^width : Int = 1, ^height : Int = 1, ^note : Str = ""]
   (let parts [(signature) (header ^color color ^depth depth ^width width ^height height)])
   (if ($present? palette) (parts .push (chunk "PLTE" ($binary/from_list palette))))
   (if ($present? transparency) (parts .push (chunk "tRNS" ($binary/from_list transparency))))

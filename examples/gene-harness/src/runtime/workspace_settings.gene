@@ -34,7 +34,7 @@
   ($fs/write_text_atomic $"${root}/.gene-harness/workspace.gene" ($serde/write_data checked))
   checked)
 
-(fn update_workspace_settings [root : Str, changes, ^expected expected : Str = ""]
+(fn update_workspace_settings [root : Str, changes, ^expected : Str = ""]
   (edit_gate
     (fn []
       (let next (read_workspace_settings root))
@@ -50,11 +50,11 @@
 # The manager root holds the manager's own state in .gene-harness and every
 # managed workspace under workspaces/<name>. Relative paths use the launch
 # directory, like --workspace.
-(fn manager_root_path [^explicit explicit = nil, ^environment environment = nil] : Str
+(fn manager_root_path [^explicit = nil, ^environment = nil] : Str
   (try (shared_manager_root_path ^explicit explicit ^environment environment)
     catch Error (settings_error $err/.message)))
 
-(fn initialize_manager_workspace [^root explicit = nil]
+(fn initialize_manager_workspace [^root:explicit = nil]
   (let selected (manager_root_path ^explicit explicit))
   ($fs/make_dir selected)
   (let root ($fs/real_path selected))

@@ -13423,12 +13423,10 @@ proc resolvePatternPath(path: Value, scope: Scope): Value =
 
 proc matchSequence(pats, items: seq[Value], scope: Scope,
                    binds: var Table[string, Value]): bool =
-  ## Positional match of a pattern sequence (commas dropped) against items,
+  ## Positional match of a pattern sequence against items,
   ## supporting a single trailing `name...` rest pattern. Used by both list
   ## patterns and node-body patterns.
-  var ps: seq[Value]
-  for p in pats:
-    if not p.isSymbolP(","): ps.add p
+  let ps = pats
   var restIdx = -1
   for i, p in ps:
     if p.isRestPattern:

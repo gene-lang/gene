@@ -13,8 +13,8 @@
 
 (fn execution_view [text : Str, summary : Str, is_gene : Bool,
                     expanded : Bool, on_copy : (Fn [Str] Nil),
-                    on_toggle : (Fn [Bool] Nil), ^on_mount on_mount : Any = nil,
-                    ^copy copy : Bool = true] : EventTarget
+                    on_toggle : (Fn [Bool] Nil), ^on_mount : Any = nil,
+                    ^copy : Bool = true] : EventTarget
   (var pre ($dom/render `(pre)))
   (var colored (&& is_gene expanded))
   ($dom/append pre (code_view text colored))
@@ -58,7 +58,7 @@
 # preview; its open state is stored under the request id so a re-render keeps
 # what the reader opened.
 (fn request_item_view [request_id : Str, item : Any, on_copy : (Fn [Str] Nil),
-                       ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
+                       ^is_open : Any = nil, ^on_item_toggle : Any = nil] : EventTarget
   (var item_id : Str (string_or item/id ""))
   (var header : Str (string_or item/header ""))
   (var text : Str (string_or item/text ""))
@@ -109,7 +109,7 @@
 # action that copies the exact text the model saw.
 (fn request_view [block : Any, on_copy : (Fn [Str] Nil), expanded : Bool,
                   on_toggle : (Fn [Bool] Nil), text : Str,
-                  ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
+                  ^is_open : Any = nil, ^on_item_toggle : Any = nil] : EventTarget
   (var items : (List Any) block/items)
   (var id : Str (string_or block/id ""))
   (var details ($dom/render `(details ^class_name "execution request"
@@ -179,7 +179,7 @@
 # chrome's own Copy replaces the disclosure's, so it passes `^copy false`.
 (fn output_content [block : Any, kind : Str, text : Str, on_copy : (Fn [Str] Nil),
                     expanded : Bool, on_toggle : (Fn [Bool] Nil),
-                    ^on_mount on_mount : Any = nil, ^copy copy : Bool = true] : EventTarget
+                    ^on_mount : Any = nil, ^copy : Bool = true] : EventTarget
   (var phase : Str block/phase)
   (if (== kind "json") (return (json_output_view text)))
   (if (== kind "markdown") (return (markdown_view text)))
@@ -199,7 +199,7 @@
 # is remembered per output id, so a transcript re-render keeps it.
 (fn output_chrome [block : Any, hinted : Str, text : Str, on_copy : (Fn [Str] Nil),
                    expanded : Bool, on_toggle : (Fn [Bool] Nil),
-                   ^on_mount on_mount : Any = nil] : EventTarget
+                   ^on_mount : Any = nil] : EventTarget
   (var id : Str (string_or block/id ""))
   (var chosen (chosen_output_kind id))
   (var current : Str (if (== chosen "") "auto" else chosen))
@@ -249,9 +249,9 @@
 
 (fn block_view [block : Any, provisional : Bool, on_copy : (Fn [Str] Nil),
                 expanded : Bool, on_toggle : (Fn [Bool] Nil),
-                ^source_text source_text : Any = nil, ^on_speak on_speak : Any = nil,
-                ^resolve_author resolve_author : Any = nil, ^on_execution on_execution : Any = nil,
-                ^is_open is_open : Any = nil, ^on_item_toggle on_item_toggle : Any = nil] : EventTarget
+                ^source_text : Any = nil, ^on_speak : Any = nil,
+                ^resolve_author : Any = nil, ^on_execution : Any = nil,
+                ^is_open : Any = nil, ^on_item_toggle : Any = nil] : EventTarget
   (var role : Str block/role)
   (var phase : Str block/phase)
   (var text : Str (if ($absent? source_text) block/text else source_text))
@@ -319,8 +319,8 @@
 
 (fn step_view [blocks : (List Any), opened : Bool, active : Bool,
                on_copy : (Fn [Str] Nil), is_open : (Fn [Str] Bool),
-               on_toggle : (Fn [Str Bool] Nil), ^on_speak on_speak : Any = nil,
-               ^output_view output_view : Any = nil, ^render_extra render_extra : Any = nil] : EventTarget
+               on_toggle : (Fn [Str Bool] Nil), ^on_speak : Any = nil,
+               ^output_view : Any = nil, ^render_extra : Any = nil] : EventTarget
   (var first : Any blocks/0)
   (var round_id : Str first/round_id)
   (var round : Int first/turn)
@@ -419,7 +419,7 @@
   ($dom/append details content)
   details)
 
-(fn run_status_view [run : Any, prompt : Str, on_retry : (Fn [Str] Nil), ^on_continue on_continue : Any = nil] : EventTarget
+(fn run_status_view [run : Any, prompt : Str, on_retry : (Fn [Str] Nil), ^on_continue : Any = nil] : EventTarget
   (var label (run_label run))
   (var status : Str run/state)
   (var resumable (if ($absent? run/resumable) (== status "paused") else (status_flag run/resumable)))

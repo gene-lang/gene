@@ -160,7 +160,7 @@
         when TaskOutcome/cancelled
           (fail (new ArchiveError "gzip reader cleanup was cancelled"))))))
 
-(fn gzip_reader [source : AsyncReader ^own_reader own_reader : Bool = false]
+(fn gzip_reader [source : AsyncReader ^own_reader : Bool = false]
   (new GzipReader source own_reader (_open_codec 1)))
 
 (type GzipWriter ^props {^sink Any ^own_sink Bool ^codec Any
@@ -299,7 +299,7 @@
         when TaskOutcome/cancelled
           (fail (new ArchiveError "gzip writer cleanup was cancelled"))))))
 
-(fn gzip_writer [sink : AsyncWriter ^own_writer own_writer : Bool = false]
+(fn gzip_writer [sink : AsyncWriter ^own_writer : Bool = false]
   (new GzipWriter sink own_writer (_open_codec 2)))
 
 # The public AsyncReader/AsyncWriter and ZIP extraction wrappers will own this

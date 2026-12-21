@@ -75,8 +75,8 @@
     (recover_command client)))
 
 (fn dispatch_command [client : CommandClient, session : Str, value : Str,
-                      expected : Any, done : (Fn [Int Any] Nil), ^card card : Any = nil,
-                      ^clear_composer clear_composer : Bool = false] : Nil
+                      expected : Any, done : (Fn [Int Any] Nil), ^card : Any = nil,
+                      ^clear_composer : Bool = false] : Nil
   (if ($present? client/pending)
     (done
       409
@@ -122,5 +122,5 @@
           (if (|| (== accepted 0) (>= accepted 500)) (recover_command client)))))))
 
 (fn create_commands [api : (Fn [Str Str Any (Fn [Int Any] Nil)] Nil),
-                     changed : (Fn [Str] Nil), ^settled settled : Any = nil] : CommandClient
+                     changed : (Fn [Str] Nil), ^settled : Any = nil] : CommandClient
   (CommandClient ^workspace "" ^pending nil ^!resolving ^api api ^changed changed ^settled settled))

@@ -83,7 +83,7 @@
     (fail (HarnessError ^_msg "input mode reset_on_interrupt must be Bool")))
   candidate)
 
-(fn validate_provider_row [candidate, ^image image : Bool = false]
+(fn validate_provider_row [candidate, ^image : Bool = false]
   (if (|| (!= ($head candidate/name) Str) (== candidate/name "") ($absent? candidate/doc) (! ($runtime/callable? candidate/configure)) (! ($runtime/callable? candidate/prepare)) (! ($runtime/callable? candidate/send)) (&& ($present? candidate/auto) (!= ($head candidate/auto) Int)))
     (fail (HarnessError ^_msg "a provider row needs name, doc, configure, prepare and send")))
   (if (&& (! image) ($present? candidate/available))

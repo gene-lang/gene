@@ -11,7 +11,7 @@
   ^from "../../../src/runtime/round_controller")
 (import $net/http/[json listen serve stop])
 
-(fn settings [base : Str, ^window window : Int = 500000]
+(fn settings [base : Str, ^window : Int = 500000]
   {^version 1 ^default {^provider "custom" ^model "model" ^effort "high"}
    ^providers [{^name "custom" ^adapter "openai_chat" ^base_url base ^^discover
      ^models [{^id "model" ^window window ^input ["text"] ^efforts ["low" "high"] ^default_effort "low"}]}]})

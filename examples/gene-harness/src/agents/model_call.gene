@@ -21,7 +21,7 @@
   (load_record_part runtime value))
 
 (fn record_request [runtime, request, call_id : Str, selected, prepared,
-                    ^inventory inventory = []]
+                    ^inventory = []]
   (if ($absent? runtime/events) (return nil))
   (let recorded (prepared_record runtime prepared inventory (?? selected/row/media_recording "")))
   (append_core_event runtime/events "session" request/session
@@ -37,8 +37,8 @@
 
 (fn record_result [runtime, request, call_id : Str, attempt : Int,
                    outcome : Str, final : Bool, elapsed : Int,
-                   ^output output = nil, ^usage usage = nil, ^error error = nil,
-                   ^inventory inventory = []]
+                   ^output = nil, ^usage = nil, ^error = nil,
+                   ^inventory = []]
   (if ($absent? runtime/events) (return nil))
   (let envelope
     (append_core_event runtime/events "session" request/session
@@ -59,9 +59,9 @@
   (flush_event_store runtime/events)
   nil)
 
-(fn call_model [runtime, request, ^selected supplied = nil,
-                ^retry_timeouts retry_timeouts : Bool = true,
-                ^call_id supplied_call_id = nil]
+(fn call_model [runtime, request, ^selected:supplied = nil,
+                ^retry_timeouts : Bool = true,
+                ^call_id:supplied_call_id = nil]
   (let selected (if ($absent? supplied)
     (select_provider runtime (?? request/config {}))
     else supplied))

@@ -78,7 +78,7 @@
 
 # Changes one action id inside the map read under the configuration gate, so two
 # editors cannot drop each other's overrides. A stale expected digest saves nothing.
-(fn store_binding [runtime, id : Str, change, ^expected expected : Str = ""]
+(fn store_binding [runtime, id : Str, change, ^expected : Str = ""]
   (let written ($cell nil))
   (commit_workspace runtime ^touches ["keyboard_bindings"] ^expected expected
     ^mutate (fn [candidate]
@@ -91,16 +91,16 @@
       (written .set candidate)))
   (keyboard_state_from runtime written/.get))
 
-(fn bind_key [runtime, id : Str, chord : Str, ^expected expected : Str = ""]
+(fn bind_key [runtime, id : Str, chord : Str, ^expected : Str = ""]
   (require_action runtime id)
   (let normalized (normalize_chord chord))
   (store_binding ^expected expected runtime id (fn [next] (next .put id normalized))))
 
-(fn clear_key [runtime, id : Str, ^expected expected : Str = ""]
+(fn clear_key [runtime, id : Str, ^expected : Str = ""]
   (require_action runtime id)
   (store_binding ^expected expected runtime id (fn [next] (next .put id ""))))
 
-(fn restore_key [runtime, id : Str, ^expected expected : Str = ""]
+(fn restore_key [runtime, id : Str, ^expected : Str = ""]
   (require_action runtime id)
   (store_binding ^expected expected runtime id (fn [next] (next .delete id))))
 

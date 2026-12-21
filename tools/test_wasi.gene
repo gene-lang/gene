@@ -1,6 +1,6 @@
 # Check a built Preview 2 command with stock Wasmtime. Run from the repository root.
 
-(fn guest [host component args ^workspace workspace = nil]
+(fn guest [host component args ^workspace = nil]
   (let options ["run"])
   (if ($present? workspace)
     (options .push "--dir")

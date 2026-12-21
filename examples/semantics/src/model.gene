@@ -18,7 +18,7 @@
 (fn instance [type_id : Str, fields : Map]
   (Instance ^type_id type_id ^fields ($freeze fields)))
 
-(fn make_path [segments : List, ^strict strict : Bool = false, ^default fallback = nil]
+(fn make_path [segments : List, ^strict : Bool = false, ^default:fallback = nil]
   (ModelPath ^segments ($freeze segments) ^strict strict
     ^has_default ($present? fallback) ^fallback fallback))
 
@@ -48,8 +48,8 @@
 
 # Declarations are records in an explicit world. A replacement must keep the
 # inherited signature after anchoring Self at the original declaration.
-(fn declare_type [world, id : Str, ^parent parent : Str = "",
-                  ^fields fields : List = [], ^methods methods : Map = {}]
+(fn declare_type [world, id : Str, ^parent : Str = "",
+                  ^fields : List = [], ^methods : Map = {}]
   (if (|| (== id "") ($has_key? world/types id))
     (return (fault "duplicate_type" id)))
   (if (&& (!= parent "") (! ($has_key? world/types parent)))
@@ -142,7 +142,7 @@
   (if (! (accepts world annotation result/value)) (return (fault "return_contract" annotation)))
   result)
 
-(fn send [world, receiver, name : Str, ^qualifier qualifier : Str = "", ^args args : List = []]
+(fn send [world, receiver, name : Str, ^qualifier : Str = "", ^args : List = []]
   (let resolved (resolve_message world receiver qualifier name))
   (if (!= resolved/kind "value") (return resolved))
   (invoke_message world receiver resolved/value args))

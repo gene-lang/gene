@@ -27,7 +27,7 @@
 
 (const at "2026-10-31T10:00:00Z")
 
-(fn sqlite [^evidence evidence = ["user.request"] ^key key = "storage.primary"]
+(fn sqlite [^evidence = ["user.request"] ^key = "storage.primary"]
   {^kind "decision" ^key key ^text "This project uses SQLite." ^evidence evidence})
 
 (fn parse [data] (parse_proposal data))
@@ -38,7 +38,7 @@
   (resolved .put "0" [(evidence_entry "user.request" "user_prompt" "We use SQLite.")])
   resolved)
 
-(fn plan [candidates, notes, resolved, ^round round = "r1"]
+(fn plan [candidates, notes, resolved, ^round = "r1"]
   (plan_admission candidates notes resolved (fn [id] false) ^round_id round ^at at ^session "s" ^turn 1))
 
 (fn apply_plan [notes, result]

@@ -14,7 +14,7 @@
   `(mod plugin
      (import Plugin PluginHost ^from "src/plugin_api.gene")
      (fn init [descriptor]
-       (Plugin ^id "writer" ^provides [["functions" "remember"]] ^activate (fn [host] (host .PluginHost:contribute "functions" {^name "remember" ^doc "Save managed state." ^fn (fn [value, ^session session = nil] (host ^session session .PluginHost:update_state {^version %version ^value value}))}))))))
+       (Plugin ^id "writer" ^provides [["functions" "remember"]] ^activate (fn [host] (host .PluginHost:contribute "functions" {^name "remember" ^doc "Save managed state." ^fn (fn [value, ^session = nil] (host ^session session .PluginHost:update_state {^version %version ^value value}))}))))))
 
 (describe "Managed state provenance"
   (it "attributes leased writes to their executing revision and keeps metadata across restart" []

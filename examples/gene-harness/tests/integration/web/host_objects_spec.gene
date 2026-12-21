@@ -9,7 +9,7 @@
 (import mode_state submit_mode_input ^from "../../../src/runtime/input_modes")
 (import require_record ^from "../../../src/runtime/sessions")
 
-(fn with_service [workspace : Str, body, ^provider provider = nil]
+(fn with_service [workspace : Str, body, ^provider = nil]
   (let service (test_service ^workspace workspace
     ^provider (?? provider (fn [request] "(Outcome ^^done ^reply \"ok\")"))))
   (try

@@ -93,7 +93,7 @@
         ^summary (byte_prefix entry/summary 240) ^docs [] ^tags []})))
   out)
 
-(fn discover [h : Harness, query : Str = "", ^kind kind : Str = "", ^owner owner : Str = "", ^limit limit : Int = 12, ^offset offset : Int = 0, ^snapshot snapshot = nil]
+(fn discover [h : Harness, query : Str = "", ^kind : Str = "", ^owner : Str = "", ^limit : Int = 12, ^offset : Int = 0, ^snapshot = nil]
   (let kinds (searchable_registries))
   (if (&& (!= kind "") (! (kinds .contains? kind)))
     (fail (HarnessError ^_msg $"unknown discovery kind ${kind}; use ${kinds}")))
@@ -127,7 +127,7 @@
 
 (fn discovery_bindings [h : Harness, snapshot_ref]
   {
-    ^discover (fn [query : Str = "", ^kind kind : Str = "", ^owner owner : Str = "", ^limit limit : Int = 12, ^offset offset : Int = 0]
+    ^discover (fn [query : Str = "", ^kind : Str = "", ^owner : Str = "", ^limit : Int = 12, ^offset : Int = 0]
                 (discover ^kind kind ^owner owner ^limit limit ^offset offset ^snapshot snapshot_ref/.get
                   h
                   query))})

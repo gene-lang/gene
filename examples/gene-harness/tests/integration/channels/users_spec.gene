@@ -10,7 +10,7 @@
 (import last_thread_message ^from "../../../src/channels/thread_links")
 (import mutate snapshot ^from "../../../src/channels/store")
 
-(fn response [body, ^status status = 200, ^headers headers = []]
+(fn response [body, ^status = 200, ^headers = []]
   {^status status ^headers headers ^body ($binary/from_str ($json/stringify body))})
 
 # The Slack plugin's lookups use the host's channel requester; specs swap the

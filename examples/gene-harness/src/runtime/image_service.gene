@@ -35,7 +35,7 @@
     (message begin [request] : Any (begin_image_run (service_record self) request))
     (message generate [run : Str, instructions : Str] : Any
       (generate_image (service_record self) run instructions))
-    (message review [run : Str, instructions : Str, ^repair repair : Bool = false] : Any
+    (message review [run : Str, instructions : Str, ^repair : Bool = false] : Any
       (review_image (service_record self) run instructions ^repair repair))
     (message finish [run : Str, reason : Str] : Any
       (finish_requested (service_record self) run reason))
@@ -63,7 +63,7 @@
     (if ($present? attempt/image_id) (set found attempt)))
   found)
 
-(fn image_result [service, state, ^reused reused : Bool = false]
+(fn image_result [service, state, ^reused : Bool = false]
   (let candidate (latest_candidate state))
   (let review candidate/review)
   ($freeze {^run_id state/id ^state state/state ^reused reused
@@ -86,7 +86,7 @@
 (fn checkpoint [service, live] ^^private
   (save_image_run service/runtime live/state))
 
-(fn progress [service, state, status : Str, ^score score = nil] ^^private
+(fn progress [service, state, status : Str, ^score = nil] ^^private
   (let text ($to_str "Image " ($str/slice_bytes state/id 0 8) ": attempt "
     state/attempts/.size "/" state/request/max_attempts ": " status
     (if ($absent? score) "; score pending/unknown" else $"; score ${score}/100") "\n"))
@@ -128,7 +128,7 @@
       ^error "Image execution ended before the provider outcome was recorded."))
   nil)
 
-(fn finish_run [service, live, reason : Str, ^detail detail = nil, ^publish publish : Bool = true] ^^private
+(fn finish_run [service, live, reason : Str, ^detail = nil, ^publish : Bool = true] ^^private
   (if (== live/state/state "finished")
     (if publish (publish_result service live))
     (return (image_result service live/state)))
@@ -429,7 +429,7 @@
   [{^role "system" ^content instructions}
    {^role "user" ^content content ^media references}])
 
-(fn review_image [service, id : Str, instructions : Str, ^repair repair : Bool = false] ^^private
+(fn review_image [service, id : Str, instructions : Str, ^repair : Bool = false] ^^private
   (let live (current_run service id))
   (if (== live/state/state "finished") (return (image_result service live/state ^reused true)))
   (acquire_operation service live)
@@ -499,7 +499,7 @@
     (image_result service live/state)
   ensure (live .put "busy" false)))
 
-(fn open_image_host [runtime, ^media_store media_store = nil]
+(fn open_image_host [runtime, ^media_store = nil]
   (let service {^token ($cell nil) ^runtime runtime ^gate ($sync/gate) ^live {}
     ^store (if ($absent? media_store) (open_media_store runtime/state_root) else media_store)})
   (services/.get .push service)

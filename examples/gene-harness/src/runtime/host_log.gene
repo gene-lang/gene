@@ -3,7 +3,7 @@
 (let IoResource $io/IoResource)
 (type HostLog ^props {^path Str ^previous Str ^limit Int ^size Int ^writer Any})
 
-(fn open_host_log [root : Str, ^limit limit : Int = 1048576]
+(fn open_host_log [root : Str, ^limit : Int = 1048576]
   (let path $"${root}/.gene-harness/host.log.gene")
   (HostLog ^path path ^previous $"${root}/.gene-harness/host.log.1.gene" ^limit limit ^size (if ($fs/exists? path) ((Path "size") ($fs/info path)) else 0) ^writer nil))
 

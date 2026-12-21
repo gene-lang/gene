@@ -8,7 +8,7 @@
 (import api connect connection_link ^from "../src/cli/client")
 (import audio_error ^from "./audio" ^pkg "audio")
 
-(fn bench_profile [mode : Str, ^recognizer recognizer : Str = "whisper_local"]
+(fn bench_profile [mode : Str, ^recognizer : Str = "whisper_local"]
   (let root ($fs/path/parent this_mod/.path))
   (let entry (match mode
     when "full" "audio_bench_full.gene"

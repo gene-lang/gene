@@ -6,7 +6,7 @@
 (import decode_text ^from "./text")
 (import ChannelHost ^from "../../plugin_api")
 
-(fn ^^private text_field [value, label : Str, ^max_bytes maximum : Int = 256] : Str
+(fn ^^private text_field [value, label : Str, ^max_bytes:maximum : Int = 256] : Str
   (if (|| (!= ($head value) Str) (== value "") (> value/.byte_size maximum))
     (slack_error "invalid_request" ($to_str "Invalid Slack " label ".")))
   value)

@@ -16,7 +16,7 @@
     nil
     else value))
 
-(fn field [data, key : Str, ^default fallback = nil] : Str
+(fn field [data, key : Str, ^default:fallback = nil] : Str
   (var value (try (data .get key) catch Error nil))
   (if ($absent? value)
     (if ($absent? fallback)
@@ -25,7 +25,7 @@
   (if_not (== ($head value) Str) (fail_request "invalid_request" $"${key} must be text."))
   value)
 
-(fn number [data, key : Str, ^default fallback : Str = ""] : Int
+(fn number [data, key : Str, ^default:fallback : Str = ""] : Int
   (var value (field ^default fallback data key))
   (if (|| (== value "") (> ($str/byte_size value) 24))
     (fail_request "invalid_request" $"Invalid ${key}."))

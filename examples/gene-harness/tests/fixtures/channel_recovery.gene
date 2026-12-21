@@ -24,7 +24,7 @@
   # pending flush/ensure. The parent must reopen the physical checkpoints.
   ($os/exit 73))
 
-(fn model_callback [root : Str, ^point point : Str = "normal"]
+(fn model_callback [root : Str, ^point : Str = "normal"]
   (fn [request]
     (let count (+ (read_count root) 1))
     ($fs/write_text_atomic ($fs/path/join root "model-count") ($to_str count))
@@ -42,7 +42,7 @@
       ($assert (! ($str/contains? ($to_str request/messages) "REVOKED_BEFORE_ADMISSION"))))
     "(Outcome ^^done ^reply \"Complete.\")"))
 
-(fn counted_service [root : Str, ^point point : Str = "normal"]
+(fn counted_service [root : Str, ^point : Str = "normal"]
   (test_service ^workspace root ^channel_options {^start false} ^provider (model_callback root ^point point)))
 
 (fn configure_fixture [service]
@@ -54,7 +54,7 @@
   (bind_workspace channels service/runtime/root route/id)
   route)
 
-(fn event [id : Str, ts : Str, text : Str, ^thread thread = nil, ^author author : Str = "UOWNER"]
+(fn event [id : Str, ts : Str, text : Str, ^thread = nil, ^author : Str = "UOWNER"]
   (let message {^type "message" ^user author ^channel "C123" ^ts ts ^text text})
   (if ($present? thread) (message .put "thread_ts" thread))
   {^type "events_api" ^envelope_id id ^payload {^type "event_callback" ^event_id id
@@ -79,7 +79,7 @@
   (let filename ($fs/path/join root "remote-messages.gene"))
   (if ($fs/exists? filename) ($serde/read_data ($fs/read_text filename)) else []))
 
-(fn remote_api [root : Str, ^crash_part crash_part = nil]
+(fn remote_api [root : Str, ^crash_part = nil]
   (open_api "test-bot" ^requester (fn [request]
     (if (== request/method "conversations.replies")
       (return {^status 200 ^headers [] ^body ($binary/from_str ($json/stringify
@@ -117,7 +117,7 @@
     (if (== data/metadata/event_payload/part crash_part) (crash root "remote_unknown"))
     {^status 200 ^headers [] ^body ($binary/from_str ($json/stringify {^^ok ^ts ts}))})))
 
-(fn install_channel_crash [service, point : Str, ^reply_only reply_only : Bool = false]
+(fn install_channel_crash [service, point : Str, ^reply_only : Bool = false]
   (let root service/runtime/root)
   (set service/runtime/services/values/channels/owner/checkpoint (fn [side state result]
     (map_for [id record] in state/ingress

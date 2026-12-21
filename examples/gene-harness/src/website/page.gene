@@ -42,7 +42,7 @@
 (var highlighted_ids ["hero_declaration"])
 
 (fn code_block [id : Str, label : Str, text : Str,
-                ^lang lang : Str = "text", ^wrap wrap : Bool = false] : Node
+                ^lang : Str = "text", ^wrap : Bool = false] : Node
   (var classes (if wrap "code_block code_wrap" else "code_block"))
   (var bar_id $"${id}_bar")
   `(figure ^class %classes
@@ -403,7 +403,7 @@
 
 # --- The page ------------------------------------------------------------------------------
 
-(fn website_page [^mode mode : Str = "embedded", ^app_url app_url : Str = "", ^appearance appearance = nil] : Str
+(fn website_page [^mode : Str = "embedded", ^app_url : Str = "", ^appearance = nil] : Str
   (if_not (["embedded" "standalone"] .contains? mode)
     (fail (WebsiteError ^_msg $"Unknown website mode ${mode}")))
   # Embedded, the app is this server's root. Standalone, a visitor may have no

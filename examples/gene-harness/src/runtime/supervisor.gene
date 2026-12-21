@@ -82,7 +82,7 @@
 # a UTF-8 sequence or a secret may cross a pipe read; an over-budget line is
 # discarded whole, never clipped. Line data uses nonblocking handoff; control
 # messages from the launcher stay reliable.
-(fn frame_stream [reader, stream : Str, channel, ^dropped dropped = nil] : Nil
+(fn frame_stream [reader, stream : Str, channel, ^dropped = nil] : Nil
   (let buffer ($cell ($binary/from_str "")))
   (let discarding ($cell false))
   (let discarded ($cell 0))
@@ -141,7 +141,7 @@
   nil)
 
 # CLI commands keep their exact stdout and stderr; only hosting relays records.
-(fn ^^private drain_raw [reader, ^stderr stderr : Bool = false] : Nil
+(fn ^^private drain_raw [reader, ^stderr : Bool = false] : Nil
   (try
     (loop
       (let chunk (await (reader .AsyncReader:read 65536)))
@@ -159,7 +159,7 @@
   nil)
 
 (fn child_entry [source_root : Str, hosting : Bool, offline : Bool, scripted : Bool, recovery : Bool,
-  ^source_only source_only : Bool = false]
+  ^source_only : Bool = false]
   (let config ($fs/path/join source_root "src" "runtime" "console-logging.gene"))
   (if (&& hosting (! offline) (! scripted) (! recovery) (! source_only))
     ["run" "--package-root" source_root "--log-config" config "harness"]
@@ -225,7 +225,7 @@
       (redact_text message (current_secrets))
       ^data data))
 
-  (fn write_record [record, ^line line = nil, ^raw raw = nil] : Nil
+  (fn write_record [record, ^line = nil, ^raw = nil] : Nil
     (let bounded (bound_record record))
     (let serialized (if ($present? line) line else (serialize_record bounded)))
     (let shown (if ($present? raw) raw else (render_text bounded)))

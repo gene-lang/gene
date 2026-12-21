@@ -186,7 +186,7 @@
   lease/.value)
 
 (fn throttle
-  [owner, callback, delay_ms : Int, ^trailing trailing : Bool = true]
+  [owner, callback, delay_ms : Int, ^trailing : Bool = true]
   (new_scheduled_callable owner callback delay_ms "throttle" trailing))
 
 (fn debounce [owner, callback, delay_ms : Int]

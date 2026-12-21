@@ -4,7 +4,7 @@
 (import ModelsHost Plugin PluginHost ^from "../plugin_api")
 (import file_endpoint ^from "../public/provider")
 
-(fn model_endpoints [^root root = nil] : Plugin
+(fn model_endpoints [^root = nil] : Plugin
   (Plugin ^id "model_endpoints" ^requires ["models/host"]
     ^activate (fn [host]
       (let service (host .PluginHost:resolve "models/host"))
@@ -12,7 +12,7 @@
       (for entry in file/config/providers
         (host .PluginHost:contribute "providers" (file_endpoint entry))))))
 
-(fn models_file_watch [^root root = nil] : Plugin
+(fn models_file_watch [^root = nil] : Plugin
   (Plugin ^id "models_file_watch" ^requires ["models/host"]
     ^activate (fn [host]
       (let service (host .PluginHost:resolve "models/host"))

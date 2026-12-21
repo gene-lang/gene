@@ -12,9 +12,9 @@
 (import reset_auth_at ^from "../web/auth")
 (import clear_connection ^from "../web/connection")
 
-(fn repair [root : Str, action : Str, id : Str = "", ^revision revision = nil,
-            ^expected expected = nil, ^before before = nil, ^limit limit : Int = 50,
-            ^query query : Str = "", ^state state : Str = ""]
+(fn repair [root : Str, action : Str, id : Str = "", ^revision = nil,
+            ^expected = nil, ^before = nil, ^limit : Int = 50,
+            ^query : Str = "", ^state : Str = ""]
   (let runtime
     (open_runtime ^entry "offline maintenance" ^!activate ^mode (if (== action "doctor") "doctor" else "recovery")
       (prepare_workspace_root ^root root)

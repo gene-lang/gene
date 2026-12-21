@@ -22,7 +22,7 @@
 # data: {^secret_file ^library}. Proves the bot, app and operator tokens name
 # one Slack app in one team, the bot belongs to the configured channel, and
 # Socket Mode answers with that app's hello.
-(fn verify_account [data, ^requester requester = nil, ^driver driver = nil]
+(fn verify_account [data, ^requester = nil, ^driver = nil]
   (let filename (reference data/secret_file "credential reference"))
   (let library (reference data/library "native library reference"))
   (let credentials (read_slack_credentials filename))
@@ -51,7 +51,7 @@
   ensure (close_api client)))
 
 # The bot must belong to a (non-DM) channel before Harness routes it.
-(fn verify_route [account, channel : Str, ^requester requester = nil]
+(fn verify_route [account, channel : Str, ^requester = nil]
   (let credentials (read_slack_credentials account/config/secret_file))
   (let client (open_api credentials/bot ^requester requester))
   (try

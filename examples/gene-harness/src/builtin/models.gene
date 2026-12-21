@@ -83,7 +83,7 @@
 (var stylesheet ($cell nil))
 (var page_asset ($cell nil))
 
-(fn models [^root root = nil] : Plugin
+(fn models [^root = nil] : Plugin
   (let error (try
     (if ($absent? asset/.get)
       (asset .set ($web/load ($fs/path/join this_pkg/root "client" "plugins" "models_picker.gene"))))
@@ -166,7 +166,7 @@
       (host .PluginHost:contribute "functions"
         {^name "list_models" ^doc "List ready models with efforts, context limits and billing. Search with q/provider; use next_offset for another page."
          ^tags ["models" "provider" "effort"] ^docs ["harness/models"]
-         ^fn (fn [^provider provider = nil, ^q query : Str = "", ^offset offset : Int = 0, ^limit limit : Int = 50]
+         ^fn (fn [^provider = nil, ^q:query : Str = "", ^offset : Int = 0, ^limit : Int = 50]
            (list_catalog_models ^provider provider ^q query ^offset offset ^limit limit catalog/.ModelsHost:snapshot))})
       (contribute_text_doc host "harness/models" "Model catalog, effort and connection discovery."
         "list_models returns ready, visible provider/model pairs, supported efforts, model defaults, context/output limits and billing metadata. It reads the cached catalog and never calls inference or login tools. Use q for a multiword search, provider to narrow a connection, and next_offset to page. A catalog is not proof of model access. Effort auto uses the model default when known; other portable levels resolve down or to its lowest supported level. Native extras require explicit model support. Shared models.gene supplies defaults and metadata overrides. Credentials are read only by transport operations and never belong in prompts or prepared requests."

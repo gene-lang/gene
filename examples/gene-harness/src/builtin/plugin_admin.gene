@@ -14,8 +14,8 @@
       (host .PluginHost:contribute "functions"
         {^name "register_plugin" ^doc "Queue a workspace plugin for publication. Pass ^^replace to update an id that is already published."
          ^tags ["plugins" "publish" "register" "replace"] ^docs ["harness/plugins"]
-         ^fn (fn [id : Str source, ^dependencies dependencies = [],
-                  ^replace replace : Bool = false]
+         ^fn (fn [id : Str source, ^dependencies = [],
+                  ^replace : Bool = false]
            (administration .CompositionHost:register id source ^dependencies dependencies ^replace replace))})
       (host .PluginHost:contribute "functions"
         {^name "check_source"
@@ -45,12 +45,12 @@
       (host .PluginHost:contribute "functions"
         {^name "plugin_history" ^doc "Inspect archived composition revisions or one plugin's stored versions."
          ^tags ["plugins" "history" "revert"] ^docs ["harness/plugins"]
-         ^fn (fn [id : Str = "", ^limit limit : Int = 50, ^before before = nil, ^page page : Bool = false]
+         ^fn (fn [id : Str = "", ^limit : Int = 50, ^before = nil, ^page : Bool = false]
            (administration .CompositionHost:history id ^limit limit ^before before ^page page))})
       (host .PluginHost:contribute "functions"
         {^name "revert_plugin" ^doc "Revert to a retained plugin entry, preserving application data and enabled state."
          ^tags ["plugins" "history" "revert"] ^docs ["harness/plugins"]
-         ^fn (fn [id : Str, revision : Int, ^expected expected : Int]
+         ^fn (fn [id : Str, revision : Int, ^expected : Int]
            (administration .CompositionHost:revert id revision ^expected expected))})
       (contribute_doc host "harness/plugin_manager"
         "Review plugin capabilities, validate batches, revert versions, and repair startup."

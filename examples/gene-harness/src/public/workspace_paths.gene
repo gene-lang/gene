@@ -1,7 +1,7 @@
 (mod workspace_paths)
 (import ServiceError ^from "../plugin_api")
 
-(fn manager_root_path [^explicit explicit = nil, ^environment environment = nil] : Str
+(fn manager_root_path [^explicit = nil, ^environment = nil] : Str
   (let configured (?? environment ($os/get_env "GENE_HARNESS_ROOT" "")))
   (var selected (if (&& ($present? explicit) (!= explicit ""))
     explicit else configured))

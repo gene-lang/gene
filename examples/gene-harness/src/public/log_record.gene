@@ -27,7 +27,7 @@
   merged)
 
 (fn make_record [run : Str, seq : Int, time_ms : Int, level : Str, type : Str,
-                 target, message : Str, ^data data = nil, ^event event = nil] : Any
+                 target, message : Str, ^data = nil, ^event = nil] : Any
   (var record
     {^schema "harness.log.v1" ^run run ^seq seq ^time_ms time_ms
      ^level level ^type type ^target (?? target {}) ^message message})

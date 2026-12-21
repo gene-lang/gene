@@ -12,7 +12,7 @@
   (fail
     (ConnectionError ^code "unavailable" ^_msg $"No running Harness host for ${root}. Start gene-harness web --workspace ${root}.")))
 
-(fn valid_port [port, ^zero zero : Bool = false]
+(fn valid_port [port, ^zero : Bool = false]
   (if (|| (!= ($head port) Int) (> port 65535)
           (&& (< port 1024) (! (&& zero (== port 0)))))
     (fail
@@ -32,7 +32,7 @@
       (ConnectionError ^code "connection_mismatch" ^_msg "The Harness endpoint must use its canonical loopback address.")))
   record)
 
-(fn bind_workspace [state_root : Str, ^port explicit = nil, ^restart_port restart_port = nil]
+(fn bind_workspace [state_root : Str, ^port:explicit = nil, ^restart_port = nil]
   (let settings (read_workspace_settings ($fs/path/parent state_root)))
   (var requested explicit)
   (let environment ($os/get_env "GENE_HARNESS_PORT" ""))

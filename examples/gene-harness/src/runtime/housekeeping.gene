@@ -19,7 +19,7 @@
       (update_session runtime/sessions record/id {^^attention})
       (answer_round ^^dismiss controller record/id receipt/questions/id {}))))
 
-(fn housekeeping_tick [state, ^now now = nil]
+(fn housekeeping_tick [state, ^now = nil]
   (let runtime state/runtime)
   (if (|| state/closed/.get runtime/stopping/.get) (return nil))
   (let instant (?? now ($os/wall_ms)))
@@ -32,7 +32,7 @@
   (unload_idle_sessions runtime/sessions)
   nil)
 
-(fn open_housekeeping [runtime, controller, ^poll_ms poll_ms : Int = 250, ^start start : Bool = true]
+(fn open_housekeeping [runtime, controller, ^poll_ms : Int = 250, ^start : Bool = true]
   (let config (effective_config runtime))
   (let gc_interval (note_active_setting runtime "body_gc_interval_ms" config/body_gc_interval_ms))
   (let state {^runtime runtime ^controller controller ^closed ($cell false) ^task ($cell nil)

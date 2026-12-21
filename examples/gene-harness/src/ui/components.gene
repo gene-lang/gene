@@ -135,7 +135,7 @@
   (attributes .put name item)
   true)
 
-(fn component_view [value, ^depth depth : Int = 0, ^interactive interactive : Bool = false, ^keys keys = nil, ^form form = nil, ^widgets widgets = nil, ^card card = nil]
+(fn component_view [value, ^depth : Int = 0, ^interactive : Bool = false, ^keys = nil, ^form = nil, ^widgets = nil, ^card = nil]
   (if (> depth 24) (component_error "web component view exceeds 24 levels"))
   (if ([Str Int Float Bool Nil] .contains? ($head value))
     (return (if ($absent? value) "" else ($to_str value))))
@@ -388,7 +388,7 @@
     (if (tree_has_commands? child) (return true)))
   false)
 
-(fn bounded_component_view [value, ^interactive interactive : Bool = false, ^sidebar sidebar : Bool = false]
+(fn bounded_component_view [value, ^interactive : Bool = false, ^sidebar : Bool = false]
   (let view (component_view ^interactive interactive ^keys {} ^widgets (if sidebar {} else nil) value))
   (let bytes ($str/byte_size ($json/stringify view)))
   (if (> bytes 65536)

@@ -381,7 +381,7 @@
     (if (!= ($json/stringify before) ($json/stringify after))
       (render_entry_change target id before after))))
 
-(fn render_history [manager : Manager, id : Str, target : EventTarget, ^before before : Int = -1, ^append append : Bool = false] : Nil
+(fn render_history [manager : Manager, id : Str, target : EventTarget, ^before : Int = -1, ^append : Bool = false] : Nil
   (if_not append ($dom/clear target))
   (request
     manager

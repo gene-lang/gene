@@ -12,7 +12,7 @@
 (import ui_record ui_revision ^from "../ui/state")
 (import current_snapshot ^from "../runtime/composition")
 
-(fn bounded_text [value, label : Str, limit : Int, ^empty empty : Bool = false] : Str
+(fn bounded_text [value, label : Str, limit : Int, ^empty : Bool = false] : Str
   (if (|| (!= ($head value) Str) (> ($str/byte_size value) limit) (&& (! empty) (== ($str/trim value) "")))
     (notification_error "invalid_request" $"Invalid notification ${label}."))
   value)
@@ -124,7 +124,7 @@
     (result .push action))
   result)
 
-(fn publish_notification [h, inbox, source : Str, input, ^revision revision = nil, ^frozen_actions frozen_actions = nil, ^preserve_origin preserve_origin : Bool = false]
+(fn publish_notification [h, inbox, source : Str, input, ^revision = nil, ^frozen_actions = nil, ^preserve_origin : Bool = false]
   (if ($absent? inbox)
     (notification_error "unavailable" "The notification inbox is unavailable."))
   (if (!= ($head input) Map)
@@ -179,7 +179,7 @@
     (notification_error "too_large" "A notification publication must fit in 32 KiB."))
   (post_message inbox source definition))
 
-(fn safe_publish [h, inbox, source : Str, input, ^revision revision = nil, ^frozen_actions frozen_actions = nil, ^preserve_origin preserve_origin : Bool = false]
+(fn safe_publish [h, inbox, source : Str, input, ^revision = nil, ^frozen_actions = nil, ^preserve_origin : Bool = false]
   (try
     (publish_notification ^revision revision ^frozen_actions frozen_actions ^preserve_origin preserve_origin
       h
@@ -195,7 +195,7 @@
     (notification_error "forbidden" "Publisher does not own this notification."))
   message)
 
-(fn update_notification [h, inbox, source : Str, id : Str, changes, ^revision revision = nil]
+(fn update_notification [h, inbox, source : Str, id : Str, changes, ^revision = nil]
   (try
     (let message (source_message inbox source id))
     (if (&& ($present? changes/key) (!= changes/key message/key))

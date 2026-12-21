@@ -17,7 +17,7 @@
 (import nonempty ^from "./text" ^^export)
 
 # Secrets are returned only to a transport operation, never to prepare.
-(fn resolve_credential [spec, ^timeout_ms timeout_ms : Int = 5000, ^environment environment = nil]
+(fn resolve_credential [spec, ^timeout_ms : Int = 5000, ^environment = nil]
   (if ($absent? spec) (return nil))
   (if (!= ($head spec) Map)
     (fail (ProviderError ^_msg "Invalid credential source")))
@@ -51,9 +51,9 @@
   (if ($absent? value) (fail (ProviderError ^_msg "Credential command returned no credential")))
   value)
 
-(fn probe_json [url : Str, ^credential credential = nil, ^headers supplied_headers = {},
-  ^auth_header auth_header : Str = "authorization", ^scheme scheme : Str = "Bearer",
-  ^timeout_ms timeout_ms : Int = 5000]
+(fn probe_json [url : Str, ^credential = nil, ^headers:supplied_headers = {},
+  ^auth_header : Str = "authorization", ^scheme : Str = "Bearer",
+  ^timeout_ms : Int = 5000]
   (let deadline (+ ($os/monotonic_ms) timeout_ms))
   (let headers ($thaw ($freeze supplied_headers)))
   (let secret (resolve_credential ^timeout_ms timeout_ms credential))
@@ -73,7 +73,7 @@
     {^status 0 ^error "network_error"}))
 
 (fn configure_model [model, effort, timeout, default_model : Str,
-                     ^catalog catalog = []]
+                     ^catalog = []]
   (if (|| (!= ($head timeout) Int) (<= timeout 0) (> timeout 86400000))
     (fail (ProviderError ^_msg
       "provider_timeout_ms must be an integer between 1 and 86400000")))
@@ -84,7 +84,7 @@
    ^timeout_ms timeout})
 
 (fn http_json_attempt [url : Str, headers, body, timeout_ms : Int, parse_response,
-  ^max_bytes max_bytes : Int = 2000000]
+  ^max_bytes : Int = 2000000]
   (try
     (let pending
       (request ^method "POST" ^url url ^headers headers
@@ -110,7 +110,7 @@
     (== host "[::1]") ($str/starts_with? host "[::1]:"))
     "local" else "unknown"))
 
-(fn endpoint_headers [entry, ^timeout_ms timeout_ms : Int = 5000]
+(fn endpoint_headers [entry, ^timeout_ms : Int = 5000]
   (let headers {^content-type "application/json"})
   (let secret (resolve_credential ^timeout_ms timeout_ms entry/credential))
   (if (== entry/adapter "anthropic_messages")

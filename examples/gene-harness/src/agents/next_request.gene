@@ -10,8 +10,8 @@
     ^round round/id ^turn round/last_turn runtime session "user" round/request))
 
 (fn next_request [runtime, session : Str, round, items,
-                  ^logical logical = nil, ^media media = nil,
-                  ^record_fields record_fields = {}, ^admit admit : Bool = true]
+                  ^logical = nil, ^media = nil,
+                  ^record_fields = {}, ^admit : Bool = true]
   (let rendered (bounded_request runtime session items))
   (let retained (?? logical ($filter items (fn [item] (!= item/settled false)))))
   (round .put "request" rendered/full)

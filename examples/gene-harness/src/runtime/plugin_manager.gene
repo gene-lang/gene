@@ -38,12 +38,12 @@
     (result .put "available" true))
   result)
 
-(fn development_sessions [runtime, entry, ^revision revision = nil]
+(fn development_sessions [runtime, entry, ^revision = nil]
   (let attribution (source_attribution entry))
   {^created_in (source_session runtime attribution/created_in)
    ^source_from (source_session runtime attribution/source_origin)})
 
-(fn plugin_history_catalog [runtime, id : Str = "", ^limit limit : Int = 50, ^before before = nil]
+(fn plugin_history_catalog [runtime, id : Str = "", ^limit : Int = 50, ^before = nil]
   (run_composition_change runtime/h/snapshots (fn []
     (let page (plugin_history_page ^limit limit ^before before runtime/workspace id))
     (for record in page/history
@@ -239,7 +239,7 @@
     ^plugins selected
     ^diagnostics diagnostics})
 
-(fn plugin_catalog [runtime, ^query query : Str = "", ^state state : Str = ""]
+(fn plugin_catalog [runtime, ^query : Str = "", ^state : Str = ""]
   (run_composition_change
     runtime/h/snapshots
     (fn []
@@ -249,7 +249,7 @@
       ensure
         (release_snapshot runtime/h/snapshots lease)))))
 
-(fn inspect_descriptor [runtime, id : Str, ^revision revision = nil, ^candidate candidate = nil]
+(fn inspect_descriptor [runtime, id : Str, ^revision = nil, ^candidate = nil]
   (run_composition_change
     runtime/h/snapshots
     (fn []

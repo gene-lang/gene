@@ -5,7 +5,7 @@
 
 (type PluginMetadataError : Error)
 
-(fn capabilities [items, ^registry_requirements registry_requirements : Bool = false]
+(fn capabilities [items, ^registry_requirements : Bool = false]
   (let values (?? items []))
   (if (!= ($head values) List)
     (fail (PluginMetadataError ^_msg "plugin capabilities must be a list")))
@@ -88,7 +88,7 @@
   (store .Store:put (metadata_latest_key record/id record/digest) key)
   record)
 
-(fn remember_descriptor [store, build : Str, digest : Str, plugin, ^mode mode : Str = "full"]
+(fn remember_descriptor [store, build : Str, digest : Str, plugin, ^mode : Str = "full"]
   (let data (descriptor_data plugin))
   (let key (metadata_key plugin/id digest build))
   (let record
@@ -119,7 +119,7 @@
   (store .Store:put (observation_key plugin/id digest) (metadata_key plugin/id digest build))
   record)
 
-(fn remember_failure [store, build : Str, digest : Str, id : Str, message, ^mode mode : Str = "activation"]
+(fn remember_failure [store, build : Str, digest : Str, id : Str, message, ^mode : Str = "activation"]
   (let key (metadata_key id digest build))
   (let record
     (if (store .Store:has? key)

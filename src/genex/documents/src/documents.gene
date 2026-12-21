@@ -18,7 +18,7 @@
       (invalid "Filenames cannot contain control characters.")))
   leaf)
 
-(fn prefix? [data : Bytes, expected : Bytes, ^offset offset : Int = 0] : Bool
+(fn prefix? [data : Bytes, expected : Bytes, ^offset : Int = 0] : Bool
   (&&
     (>= ($binary/size data) (+ offset ($binary/size expected)))
     (== ($binary/slice data offset ($binary/size expected)) expected)))

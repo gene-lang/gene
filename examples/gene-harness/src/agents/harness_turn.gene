@@ -57,7 +57,7 @@
   {^workspace objects/workspace ^manager objects/manager ^session (objects/session session)})
 
 (fn workspace_bindings [h : Harness, snapshot, session : Str, workspace_root : Str,
-                        ^extra extra = {}]
+                        ^extra = {}]
   (let bindings (function_bindings snapshot))
   (map_for [name value] in (host_object_bindings h session workspace_root) (bindings .put name value))
   (bindings .put "doc" (fn [name : Str] (doc h name ^snapshot snapshot)))
@@ -109,7 +109,7 @@
 
 """))
 
-(fn evaluate_harness_turn [h : Harness, number : Int, workspace_root : Str, text : Str, ^session session : Str = "default", ^round round = nil, ^reviewer reviewer = nil, ^timeout_ms timeout_ms : Int = 600000, ^max_memory_mb max_memory_mb : Int = 1024, ^console_sink console_sink = nil, ^recall recall_function = nil, ^record record = nil, ^bindings extra_bindings = {}, ^lease supplied_lease = nil, ^after_patch_rename after_patch_rename = nil, ^coordinated coordinated : Bool = false, ^turn_context turn_context = {}, ^publication_preview publication_preview = nil]
+(fn evaluate_harness_turn [h : Harness, number : Int, workspace_root : Str, text : Str, ^session : Str = "default", ^round = nil, ^reviewer = nil, ^timeout_ms : Int = 600000, ^max_memory_mb : Int = 1024, ^console_sink = nil, ^recall:recall_function = nil, ^record = nil, ^bindings:extra_bindings = {}, ^lease:supplied_lease = nil, ^after_patch_rename = nil, ^coordinated : Bool = false, ^turn_context = {}, ^publication_preview = nil]
   (let lease (if ($absent? supplied_lease) (acquire_snapshot h/snapshots) else supplied_lease))
   (let turn_ref ($cell nil))
   (let drained ($cell false))

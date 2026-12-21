@@ -140,7 +140,7 @@
   (set view/attach_button/disabled (! enabled)))
 
 (fn selection_prompt [path : Str, revision : Str, start : Int, finish : Int, source : Str,
-                      ^kind kind : Str = "selection"] : Str
+                      ^kind : Str = "selection"] : Str
   (var label (if (== kind "log") "Harness host log" else "Gene selection"))
   $"[${label}] ${path} (UTF-8 bytes ${start}-${finish}, revision ${revision})\n```gene\n${source}\n```")
 

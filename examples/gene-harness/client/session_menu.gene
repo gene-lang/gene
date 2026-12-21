@@ -32,7 +32,7 @@
   ($dom/set_style menu/panel "top" $"${top}px"))
 
 (fn mutate_session [menu : SessionMenu, method : Str, changes : Any,
-    ^suffix suffix : Str = "", ^accepted accepted : Int = 200] : Nil
+    ^suffix : Str = "", ^accepted : Int = 200] : Nil
   (if menu/pending (return))
   (var generation menu/generation)
   (var id (text menu/session/id))

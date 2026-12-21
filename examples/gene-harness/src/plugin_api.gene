@@ -39,8 +39,8 @@
 # A bound logger under plugin/<id>/… with `plugin` in the target. The host
 # stamps the contributing plugin, so a logger cannot impersonate another one.
 (fn plugin_log [host] : Any
-  (fn [message : Str, ^level level : Str = "info", ^type type : Str = "log",
-       ^data data = nil, ^event event = nil] : Nil
+  (fn [message : Str, ^level : Str = "info", ^type : Str = "log",
+       ^data = nil, ^event = nil] : Nil
     (host .PluginHost:log type message ^level level ^data data ^event event)))
 
 # nil when the calling code is not running as part of a session.
@@ -90,7 +90,7 @@
   (message show [id : Str] : Any)
   (message import_file [path : Str] : Any)
   (message page [id : Str, page : Int] : Any)
-  (message store [name : Str, data, ^source source : Str = "upload"] : Any))
+  (message store [name : Str, data, ^source : Str = "upload"] : Any))
 
 
 # The channel host (seam "channels/host"): queues, authority and receipts
@@ -108,17 +108,17 @@
 # caller's `initiators` row; identity, sequence and digest rules are the round
 # controller's. A retried request id returns its recorded receipt.
 (protocol AdmissionHost
-  (message create_session [^id id : Str = "", ^kind kind : Str = "automated", ^title title : Str = "",
-                           ^first_request first_request : Str = "", ^origin origin = nil] : Any)
+  (message create_session [^id : Str = "", ^kind : Str = "automated", ^title : Str = "",
+                           ^first_request : Str = "", ^origin = nil] : Any)
   (message session [session : Str] : Any)
-  (message sessions [^origin_owner origin_owner : Str = ""] : Any)
+  (message sessions [^origin_owner : Str = ""] : Any)
   (message busy? [session : Str] : Bool)
   (message update_session [session : Str, changes] : Any)
   (message delete_session [session : Str] : Bool)
   (message receipt [session : Str, request_id : Str] : Any)
   (message check_model_settings [settings] : Any)
-  (message submit [session : Str, request_id : Str, text : Str, ^initiator initiator : Str,
-                   ^input input = nil, ^model_settings model_settings = nil] : Any))
+  (message submit [session : Str, request_id : Str, text : Str, ^initiator : Str,
+                   ^input = nil, ^model_settings = nil] : Any))
 
 (protocol SessionHost
   (message record [session : Str] : Any)
@@ -132,9 +132,9 @@
   (message settings [] : Any)
   (message configure [settings] : Any)
   (message preview [name : Str, state = {}] : Any)
-  (message validate [tree, ^view view : Str = ""] : Any)
-  (message receipts [^view view : Str = "", ^status status : Str = "", ^input_id input_id : Str = "",
-                     ^before before : Int = 0, ^limit limit : Int = 25] : Any))
+  (message validate [tree, ^view : Str = ""] : Any)
+  (message receipts [^view : Str = "", ^status : Str = "", ^input_id : Str = "",
+                     ^before : Int = 0, ^limit : Int = 25] : Any))
 
 # A browser redirect reference carries no owner credential. Only the
 # authenticated HTTP host resolves it to a navigation URL.
@@ -152,7 +152,7 @@
   (message start [] : Any)
   (message command [context : CommandContext] : Any)
   (message targets [] : Any)
-  (message observe [target : Str, ^query query : Str = ""] : Any)
+  (message observe [target : Str, ^query : Str = ""] : Any)
   (message act [target : Str, observation : Str, name : Str, params, request : Str] : Any)
   (message receipt [request : Str] : Any))
 
@@ -164,13 +164,13 @@
   (message close [mode : Str, session : Str] : Any))
 
 (protocol CompositionHost
-  (message register [id : Str, source, ^dependencies dependencies = [], ^replace replace : Bool = false] : Any)
+  (message register [id : Str, source, ^dependencies = [], ^replace : Bool = false] : Any)
   (message states [] : Any)
   (message inspect [id : Str] : Any)
   (message enable [id : Str, enabled : Bool] : Any)
   (message restore [id : Str] : Any)
-  (message history [id : Str = "", ^limit limit : Int = 50, ^before before = nil, ^page page : Bool = false] : Any)
-  (message revert [id : Str, revision : Int, ^expected expected = nil] : Any))
+  (message history [id : Str = "", ^limit : Int = 50, ^before = nil, ^page : Bool = false] : Any)
+  (message revert [id : Str, revision : Int, ^expected = nil] : Any))
 
 (protocol DelegationHost
   (message stage [request] : Any)
@@ -182,13 +182,13 @@
 # Workspace memory (docs/book/memory.md). Notes are canonical host state: a
 # plugin reads and delivers them through this handle and cannot write them.
 (protocol MemoryHost
-  (message search [query : Str, ^limit limit : Int = 5] : Any)
-  (message get [id : Str, ^revision revision = nil] : Any)
+  (message search [query : Str, ^limit : Int = 5] : Any)
+  (message get [id : Str, ^revision = nil] : Any)
   (message sources [id : Str] : Any)
   (message prepare_request [context] : Any)
   (message command [raw : Str] : Any)
   # Operator controls behind the memory view. They are not model functions.
-  (message notes [^all all : Bool = false] : Any)
+  (message notes [^all : Bool = false] : Any)
   (message duplicates [] : Any)
   (message pin [id : Str, pinned : Bool] : Any)
   (message correct [id : Str, text : Str, expected_revision : Int] : Any)
@@ -201,7 +201,7 @@
 (protocol ImageHost
   (message begin [request] : Any)
   (message generate [run : Str, instructions : Str] : Any)
-  (message review [run : Str, instructions : Str, ^repair repair : Bool = false] : Any)
+  (message review [run : Str, instructions : Str, ^repair : Bool = false] : Any)
   (message finish [run : Str, reason : Str] : Any)
   (message image_input [run : Str, id : Str] : Any))
 
@@ -211,7 +211,7 @@
 (protocol DecisionHost
   (message decide [request] : Any)
   (message engines [] : Any)
-  (message status [^use use : Str = ""] : Any))
+  (message status [^use : Str = ""] : Any))
 
 (protocol PluginHost
   (message execution_budget [] : Any)
@@ -229,10 +229,10 @@
   (message replace_contribution [registry : Str, payload] : Str)
   (message subscribe [selector, handler] : Any)
   (message subscribe_log [selector, handler] : Any)
-  (message log [type : Str, message : Str, ^level level : Str = "info", ^data data = nil, ^event event = nil] : Nil)
+  (message log [type : Str, message : Str, ^level : Str = "info", ^data = nil, ^event = nil] : Nil)
   (message emit_event [name : Str, payload] : Any)
-  (message state [^session session = nil] : Any)
-  (message update_state [value, ^session session = nil] : Any)
+  (message state [^session = nil] : Any)
+  (message update_state [value, ^session = nil] : Any)
   # Feature records: workspace-scoped, keyed by kind and key, shared by every
   # implementation of the feature. Reads always see the latest write.
   (message put_record [kind : Str, key : Str, value] : Any)
@@ -243,7 +243,7 @@
   # activation is published (and, with ^slot, only while this plugin holds that
   # feature_slots row); quiesce runs when it stops producing; it is cancelled
   # when the activation retires.
-  (message service [name : Str, body, ^slot slot = nil, ^quiesce quiesce = nil] : Str)
+  (message service [name : Str, body, ^slot = nil, ^quiesce = nil] : Str)
   (message notify [message] : Any)
   (message notifications [] : Any)
   (message notification_update [id : Str, changes] : Any)

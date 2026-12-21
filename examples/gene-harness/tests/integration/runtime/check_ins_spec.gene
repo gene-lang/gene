@@ -20,7 +20,7 @@
 (import inbox_snapshot ^from "../../../src/notifications/inbox")
 (import channel_addressed ^from "../../../src/runtime/addressed")
 
-(fn wait_for [predicate, message : Str, ^timeout_ms timeout_ms : Int = 20000]
+(fn wait_for [predicate, message : Str, ^timeout_ms : Int = 20000]
   (let due (+ ($os/monotonic_ms) timeout_ms))
   (while (! (predicate))
     ($assert (< ($os/monotonic_ms) due) message)
@@ -32,7 +32,7 @@
   (map_for [key value] in values (config .put ($to_str key) value))
   ($fs/write_text_atomic path ($serde/write_data config)))
 
-(fn verdict [name : Str, ^now now = 0.1]
+(fn verdict [name : Str, ^now = 0.1]
   (let probabilities {^advancing 0.0 ^verifying 0.0 ^repeating 0.0 ^blocked 0.0 ^drifting 0.0})
   (probabilities .put name 1.0)
   {^model "fixture-1" ^answers {^progress {^choice name ^probabilities probabilities} ^operator_now {^noul now}}})

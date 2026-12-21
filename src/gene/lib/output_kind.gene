@@ -761,7 +761,7 @@
     ^head head_text
     ^head_kind head_kind))
 
-(fn gene_lex [text : Str, ^tokens tokens : Bool = true] : GeneScan
+(fn gene_lex [text : Str, ^tokens : Bool = true] : GeneScan
   @doc "Tokenizes a text and reports its structure as a GeneScan. `^tokens false` skips the token objects a detector does not need; a prefix over 64 KB or 4096 tokens stops early and reports `capped`. Never raises."
   (gene_lex_bytes text ($str/to_utf8 text) tokens))
 
@@ -964,7 +964,7 @@
 # detect
 # ---------------------------------------------------------------------------
 
-(fn detect [text : Str, ^hint hint : Str = "", ^path path : Str = ""] : Detected
+(fn detect [text : Str, ^hint : Str = "", ^path : Str = ""] : Detected
   @doc "Classifies the text an output is about to show: an explicit `^hint` first, then a `^path` extension, then strict JSON, Gene's lexical structure, and Markdown's weighted signals. Never raises, and never reads or evaluates the text."
   (if (!= hint "")
     (var hinted (known_kind hint))

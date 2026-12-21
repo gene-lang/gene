@@ -2,7 +2,7 @@
 (mod model_choices)
 (import ProviderError ^from "../plugin_api")
 
-(fn named_model_choice [catalog, value : Str, effort : Str = "auto", ^current_provider current_provider = nil]
+(fn named_model_choice [catalog, value : Str, effort : Str = "auto", ^current_provider = nil]
   (let name ($str/trim value))
   (if (== name "default") (return {}))
   (for preset in (?? catalog/presets [])

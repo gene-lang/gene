@@ -36,8 +36,8 @@
     (close_channel_store queues)
     (close_channel_store owner)))
 
-(fn post [fixture, message : Str, text : Str, ^author author : Str = "UOWNER",
-          ^thread thread : Str = "1.000001", ^start start : Bool = false]
+(fn post [fixture, message : Str, text : Str, ^author : Str = "UOWNER",
+          ^thread : Str = "1.000001", ^start : Bool = false]
   (enqueue fixture/queues
     {^transport "slack" ^account "dobi" ^team "T123" ^channel "C123"
      ^thread thread ^message message ^author author ^text text}

@@ -4,11 +4,11 @@
 (import ImageError ^from "../../../src/plugin_api")
 (import png ^from "../../fixtures/png")
 
-(fn input [^options options = {}]
+(fn input [^options = {}]
   {^model "fixture/png" ^size "1024x1024" ^background "auto"
    ^max_attempts 3 ^reference_count 1 ^timeout_ms 120000 ^options options})
 
-(fn endpoint [tag, ^parameters parameters = nil]
+(fn endpoint [tag, ^parameters = nil]
   {^provider_tag tag ^provider_slug $"options-${tag}"
    ^supported_parameters (?? parameters
      {^resolution {^type "enum" ^values ["1K" "2K"]}
@@ -16,8 +16,8 @@
       ^output_format {^type "enum" ^values ["png" "jpeg"]}
       ^input_references {^type "range" ^min 0 ^max 4}})})
 
-(fn discovery [endpoints, ^model_input model_input = ["text" "image"], ^missing missing : Bool = false,
-               ^model model : Str = "fixture/png"]
+(fn discovery [endpoints, ^model_input = ["text" "image"], ^missing : Bool = false,
+               ^model : Str = "fixture/png"]
   (fn [request]
     ($assert (== request/method "GET"))
     ($assert ($absent? request/headers/authorization))

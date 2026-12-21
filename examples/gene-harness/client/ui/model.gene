@@ -51,7 +51,7 @@
       (return node)))
   nil)
 
-(fn notice [ui : UiClient, value : Str, ^key key : Str = "feedback", ^origin origin : Any = nil, ^sticky sticky : Bool = false, ^severity severity : Str = "info", ^action action : Any = nil] : Nil
+(fn notice [ui : UiClient, value : Str, ^key : Str = "feedback", ^origin : Any = nil, ^sticky : Bool = false, ^severity : Str = "info", ^action : Any = nil] : Nil
   (var captured
     :
     Any

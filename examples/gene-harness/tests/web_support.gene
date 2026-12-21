@@ -2,7 +2,7 @@
 (import source_path:package_path ^from "./support")
 (import api connect discover ^from "../src/cli/client")
 
-(fn launch_host [root : Str, ^script responses = nil, ^port port = nil, ^restart_port restart_port = nil, ^supervised supervised : Bool = false, ^offline offline : Bool = true, ^recovery recovery : Bool = false, ^managed managed : Bool = false]
+(fn launch_host [root : Str, ^script:responses = nil, ^port = nil, ^restart_port = nil, ^supervised : Bool = false, ^offline : Bool = true, ^recovery : Bool = false, ^managed : Bool = false]
   ($fs/make_dir root)
   (let canonical ($fs/real_path root))
   (let entry (if supervised "src/runtime/supervisor.gene" else "src/main.gene"))
@@ -24,7 +24,7 @@
     ($os/exec_async ^timeout_ms 120000 ^max_bytes 1048576 ($os/executable_path) arguments...))
   {^root canonical ^process process})
 
-(fn ready_host [host, ^previous previous : Str = "", ^timeout_ms timeout_ms : Int = 20000]
+(fn ready_host [host, ^previous : Str = "", ^timeout_ms : Int = 20000]
   (let due (+ ($os/monotonic_ms) timeout_ms))
   (loop
     (if host/process/.done?
@@ -35,7 +35,7 @@
     ($assert (< ($os/monotonic_ms) due) "Host did not publish a ready connection")
     ($sleep 20)))
 
-(fn start_host [root : Str, ^script responses = nil, ^port port = nil, ^supervised supervised : Bool = false, ^offline offline : Bool = true, ^recovery recovery : Bool = false, ^ready_timeout_ms ready_timeout_ms : Int = 20000]
+(fn start_host [root : Str, ^script:responses = nil, ^port = nil, ^supervised : Bool = false, ^offline : Bool = true, ^recovery : Bool = false, ^ready_timeout_ms : Int = 20000]
   (let host (launch_host ^script responses ^port port ^supervised supervised ^offline offline ^recovery recovery root))
   (try
     (host .put "connection" (ready_host ^timeout_ms ready_timeout_ms host))
@@ -61,7 +61,7 @@
   (host .put "reaped" true)
   result)
 
-(fn cli [root : Str, arguments, ^expected expected : Int = 0]
+(fn cli [root : Str, arguments, ^expected : Int = 0]
   (let args ["run" "--snapshot" (package_path "src/main.gene") "--workspace" root "--json"])
   (for arg in arguments
     (args .push arg))

@@ -121,7 +121,7 @@
 # proposed, otherwise `memory_ref` (when anything can be admitted) and a small
 # `memory_summary`. Only a round the user started can save notes; a child or
 # trigger proposal is rejected here, quietly and without a blob.
-(fn capture_round_memory [runtime, session : Str, round, number : Int, turn, outcome, ^kind kind : Str = "interactive"]
+(fn capture_round_memory [runtime, session : Str, round, number : Int, turn, outcome, ^kind : Str = "interactive"]
   (let captured (captured_memory turn outcome/memory))
   (if (&& ($absent? captured/error) ($absent? captured/data)) (return {}))
   (if (!= round/initiator "user")

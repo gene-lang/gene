@@ -10,7 +10,7 @@
 
 (type HostedComposition ^^private ^props {^token Any}
   (impl CompositionHost
-    (message register [id : Str, source, ^dependencies dependencies = [], ^replace replace : Bool = false] : Any
+    (message register [id : Str, source, ^dependencies = [], ^replace : Bool = false] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (register_plugin ^readiness runtime/services/values/readiness runtime/workspace runtime/h id source ^dependencies dependencies ^replace replace)))
     (message states [] : Any
@@ -31,12 +31,12 @@
     (message restore [id : Str] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (restore_plugin ^readiness runtime/services/values/readiness runtime/workspace runtime/h id)))
-    (message history [id : Str = "", ^limit limit : Int = 50, ^before before = nil, ^page page : Bool = false] : Any
+    (message history [id : Str = "", ^limit : Int = 50, ^before = nil, ^page : Bool = false] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (if page
         (plugin_history_page runtime/workspace id ^limit limit ^before before)
         else (plugin_history runtime/workspace id ^limit limit ^before before))))
-    (message revert [id : Str, revision : Int, ^expected expected = nil] : Any
+    (message revert [id : Str, revision : Int, ^expected = nil] : Any
       (let runtime (/runtime (require_service self)))
       (immutable_view (revert_plugin ^readiness runtime/services/values/readiness runtime/workspace runtime/h id revision ^expected expected)))))
 

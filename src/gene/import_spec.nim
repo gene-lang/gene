@@ -116,9 +116,6 @@ proc collectImportSelections(items: openArray[Value], prefix: seq[string],
   let initialCount = selections.len
   var i = 0
   while i < items.len:
-    if items[i].isSymbol(","):
-      inc i
-      continue
     let (path, alias, grouped) = importSelectionParts(items, i)
     if "*" in path:
       raise newException(GeneError, "an import wildcard must be the only selector")

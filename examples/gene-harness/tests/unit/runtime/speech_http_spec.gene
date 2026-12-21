@@ -18,12 +18,12 @@
   (message wait_closed [] : (Task Nil Error) (spawn nil)))
 
 (type FixtureHttp ^props {^requests Any ^body Any ^status Int}
-  (message stream [^method method : Str, ^url url : Str, ^headers headers,
-                   ^body body : Str, ^timeout_ms timeout_ms : Int, ^max_bytes max_bytes : Int]
+  (message stream [^method : Str, ^url : Str, ^headers,
+                   ^body : Str, ^timeout_ms : Int, ^max_bytes : Int]
     (self/requests/.get .push {^method method ^url url ^headers headers ^body body})
     (spawn {^status self/status ^body self/body}))
-  (message request [^method method : Str, ^url url : Str, ^headers headers,
-                    ^body body : Bytes, ^timeout_ms timeout_ms : Int, ^max_bytes max_bytes : Int]
+  (message request [^method : Str, ^url : Str, ^headers,
+                    ^body : Bytes, ^timeout_ms : Int, ^max_bytes : Int]
     (self/requests/.get .push {^method method ^url url ^headers headers ^body body})
     (spawn {^status self/status ^body ($binary/from_str "{\"text\":\"fixture transcript\"}")})))
 

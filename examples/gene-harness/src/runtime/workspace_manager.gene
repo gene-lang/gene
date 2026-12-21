@@ -125,8 +125,8 @@
       """
 """)))
 
-(fn manager_probe [manager, entry, ^timeout_ms timeout_ms : Int = 700,
-  ^starting starting : Bool = false]
+(fn manager_probe [manager, entry, ^timeout_ms : Int = 700,
+  ^starting : Bool = false]
   (let result
     {
       ^id entry/id
@@ -239,7 +239,7 @@
     task/.cancel
     task/.join))
 
-(fn manager_save_settings [entry, changes, ^expected expected : Str = ""]
+(fn manager_save_settings [entry, changes, ^expected : Str = ""]
   (if (lock_held? $"${entry/dir}/.gene-harness/lock")
     (let due (+ ($os/monotonic_ms) 10000))
       (api ^deadline due
@@ -463,7 +463,7 @@
   (manager_forget_status manager entry/id)
   {^id entry/id ^status "deleted"})
 
-(fn manager_operation [manager, operation : Str, values = {}, ^confirmed confirmed : Bool = false]
+(fn manager_operation [manager, operation : Str, values = {}, ^confirmed : Bool = false]
   (manager/gate
     (fn []
       (manager/busy .set true)
