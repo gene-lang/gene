@@ -51,14 +51,14 @@
 
 (fn cos [x]
   ^errors []
-  @doc "Returns the cosine of `x`, given in radians, as a Float. Example: `($math/cos 0)` is `1.0`."
+  @doc "Returns the cosine of `x`, given in radians, as a Float. Example: `($math/cos 0)` is `1.0`. An infinite `x` is a fault, because the cosine has no value there."
   @see ["book/values/numbers"]
   @for "gene/math/cos"
   nil)
 
 (fn exp [x]
   ^errors []
-  @doc "Returns e raised to the power `x`, as a Float. Example: `($math/exp 0)` is `1.0`."
+  @doc "Returns e raised to the power `x`, as a Float. Example: `($math/exp 0)` is `1.0`. A finite `x` too large for a Float is a fault, not `inf`; `($math/exp -inf)` is `0.0` and `($math/exp inf)` is `inf`."
   @see ["book/values/numbers"]
   @for "gene/math/exp"
   nil)
@@ -72,7 +72,7 @@
 
 (fn hypot [x, y]
   ^errors []
-  @doc "Returns the square root of `x` squared plus `y` squared, as a Float: the length of the hypotenuse. Example: `($math/hypot 3 4)` is `5.0`."
+  @doc "Returns the square root of `x` squared plus `y` squared, as a Float: the length of the hypotenuse. Example: `($math/hypot 3 4)` is `5.0`. A result too large for a Float is a fault, not `inf`."
   @see ["book/values/numbers"]
   @for "gene/math/hypot"
   nil)
@@ -121,7 +121,7 @@
 
 (fn pow [base, exponent]
   ^errors []
-  @doc "Returns `base` raised to `exponent`, as a Float. Example: `($math/pow 2 10)` is `1024.0` and `($math/pow 2 -1)` is `0.5`. A zero base with a negative exponent is a `division by zero` fault, as `1 / 0` is."
+  @doc "Returns `base` raised to `exponent`, as a Float. Example: `($math/pow 2 10)` is `1024.0` and `($math/pow 2 -1)` is `0.5`. A zero base with a negative exponent is a `division by zero` fault, as `1 / 0` is. A result too large for a Float, or a negative base with a fractional exponent, is also a fault: `$math` functions never turn finite arguments into `inf` or `nan`."
   @see ["book/values/numbers"]
   @for "gene/math/pow"
   nil)
@@ -142,7 +142,7 @@
 
 (fn sin [x]
   ^errors []
-  @doc "Returns the sine of `x`, given in radians, as a Float. Example: `($math/sin 0)` is `0.0`."
+  @doc "Returns the sine of `x`, given in radians, as a Float. Example: `($math/sin 0)` is `0.0`. An infinite `x` is a fault, because the sine has no value there."
   @see ["book/values/numbers"]
   @for "gene/math/sin"
   nil)
@@ -156,7 +156,7 @@
 
 (fn tan [x]
   ^errors []
-  @doc "Returns the tangent of `x`, given in radians, as a Float. Example: `($math/tan 0)` is `0.0`."
+  @doc "Returns the tangent of `x`, given in radians, as a Float. Example: `($math/tan 0)` is `0.0`. An infinite `x` is a fault, because the tangent has no value there."
   @see ["book/values/numbers"]
   @for "gene/math/tan"
   nil)

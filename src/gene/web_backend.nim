@@ -6586,20 +6586,22 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
     of "math/abs": "Math.abs(" & arguments[0] & ")"
     of "math/sign": "Math.sign(" & arguments[0] & ")"
     of "math/sqrt": "$gene_math_sqrt(" & arguments[0] & ")"
-    of "math/exp": "Math.exp(" & arguments[0] & ")"
+    of "math/exp": "$gene_math_unary(" & arguments[0] & ", \"math/exp\", Math.exp)"
     of "math/log": "$gene_math_log(" & arguments[0] & ", \"math/log\", Math.log)"
     of "math/log2": "$gene_math_log(" & arguments[0] & ", \"math/log2\", Math.log2)"
     of "math/log10":
       "$gene_math_log(" & arguments[0] & ", \"math/log10\", Math.log10)"
-    of "math/sin": "Math.sin(" & arguments[0] & ")"
-    of "math/cos": "Math.cos(" & arguments[0] & ")"
-    of "math/tan": "Math.tan(" & arguments[0] & ")"
+    of "math/sin": "$gene_math_unary(" & arguments[0] & ", \"math/sin\", Math.sin)"
+    of "math/cos": "$gene_math_unary(" & arguments[0] & ", \"math/cos\", Math.cos)"
+    of "math/tan": "$gene_math_unary(" & arguments[0] & ", \"math/tan\", Math.tan)"
     of "math/asin": "$gene_math_arc(" & arguments[0] & ", \"math/asin\", Math.asin)"
     of "math/acos": "$gene_math_arc(" & arguments[0] & ", \"math/acos\", Math.acos)"
     of "math/atan": "Math.atan(" & arguments[0] & ")"
     of "math/atan2": "Math.atan2(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/pow": "$gene_math_pow(" & arguments[0] & ", " & arguments[1] & ")"
-    of "math/hypot": "Math.hypot(" & arguments[0] & ", " & arguments[1] & ")"
+    of "math/hypot":
+      "$gene_math_binary(" & arguments[0] & ", " & arguments[1] &
+        ", \"math/hypot\", Math.hypot)"
     of "math/min": "Math.min(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/max": "Math.max(" & arguments[0] & ", " & arguments[1] & ")"
     of "math/clamp":
@@ -9484,6 +9486,33 @@ proc emitModule(module: WebModule, typescript: bool,
     emitter.line("function $gene_math_sqrt(" & numParam & ")" & numReturn &
       " { if (x < 0) throw new $gene_runtime_range_error(" &
       "\"math/sqrt expects a non-negative number\"); return Math.sqrt(x); }")
+  # A `$math` function raises where it would invent an infinity or a NaN, as
+  # `finiteMathResult` does in the VM: a NaN from arguments that were not NaN,
+  # or an infinity from finite arguments. Infinite arguments pass through.
+  if moduleUsesBuiltin(module, ["math/exp", "math/sin", "math/cos", "math/tan",
+                                "math/pow", "math/hypot"]):
+    let numReturn = if typescript: ": number" else: ""
+    let totalParams = if typescript: "r: number, where: string, x: number, y: number"
+                      else: "r, where, x, y"
+    emitter.line("function $gene_math_total(" & totalParams & ")" & numReturn &
+      " { if (r !== r) { if (x === x && y === y) throw new $gene_runtime_range_error(" &
+      "where + \" has no numeric result\"); } " &
+      "else if (r === Infinity || r === -Infinity) { " &
+      "if (Number.isFinite(x) && Number.isFinite(y)) throw new $gene_runtime_range_error(" &
+      "where + \" result is out of range\"); } return r; }")
+  if moduleUsesBuiltin(module, ["math/exp", "math/sin", "math/cos", "math/tan"]):
+    let unaryParams = if typescript: "x: number, where: string, op: (n: number) => number"
+                      else: "x, where, op"
+    let numReturn = if typescript: ": number" else: ""
+    emitter.line("function $gene_math_unary(" & unaryParams & ")" & numReturn &
+      " { return $gene_math_total(op(x), where, x, x); }")
+  if moduleUsesBuiltin(module, ["math/hypot"]):
+    let binaryParams = if typescript:
+      "x: number, y: number, where: string, op: (a: number, b: number) => number"
+      else: "x, y, where, op"
+    let numReturn = if typescript: ": number" else: ""
+    emitter.line("function $gene_math_binary(" & binaryParams & ")" & numReturn &
+      " { return $gene_math_total(op(x, y), where, x, y); }")
   if moduleUsesBuiltin(module, ["math/pow"]):
     # Zero to a negative power is `1 / 0`: the VM raises the division error
     # (`biMathPow`) where `Math.pow` would return Infinity.
@@ -9491,7 +9520,8 @@ proc emitModule(module: WebModule, typescript: bool,
     let numReturn = if typescript: ": number" else: ""
     emitter.line("function $gene_math_pow(" & powParams & ")" & numReturn &
       " { if (x === 0 && y < 0) throw new $gene_runtime_fault(" &
-      "{ _msg: \"division by zero\" }, [], true); return Math.pow(x, y); }")
+      "{ _msg: \"division by zero\" }, [], true); " &
+      "return $gene_math_total(Math.pow(x, y), \"math/pow\", x, y); }")
   if moduleUsesBuiltin(module, ["math/log", "math/log2", "math/log10"]):
     let logParams = if typescript: "x: number, where: string, op: (n: number) => number"
                     else: "x, where, op"

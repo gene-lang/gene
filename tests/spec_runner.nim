@@ -5481,6 +5481,21 @@ suite "spec — gene/math from design (§7.8)":
     check_eval_error("($math/pow 0 -0.5)", "division by zero")
     check_eval("[($math/pow 0 0) ($math/pow 0 2) ($math/pow 2 -1)]",
                "[1.0 0.0 0.5]")
+  test "math functions raise instead of returning a new inf or nan":
+    # Overflow from finite arguments, and a NaN from arguments that were not NaN.
+    for call in ["($math/exp 1000)", "($math/pow 10 400)", "($math/pow 10.0 400.0)",
+                 "($math/hypot 1.7e308 1.7e308)"]:
+      check_eval_error(call, "result is out of range")
+    for call in ["($math/pow -8 0.5)", "($math/sin inf)", "($math/cos -inf)",
+                 "($math/tan inf)"]:
+      check_eval_error(call, "has no numeric result")
+    # Arguments that are already inf or nan pass through.
+    check_eval("[($math/exp -inf) ($math/exp inf) ($math/pow inf 2) " &
+               " ($math/pow 2 inf) ($math/pow inf 0) ($math/hypot inf 1)]",
+               "[0.0 inf inf inf 1.0 inf]")
+    check_eval("(!= ($math/exp nan) ($math/exp nan))", "true")
+    # Plain arithmetic is not checked.
+    check_eval("[(* 1e308 10) (- inf inf)]", "[inf nan]")
   test "min, max, and clamp keep the winning argument":
     # Returning the argument rather than a rebuilt value keeps Int precision
     # past the Float mantissa, and keeps the result's kind predictable.

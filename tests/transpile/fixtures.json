@@ -2858,6 +2858,42 @@
       }
     },
     {
+      "id": "math.non_finite_results_raise",
+      "source": "[(try (== ($math/exp 1000.0) 0.0) catch RuntimeFault true) (try (== ($math/pow -8.0 0.5) 0.0) catch RuntimeFault true) (try (== ($math/pow 10.0 400.0) 0.0) catch RuntimeFault true) (try (== ($math/hypot 1.7e308 1.7e308) 0.0) catch RuntimeFault true) (== ($math/pow 2.0 -2.0) 0.25)]",
+      "web_source": "(mod math_non_finite ^profile web) (fn run [] : (List Bool) [(try (== ($math/exp 1000.0) 0.0) catch RuntimeFault true) (try (== ($math/pow -8.0 0.5) 0.0) catch RuntimeFault true) (try (== ($math/pow 10.0 400.0) 0.0) catch RuntimeFault true) (try (== ($math/hypot 1.7e308 1.7e308) 0.0) catch RuntimeFault true) (== ($math/pow 2.0 -2.0) 0.25)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
       "id": "math.sqrt_pow_agree",
       "source": "(fn run [] : F64 (+ ($math/sqrt 16.0) ($math/pow 2.0 10.0))) (run)",
       "web_source": "(mod math_sp ^profile web) (fn run [] : F64 (+ ($math/sqrt 16.0) ($math/pow 2.0 10.0)))",

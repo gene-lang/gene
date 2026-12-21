@@ -814,9 +814,28 @@ proc biMathSign(args: openArray[Value]): Value {.nimcall.} =
     newFloat(if f > 0.0: 1.0 elif f < 0.0: -1.0 else: 0.0)
 
 ## Float-in, float-out: the transcendentals have no integral result to preserve.
+proc isFiniteFloat(f: float): bool {.inline.} =
+  f == f and f != Inf and f != NegInf
+
+proc finiteMathResult(name: string, r, a, b: float): Value =
+  ## A `$math` function never invents an infinity or a NaN. It raises when the
+  ## result is not finite although the arguments gave no reason for that: a NaN
+  ## from arguments that were not NaN has no numeric answer, and an infinity
+  ## from finite arguments is an overflow. An argument that is already `inf`
+  ## or `nan` passes through, so `($math/exp -inf)` is `0.0` and
+  ## `($math/exp inf)` is `inf`. Plain `+`, `-` and `*` are not checked.
+  if r != r:
+    if a == a and b == b:
+      raise newException(GeneError, name & " has no numeric result")
+  elif r == Inf or r == NegInf:
+    if isFiniteFloat(a) and isFiniteFloat(b):
+      raise newException(GeneError, name & " result is out of range")
+  newFloat(r)
+
 template mathFloatFn(name: string, op: untyped): Value =
   let v = requireNumOne(name, args)
-  newFloat(op(v.toFloat))
+  let x = v.toFloat
+  finiteMathResult(name, op(x), x, x)
 
 proc biMathSqrt(args: openArray[Value]): Value {.nimcall.} =
   let v = requireNumOne("math/sqrt", args)
@@ -886,11 +905,13 @@ proc biMathPow(args: openArray[Value]): Value {.nimcall.} =
   # Zero to a negative power is `1 / 0`, which `/` refuses; so does this.
   if base == 0.0 and exponent < 0.0:
     raise newException(GeneError, "division by zero")
-  newFloat(pow(base, exponent))
+  finiteMathResult("math/pow", pow(base, exponent), base, exponent)
 
 proc biMathHypot(args: openArray[Value]): Value {.nimcall.} =
   requireNumTwo("math/hypot", args)
-  newFloat(hypot(args[0].toFloat, args[1].toFloat))
+  let x = args[0].toFloat
+  let y = args[1].toFloat
+  finiteMathResult("math/hypot", hypot(x, y), x, y)
 
 ## `min`/`max` keep both kinds when they agree and widen to Float when mixed,
 ## so `(min 1 2)` is an Int while `(min 1 2.0)` is a Float. Returning the

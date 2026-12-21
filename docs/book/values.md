@@ -64,8 +64,9 @@ Ints do not overflow:
 - `($to_float 2)` is `2.0`, and `($to_int 3.7)` truncates to `3`.
 - Dividing by zero, Int or F64, raises `division by zero`.
 
-F64 has three special values, written `inf`, `-inf`, and `nan`. Overflow
-gives an infinity, and an operation with no numeric answer gives `nan`:
+F64 has three special values, written `inf`, `-inf`, and `nan`. Plain
+arithmetic follows IEEE rules: overflow gives an infinity, and an operation
+with no numeric answer gives `nan`:
 
 ```gene runnable
 [(< -inf 0 inf) (* 1e308 10) (- inf inf) (== nan nan) (!= nan nan)]
@@ -79,10 +80,20 @@ gives an infinity, and an operation with no numeric answer gives `nan`:
 - `serde` writes them as `(serde_float "inf")`, `(serde_float "-inf")`, and
   `(serde_float "nan")`.
 
+Two kinds of operation do not follow IEEE rules, because they raise where
+IEEE would invent a value:
+
+- Division and remainder by zero raise `division by zero`, so `(/ 1.0 0.0)`
+  and `(/ 0.0 0.0)` give neither `inf` nor `nan`. So does `($math/pow 0 -1)`,
+  which is `1 / 0`.
+- A `$math` function raises when it would return `inf` or `nan` from
+  arguments that gave no reason for it. `($math/exp 1000)` overflows,
+  `($math/pow -8 0.5)` has no real answer, and both raise. An argument that is
+  already `inf` or `nan` passes through: `($math/exp -inf)` is `0.0`.
+
 > **Watch out:** `inf` and `nan` are number literals, not names, so
-> `(var inf 3)` is an error. Division is the exception to IEEE arithmetic:
-> `(/ 1.0 0.0)` and `(/ 0.0 0.0)` raise `division by zero` and do not give
-> `inf` or `nan`.
+> `(var inf 3)` is an error. `(* 1e308 10)` is `inf`, because `+`, `-`, and
+> `*` are not checked.
 
 ## Text
 
