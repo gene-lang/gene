@@ -31,19 +31,15 @@
     (let lowered (build_group "lowered sums" lowered_sum_library))
     (let shifted (build_group "shifted sum" shifted_library))
     (let mutated (build_group "mutation refutations" mutation_library))
-    (let trace ($to_str ($os/get_env "PI_SCRATCH_DIR") "/milestone2-declaration.txt"))
-    ($fs/write_text trace "foundation")
     (let limits (make_limits ^fuel 5000000))
     (let base (check_library [core... logic... loop_rules... inv_rules...] limits))
     ($assert (is_checked base) (describe_result base))
     (var environment base/environment)
-    (for decl in [sums... mutated... lowered... shifted...]
-      ($fs/write_text trace (($props decl) .get "name"))
+    (for decl in [sums... lowered... shifted... mutated...]
       (try
         (set environment (check_declaration environment decl limits))
       catch Error
         (fail ($to_str (($props decl) .get "name") ": " $err/.message))))
-    ($fs/write_text trace "stale proof rejection")
     (let stale (lemma "Fixture.stale_sum_proof" [] (bad_contract) (c "Sum.total" (io) (at "True.intro"))))
     (let result (capture (fn [] (check_declaration environment stale limits))))
     ($assert (is_rejected result) "the old proof must be rejected on the mutated AST")

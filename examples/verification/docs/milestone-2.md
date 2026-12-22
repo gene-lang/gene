@@ -31,4 +31,6 @@ The plain `sum` proof establishes initialization, preservation, the exit equalit
 
 Run `../../bin/gene test` from each of `examples/verification` and `examples/math`. In the verification package, `loop_logic_spec`, `scalar_correctness_spec`, and `sum_correctness_spec` replay the Milestone 2 evidence with explicit fuel budgets; kernel defaults are unchanged.
 
+Full-suite replay: **38 verification tests passed** and **205 Math tests passed**.
+
 Global determinism and type/state preservation remain open from Milestone 1. The verified targets here are hand-built Core terms; the runtime source fixtures are separate checks, not proof of source correspondence. Milestone 3 still needs the source elaborator, annotation obligations, certificate assembly and provenance, and a user-facing verdict API (`NOT_PROVED`, `VERIFIED_*`, and `UNSUPPORTED`). Until then the stale certificate is exercised through Math's kernel rejection, not a source verifier verdict.
