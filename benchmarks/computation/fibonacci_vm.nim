@@ -2,7 +2,7 @@
 ##
 ## The benchmark compiles each Gene program once, then measures VM execution.
 
-import ../../src/gene/[compiler, printer, types, vm]
+import ../../src/gene/[compiler, gir, printer, types, vm]
 import std/[os, strformat, strutils, times]
 
 proc fibNumber(n: int): int64 =
@@ -67,7 +67,9 @@ proc runBenchmark(source, label: string, n: int) =
   echo fmt"{label}:"
   echo fmt"  result: fib({n}) = {intResult}"
   echo fmt"  duration: {duration:.6f} seconds"
-  echo "  mode: bytecode-vm"
+  # What ran `fib`: machine code once it is hot, unless GENE_VM_JIT=0.
+  let compiled = chunk.functions[0].jit.phase == jpReady
+  echo "  mode: ", (if compiled: "jit" else: "bytecode-vm")
 
   if duration > 0.0:
     let calls = fibCallCount(n)
@@ -78,6 +80,7 @@ proc runBenchmark(source, label: string, n: int) =
   echo ""
 
 proc main() =
+  loadVmSwitches()
   let n = parseFibInput()
   runBenchmark(fibSource(n, typed = false), "untyped recursive fib", n)
   runBenchmark(fibSource(n, typed = true), "typed recursive fib", n)

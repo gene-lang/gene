@@ -36,9 +36,19 @@ type
     ## Reads a slot `depth` scopes above the defining scope of the function
     ## being compiled.
 
+  JitRangeCheck* = proc (chunk: Chunk, site: int): bool
+    ## Whether the standard library path loaded at `site` is the builtin
+    ## `$range`.
+
+  JitRange* = object
+    ## A range a loop is running over; its stop and next value are inputs.
+    step*: int64
+    inclusive*: bool
+
   JitDep* = object
     depth*, slot*: int
     refers*: JitRef
+    chunk*: Chunk            ## for a use of `$range` at instruction `slot`
 
   JitReject* = object of CatchableError
     permanent*: bool         ## no other argument or binding would help
@@ -49,9 +59,11 @@ type
 
   JitStart* = object
     ## Where compiled code takes over a running activation.
-    ip*: int                 ## a loop header; the operand stack is empty there
+    ip*: int                 ## a loop header
     slots*: seq[JitKind]     ## by local: jkNone where undefined, jkMixed where
                              ## the value is not a scalar
+    ranges*: seq[JitRange]   ## of the `for` loops it is in, outermost first:
+                             ## all the operand stack holds there
 
   OpKind = enum
     skNop, skConst, skLoad, skDefine, skRedefine, skSet, skPop, skBin, skNot
@@ -59,6 +71,9 @@ type
     skCallStack              ## the callee is below its arguments
     skCallOuter, skCallSelf
     skRet, skCheck, skDeclare, skLoopEnter, skLoopExit
+    skRangeFn                ## `$range`
+    skCallRange              ## start stop [step] -> range, next value
+    skRangeNext              ## bind slot `b` to the next value, or go to `a`
     skReject                 ## `why`, if control gets here
     skForget                 ## slots a ..< a + b start a new block undefined
 
@@ -69,11 +84,14 @@ type
     tail: bool
     value: Value
     bin: NativeFastKind
+    step: int64
+    chunk: Chunk
     why: string
 
   StackKind = object
     kind: JitKind
     proto: int               ## for jkFunc: index into `Builder.protos`
+    range: JitRange          ## for jkRange
 
   State = object
     reached: bool
@@ -97,6 +115,8 @@ type
     ops: seq[Op]
     slots: int               ## the function's own, then those of its blocks
     at: seq[int]             ## the function's bytecode index -> op index
+    loops: seq[tuple[id, first, stop: int, overRange: bool]]
+                             ## the function's own, outermost first
 
   Decoder = object
     proto: FunctionProto
@@ -113,6 +133,7 @@ type
     instances: seq[Instance]
     deps: seq[JitDep]
     resolve: JitResolver
+    isRange: JitRangeCheck
     changed: bool
 
 const
@@ -121,12 +142,13 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
-  passableOps = {opLoadStdlibPath, opLoadName, opLoadNativeFast,
+  opaqueKinds = {jkFunc, jkRangeFn, jkRange}
+  passableOps = {opLoadName, opLoadNativeFast,
     opLoadLocalField, opCallName0, opCallName1, opCallNameN, opCallLocal0,
     opCallLocal1, opCallLocalN, opMakeList, opMakeMap, opMakeSelector,
     opApplySelector, opApplySelectorTop, opGetPath, opSetPath, opSetStaticPath,
     opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
-    opPlaceSendReceiver, opNew, opForInlineBegin, opForInlineNext,
+    opPlaceSendReceiver, opNew, opForEach,
     opJumpIfPresentOrPop, opJumpIfAbsent}
     ## Instructions the JIT does not compile but that may lie on a path the
     ## compiled code never takes, such as before the loop it starts at. None can
@@ -191,6 +213,15 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
     if not d.proto.needsCallScope or up < frames.len:
       reject "an outer slot without a call scope"
     emitOp Op(kind: op, a: up - frames.len, b: slot, argc: args, tail: isTail)
+  template makesRange(at: int): bool =
+    ## A plain call whose result an inlined `for` takes at once.
+    at >= 0 and at + 1 < count and
+      chunk.instructions[at + 1].op == opForInlineBegin and
+      not chunk.instructions[at + 1].flag and
+      (chunk.instructions[at].op == opCall2 or
+       (chunk.instructions[at].op == opCall and
+        chunk.instructions[at].intArg == 3 and
+        chunk.instructions[at].names.len == 0))
   for i, inst in chunk.instructions:
     d.at[blockId][i] = d.done.ops.len
     if inst.op in passableOps:
@@ -242,6 +273,9 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
     of opLoopEnter:
       loops.add (d.loops, blockId, inst.intArg, inst.depth)
       emitOp Op(kind: skLoopEnter, b: d.loops)
+      if blockId == 0:
+        d.done.loops.add (d.loops, i + 1, inst.intArg,
+          i + 1 < count and chunk.instructions[i + 1].op == opForInlineNext)
       inc d.loops
     of opLoopBreak, opLoopContinue:
       if loops.len == 0: reject "a loop exit outside an inline loop"
@@ -308,12 +342,50 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       if inst.names.len != 0:
         emitOp Op(kind: skReject, why: "a call with named arguments")
         continue
+      if makesRange(i):
+        var step = 1'i64
+        if inst.op == opCall:
+          let given = d.done.ops[^1]
+          # The constant is the step only when no other path leads to the call,
+          # as the branches of an `if` in its place do.
+          var joined = false
+          for other in chunk.instructions:
+            if other.op in {opJump, opJumpIfFalse, opJumpIfFalseOrPop,
+                            opJumpIfTrueOrPop, opJumpIfPresentOrPop,
+                            opJumpIfAbsent} and other.intArg == i:
+              joined = true
+          if joined or given.kind != skConst or not given.value.isSmallInt or
+              given.value.smallIntVal == 0:
+            emitOp Op(kind: skReject, why: "a range step that is not a constant")
+            continue
+          step = given.value.smallIntVal
+        emitOp Op(kind: skCallRange, argc: (if inst.op == opCall: 3 else: 2),
+                  step: step)
+        continue
       emitOp Op(kind: skCallStack, tail: inst.tail,
                 argc: (case inst.op
                        of opCall0: 0
                        of opCall1: 1
                        of opCall2: 2
                        else: inst.intArg))
+    of opLoadStdlibPath:
+      let path = constant(inst.intArg)
+      if path.kind == vkNode and path.props.len == 0 and path.body.len == 1 and
+          path.body[0].kind == vkString and path.body[0].strVal == "range":
+        emitOp Op(kind: skRangeFn, a: i, chunk: chunk)
+      else:
+        emitOp Op(kind: skReject, why: "uses the standard library")
+    of opForInlineBegin:
+      if makesRange(i - 1): emitOp Op(kind: skNop)
+      else: emitOp Op(kind: skReject, why: "a for loop over a collection")
+    of opForInlineNext:
+      let slot = local(inst.intArg)
+      jump(skRangeNext, inst.depth)
+      d.done.ops[^1].b = slot
+      if inst.names.len > 0:
+        # The body's own bindings, in the slots after the loop variable's.
+        discard local(inst.intArg + inst.names.len)
+        emitOp Op(kind: skForget, a: slot + 1, b: inst.names.len)
     of opCheckType: emitOp Op(kind: skCheck, value: constant(inst.intArg))
     of opDeclareType:
       let names = if frames.len == 1: d.proto.localNames else: chunk.localNames
@@ -383,14 +455,15 @@ proc truthOf(kind: JitKind): Truth =
   of jkBool: tkTested
   of jkNil: tkFalse
   of jkInt, jkFloat, jkFunc: tkTrue
-  of jkMixed: reject("a test of a value of more than one kind", false)
+  of jkRangeFn, jkRange, jkMixed:
+    reject("a test of a value of more than one kind", false)
 
 proc isComparison(kind: NativeFastKind): bool =
   kind in {nfkLt, nfkGt, nfkLe, nfkGe, nfkEq, nfkNe}
 
 proc binaryKind(op: NativeFastKind, a, b: JitKind): JitKind =
   if jkMixed in {a, b}: reject("arithmetic on a value of more than one kind", false)
-  if jkFunc in {a, b}: reject("arithmetic on a function", false)
+  if ({a, b} * opaqueKinds) != {}: reject("arithmetic on a function", false)
   if op in {nfkEq, nfkNe}: return jkBool
   if jkNone in {a, b}: return (if op.isComparison: jkBool else: jkNone)
   if a notin {jkInt, jkFloat} or b notin {jkInt, jkFloat}:
@@ -423,7 +496,7 @@ proc instanceFor(b: var Builder, proto: int, params: seq[JitKind],
   made.declared = newSeq[JitKind](b.decoded[proto].slots)
   var loops = 0
   for op in made.ops:
-    if op.kind in {skJump, skBrFalse, skAnd, skOr, skLoopExit}:
+    if op.kind in {skJump, skBrFalse, skAnd, skOr, skLoopExit, skRangeNext}:
       made.isTarget[op.a] = true
     if op.kind == skLoopEnter: inc loops
   made.loopDepth = newSeq[int](loops)
@@ -447,13 +520,27 @@ proc instanceFor(b: var Builder, proto: int, params: seq[JitKind],
     for slot, kind in start.slots:
       made.slotKinds[slot] = kind
       if kind != jkNone: defined = defined or (1'u64 shl slot)
+    var stack: seq[StackKind]
+    for r in start.ranges:
+      stack.add StackKind(kind: jkRange, range: r)
+      stack.add StackKind(kind: jkInt)
+    # Each loop around the header was entered above the ranges outside it.
+    var held = 0
+    for loop in b.decoded[proto].loops:
+      if start.ip >= loop.first and start.ip < loop.stop:
+        if loop.overRange: held += 2
+        made.loopDepth[loop.id] = held
+    if held != stack.len: reject("operands under a running loop", false)
+    made.states[made.start].stack = stack
     # The declarations before the loop have run and still bind their locals.
     for op in made.ops:
       if op.kind == skDeclare:
         let wanted = annotationKind(op.value)
         if wanted == jkMixed: reject "a local's type the JIT does not know"
         if wanted != jkNone: made.declared[op.a] = wanted
-  made.states[made.start] = State(reached: true, surely: defined, maybe: defined)
+  made.states[made.start].reached = true
+  made.states[made.start].surely = defined
+  made.states[made.start].maybe = defined
   if source.hasReturnType:
     # `: Nil` discards the body's value.
     made.retDeclared =
@@ -471,11 +558,19 @@ proc instanceFor(b: var Builder, proto: int, params: seq[JitKind],
 
 proc outerRef(b: var Builder, depth, slot: int): JitRef =
   for dep in b.deps:
-    if dep.depth == depth and dep.slot == slot: return dep.refers
+    if dep.chunk == nil and dep.depth == depth and dep.slot == slot:
+      return dep.refers
   result = b.resolve(depth, slot)
   if result.kind == jrkNone:
     reject("an outer variable that is not a function or a scalar", false)
   b.deps.add JitDep(depth: depth, slot: slot, refers: result)
+
+proc needRange(b: var Builder, chunk: Chunk, site: int) =
+  ## Every use in a unit reads the same binding, so one check stands for all.
+  for dep in b.deps:
+    if dep.chunk != nil: return
+  if not b.isRange(chunk, site): reject "$range is not the builtin"
+  b.deps.add JitDep(chunk: chunk, slot: site)
 
 proc outerKind(b: var Builder, depth, slot: int): StackKind =
   let found = b.outerRef(depth, slot)
@@ -490,14 +585,14 @@ proc callKind(b: var Builder, proto: int, args: openArray[StackKind]): JitKind =
   var kinds: seq[JitKind]
   for arg in args:
     if arg.kind == jkNone: return jkNone     # not inferred yet
-    if arg.kind in {jkMixed, jkFunc}:
+    if arg.kind in opaqueKinds + {jkMixed}:
       reject("an argument that is not one kind of scalar", false)
     kinds.add arg.kind
   b.instances[b.instanceFor(proto, kinds)].ret
 
 proc noteReturn(b: var Builder, index: int, kind: JitKind) =
   template fn: untyped = b.instances[index]
-  if kind == jkFunc: reject("returns a function", false)
+  if kind in opaqueKinds: reject("returns a function", false)
   if kind == jkMixed: reject("returns more than one kind", false)
   if fn.retDeclared == jkNil: return
   if join(fn.ret, kind): b.changed = true
@@ -518,8 +613,9 @@ proc inferOnce(b: var Builder, index: int) =
         template old: untyped = fn.states[target]
         if old.stack.len != st.stack.len: reject "an uneven operand stack"
         for i in 0 ..< st.stack.len:
-          if old.stack[i].kind == jkFunc and st.stack[i].kind == jkFunc and
-              old.stack[i].proto != st.stack[i].proto:
+          if old.stack[i].kind in opaqueKinds and
+              old.stack[i] != st.stack[i] and
+              old.stack[i].kind == st.stack[i].kind:
             old.stack[i].kind = jkMixed
             changed = true
           elif old.stack[i].kind == jkNone and st.stack[i].kind != jkNone:
@@ -576,7 +672,7 @@ proc inferOnce(b: var Builder, index: int) =
         reject "a local that may be undefined"
       if st.stack.len == 0: reject "an operand stack underflow"
       let kind = st.stack[^1].kind
-      if kind == jkFunc: reject("a function in a local", false)
+      if kind in opaqueKinds: reject("a function in a local", false)
       let declared = fn.declared[op.a]
       if declared != jkNone and kind notin {jkNone, declared}:
         reject("a store that does not match its declared type", false)
@@ -619,6 +715,28 @@ proc inferOnce(b: var Builder, index: int) =
         reject("a call to something that is not a known function", false)
       let kind = b.callKind(callee.proto, args)
       called kind
+    of skRangeFn:
+      b.needRange(op.chunk, op.a)
+      push jkRangeFn
+    of skCallRange:
+      if op.argc == 3: discard pop()
+      let stop = pop().kind
+      let first = pop().kind
+      if pop().kind != jkRangeFn: reject "a for loop over a collection"
+      if first notin {jkNone, jkInt} or stop notin {jkNone, jkInt}:
+        reject("a range that is not of Ints", false)
+      st.stack.add StackKind(kind: jkRange, range: JitRange(step: op.step))
+      push jkInt
+    of skRangeNext:
+      if st.stack.len < 2 or st.stack[^2].kind != jkRange or
+          st.stack[^1].kind != jkInt:
+        reject "a for loop over a collection"
+      flow(op.a, st)
+      if fn.declared[op.b] notin {jkNone, jkInt}:
+        reject("a store that does not match its declared type", false)
+      if join(fn.slotKinds[op.b], jkInt): b.changed = true
+      st.surely = st.surely or (1'u64 shl op.b)
+      st.maybe = st.maybe or (1'u64 shl op.b)
     of skRet:
       b.noteReturn(index, pop().kind)
       falls = false
@@ -651,8 +769,8 @@ type
     ## stays symbolic until something needs it in a register.
     kind: JitKind
     proto: int
+    range: JitRange          ## for jkRange, whose `opnd` is the stop
     opnd: Opnd
-    isFloatConst: bool
 
   Translator = object
     ir: IrFunction
@@ -677,7 +795,7 @@ proc emit(t: var Translator, inst: IrInst) = t.ir.code.add inst
 proc settle(t: var Translator, at: int) =
   ## Put the operand at stack position `at` in its own register.
   let entry = t.stack[at]
-  if entry.kind in {jkFunc, jkMixed, jkNone}: return
+  if entry.kind in {jkFunc, jkRangeFn, jkMixed, jkNone}: return
   let class = classOf(entry.kind)
   let home = t.temp(at, class)
   if entry.opnd.kind == okReg and entry.opnd.reg == home: return
@@ -814,8 +932,8 @@ proc translate(b: var Builder, index: int): IrFunction =
     ## The stack every path to `target` agrees on.
     t.stack.setLen 0
     for at, entry in fn.states[target].stack:
-      var made = Operand(kind: entry.kind, proto: entry.proto)
-      if entry.kind notin {jkFunc, jkMixed, jkNone}:
+      var made = Operand(kind: entry.kind, proto: entry.proto, range: entry.range)
+      if entry.kind notin {jkFunc, jkRangeFn, jkMixed, jkNone}:
         made.opnd = reg(t.temp(at, classOf(entry.kind)))
       t.stack.add made
   var live = true
@@ -824,6 +942,9 @@ proc translate(b: var Builder, index: int): IrFunction =
       if kind in {jkNone, jkMixed}: continue
       if classOf(kind) != t.ir.classes[t.locals[slot]]: continue  # never read
       t.emit IrInst(op: irInput, dst: t.locals[slot], a: imm(slot))
+    # The ranges follow the locals: a stop and a next value for each.
+    for at in 0 ..< fn.states[fn.start].stack.len:
+      t.emit IrInst(op: irInput, dst: t.temp(at, rcInt), a: imm(fn.params.len + at))
     t.emit IrInst(op: irJmp, target: t.labels[fn.start])
     live = false
   for i, op in fn.ops:
@@ -920,6 +1041,30 @@ proc translate(b: var Builder, index: int): IrFunction =
         if op.tail:                       # a `: Nil` function drops the value
           t.emit IrInst(op: irRet, dst: -1, a: imm(0))
           live = false
+    of skRangeFn: t.stack.add Operand(kind: jkRangeFn)
+    of skCallRange:
+      if op.argc == 3: discard t.stack.pop
+      let stop = t.stack.pop
+      let first = t.stack.pop
+      discard t.stack.pop
+      # The stop moves down over `$range`; the start is already in its place.
+      t.stack.add Operand(kind: jkRange, range: JitRange(step: op.step),
+                          opnd: stop.opnd)
+      t.push(jkInt, first.opnd)
+      t.settle t.stack.high
+      t.settle t.stack.high - 1
+    of skRangeNext:
+      let over = t.stack[^2].range
+      let cond =
+        if over.step > 0: (if over.inclusive: cLe else: cLt)
+        else: (if over.inclusive: cGe else: cGt)
+      t.settleAll
+      t.emit IrInst(op: irBrNotCmp, cond: cond, dst: -1, a: t.stack[^1].opnd,
+                    b: t.stack[^2].opnd, target: t.labels[op.a])
+      t.store op.b
+      let current = t.stack.pop
+      # A next value past int64 bails; the interpreter ends the loop there.
+      t.pushResult(jkInt, IrInst(op: irAdd, a: current.opnd, b: imm(over.step)))
     of skRet:
       let value = t.stack.pop
       t.emit IrInst(op: irRet, dst: -1,
@@ -939,11 +1084,12 @@ proc translate(b: var Builder, index: int): IrFunction =
   t.ir
 
 proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
-                resolve: JitResolver, start = JitStart()): JitUnit =
+                resolve: JitResolver, isRange: JitRangeCheck,
+                start = JitStart()): JitUnit =
   ## `proto`, and every function it reaches, for arguments of these kinds; the
   ## first function is the entry. With `start.slots`, that entry is the loop
   ## header `start.ip` and `params` is ignored. Raises `JitReject`.
-  var b = Builder(resolve: resolve)
+  var b = Builder(resolve: resolve, isRange: isRange)
   if start.slots.len > 0:
     if start.slots.len != proto.localNames.len: reject "locals out of step"
     discard b.instanceFor(b.protoIndex(proto), start.slots, start)

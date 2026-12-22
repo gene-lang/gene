@@ -19743,9 +19743,11 @@ when defined(macosx):
     importc: "pthread_get_stacksize_np", header: "<pthread.h>".}
 
 const
+  JitMinBody = 3             ## instructions; entering costs more than fewer save
   JitMissLimit = 32          ## refused entries in a row before compiling again
   JitMaxTries = 4
   JitMaxArgs = 8
+  JitMaxRanges = 6           ## `for` loops around one that is taken over
 
 var jitHotWork* = 500'i32
     ## Calls, self calls and loop iterations before a function compiles. The
@@ -19796,6 +19798,22 @@ proc jitCalleeProto(value: Value, scope: Scope): FunctionProto =
   result = FunctionProto(code)
   if result.boundExecutionPolicy != nil: result = nil
 
+proc jitIsRange(chunk: Chunk, site: int, scope: Scope): bool =
+  ## Whether `$range`, as the instruction at `site` loads it, is the builtin.
+  when dispatchCacheEnabled:
+    let inst = addr chunk.instructions[site]
+    var found: Value
+    if not tryLoadStdlibMemberFast(chunk, site, inst[].depth,
+                                   chunk.constants[inst[].intArg], scope, found):
+      try:
+        found = loadStdlibMember(chunk, site, inst[].depth,
+                                 chunk.constants[inst[].intArg], scope)
+      except GeneError:
+        return false
+    found.kind == vkNativeFn and found.nativeCallImpl == biRange
+  else:
+    false
+
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
                 start = JitStart()): JitOutcome {.noinline.} =
   let resolve: JitResolver = proc (depth, slot: int): JitRef =
@@ -19804,8 +19822,10 @@ proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
     let callee = jitCalleeProto(held[], scope)
     if callee != nil: return JitRef(kind: jrkFunction, proto: callee)
     if kindOf(held[]) != jkMixed: return JitRef(kind: jrkValue, value: held[])
+  let isRange: JitRangeCheck = proc (chunk: Chunk, site: int): bool =
+    jitIsRange(chunk, site, scope)
   let started = if jitReport: getMonoTime() else: MonoTime()
-  result = compileJit(proto, kinds, resolve, start)
+  result = compileJit(proto, kinds, resolve, isRange, start)
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -19825,6 +19845,9 @@ proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
 
 proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
   for guard in code.deps:
+    if guard.chunk != nil:
+      if not jitIsRange(guard.chunk, guard.slot, scope): return false
+      continue
     let held = jitOuterSlot(scope, guard.depth, guard.slot)
     if held == nil: return false
     if guard.isFunction:
@@ -19883,6 +19906,9 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   let shared = proto.chunk == nil or proto.chunk.spawnPublished
   if proto.jit.phase == jpCold:
     if shared: return false
+    if proto.chunk.instructions.len < JitMinBody:
+      proto.jit.phase = jpNever
+      return false
     inc proto.jit.heat
     if proto.jit.heat < jitHotWork and
         not (proto.jit.heat == 1 and proto.wantsEagerCompile):
@@ -19931,11 +19957,12 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   value = jitBox(words[0], code.ret)
   true
 
-proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope, header: int,
+proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
+                stack: seq[Value], base, height, header: int,
                 value: var Value): bool {.noinline.} =
   ## Finish the activation of `proto` that has just reached the loop header
-  ## `header`, with nothing on its operand stack, as compiled code, and give the
-  ## function's result. False means nothing has changed and the interpreter
+  ## `header`, with only the ranges of its `for` loops on its operand stack
+  ## (`base ..< height`), as compiled code, and give the function's result. False means nothing has changed and the interpreter
   ## goes on from the header. The caller has checked that no budget runs.
   proto.jit.heat = 0                        # what a failure waits for again
   if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
@@ -19945,10 +19972,16 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope, header: int,
     return false
   let count = proto.localNames.len
   if count == 0 or count > 64 or count > scope.slots.len: return false
+  var ranges: seq[JitRange]
+  if height - base > 2 * JitMaxRanges or (height - base) mod 2 != 0: return false
+  for at in countup(base, height - 1, 2):
+    if stack[at].kind != vkRange or not stack[at + 1].isSmallInt: return false
+    ranges.add JitRange(step: stack[at].rangeStep,
+                        inclusive: stack[at].rangeInclusive)
   template kindAt(slot: int): JitKind =
     (if scope.slotDefined(slot): kindOf(scope.slots[slot]) else: jkNone)
   var code {.cursor.} = cast[JitCode](proto.jit.loopCode)
-  var usable = code != nil and code.start == header
+  var usable = code != nil and code.start == header and code.ranges == ranges
   if usable:
     for slot in 0 ..< count:
       if kindAt(slot) != code.params[slot]:
@@ -19961,18 +19994,21 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope, header: int,
       proto.jit.loopCode = nil
       return false
     inc proto.jit.loopTries
-    var start = JitStart(ip: header)
+    var start = JitStart(ip: header, ranges: ranges)
     for slot in 0 ..< count: start.slots.add kindAt(slot)
     let made = jitCompile(proto, scope.parent, @[], start)
     if made.code == nil:
       return false
     proto.jit.loopCode = made.code
     code = made.code
-  var words {.noinit.}: array[64, uint64]
+  var words {.noinit.}: array[64 + 2 * JitMaxRanges, uint64]
   for slot in 0 ..< count:
     words[slot] = 0
     if code.params[slot] notin {jkNone, jkMixed}:
       discard jitUnbox(scope.slots[slot], code.params[slot], words[slot])
+  for i in 0 ..< ranges.len:
+    words[count + 2 * i] = cast[uint64](stack[base + 2 * i].rangeStop)
+    words[count + 2 * i + 1] = cast[uint64](stack[base + 2 * i + 1].smallIntVal)
   var context = JitContext(stackLimit: currentJitStackLimit())
   if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
                 addr context) != 0:
@@ -23599,11 +23635,12 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
     ## Return from this frame with what compiled code makes of the rest of it,
     ## from a loop header reached with `height` operands; else fall through.
     if curFrameKind == fkNormal and frames.len == returnDepth and
-        height == curStackBase and curOwnedScope == nil and
+        height >= curStackBase and curOwnedScope == nil and
         curEnsureBody == nil and curPendingError == nil and
         curPendingCancel == nil and curPendingReturn == nil:
       var taken: Value
-      if tryJitLoop(chunk.owner, chunk, scope, header, taken):
+      if tryJitLoop(chunk.owner, chunk, scope, stack, curStackBase, height,
+                    header, taken):
         sp = height
         frameReturn(taken)
         continue

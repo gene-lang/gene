@@ -8,6 +8,7 @@ set -euo pipefail
 #
 # Environment:
 #   GENE_BENCH_MODE=vm     (default: vm)
+#   GENE_VM_JIT=0          measure the interpreter alone
 #   NIM=/path/to/nim       (default: nim, or ~/.nimble/bin/nim)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

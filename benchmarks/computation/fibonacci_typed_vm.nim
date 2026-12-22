@@ -21,6 +21,7 @@ proc fibCallCount(n: int): int64 =
   2'i64 * fibNumber(n + 1) - 1'i64
 
 proc main() =
+  loadVmSwitches()
   var n = 28
   let args = commandLineParams()
   if args.len > 0:

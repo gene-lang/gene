@@ -13,7 +13,8 @@
 import ./[gir, types]
 import ./jit/[arm64, codemem, frontend, ir]
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
-  frontend.JitResolver, frontend.JitStart, frontend.kindOf, frontend.wantsEagerCompile,
+  frontend.JitResolver, frontend.JitStart, frontend.JitRange,
+  frontend.JitRangeCheck, frontend.kindOf, frontend.wantsEagerCompile,
   arm64.JitContext
 
 const jitSupported* =
@@ -27,6 +28,7 @@ type
     memory: CodeBlock
     params*: seq[JitKind]    ## of a loop entry: every local, by slot
     start*: int              ## the loop header it enters at, or 0
+    ranges*: seq[JitRange]   ## the ranges it takes over there
     ret*: JitKind
     deps*: seq[JitGuard]
     credit*: int             ## bails left before the code is dropped
@@ -36,6 +38,7 @@ type
     ## An outer slot the code was compiled against.
     depth*, slot*: int
     isFunction*: bool
+    chunk*: Chunk            ## set for `$range`, loaded at instruction `slot`
     bits*: uint64            ## the scalar, or the function's `jitId`
 
   JitOutcome* = object
@@ -47,20 +50,24 @@ type
 const JitCredit* = 8
 
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
-                 resolve: JitResolver, start = JitStart()): JitOutcome =
+                 resolve: JitResolver, isRange: JitRangeCheck,
+                 start = JitStart()): JitOutcome =
   when jitSupported:
     try:
-      let unit = buildUnit(proto, params, resolve, start)
+      let unit = buildUnit(proto, params, resolve, isRange, start)
       let words = generate(unit.functions)
       if words.len == 0:
         return JitOutcome(why: "too large", permanent: true)
       let code = JitCode(params: (if start.slots.len > 0: start.slots else: params),
-                         start: start.ip, ret: unit.functions[0].ret,
+                         start: start.ip, ranges: start.ranges, ret: unit.functions[0].ret,
                          memory: newCodeBlock(words), credit: JitCredit)
       if code.memory.base == nil:
         return JitOutcome(why: "no executable memory", permanent: true)
       code.entry = cast[JitEntry](code.memory.base)
       for dep in unit.deps:
+        if dep.chunk != nil:
+          code.deps.add JitGuard(chunk: dep.chunk, slot: dep.slot)
+          continue
         code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,
           isFunction: dep.refers.kind == jrkFunction,
           bits: (if dep.refers.kind == jrkFunction: dep.refers.proto.ensureJitId

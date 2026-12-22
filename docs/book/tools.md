@@ -223,8 +223,8 @@ function gives the same results and errors as an interpreted one. Other
 platforms interpret everything.
 
 A function is compiled when its only effect is its result: arithmetic,
-comparisons, `if`, `&&`, `||`, `while`, `repeat`, `break`, `continue`, local
-variables, and calls to other such functions, over `Int`, `Float`, `Bool`, and
+comparisons, `if`, `&&`, `||`, `while`, `repeat`, `for` over a `$range`,
+`break`, `continue`, local variables, and calls to other such functions, over `Int`, `Float`, `Bool`, and
 `nil`. One that touches a list, a map, a string, or an instance, sends a
 message, or assigns an outer variable stays interpreted.
 

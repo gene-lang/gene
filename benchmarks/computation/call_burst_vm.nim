@@ -2,7 +2,7 @@
 ##
 ## The benchmark compiles each Gene program once, then measures VM execution.
 
-import ../../src/gene/[compiler, vm]
+import ../../src/gene/[compiler, gir, vm]
 import std/[os, strformat, strutils, times]
 
 proc parsePositiveInt(raw: string, label: string): int =
@@ -33,6 +33,10 @@ proc runBenchmark(source, label: string, repeats, callsPerRepeat: int) =
     else: 0.0
 
   echo fmt"{label}:"
+  # What the calls ran: machine code once they are hot, unless GENE_VM_JIT=0.
+  # The loop around them is a program's top level, which is interpreted.
+  let compiled = chunk.functions[0].jit.phase == jpReady
+  echo "  mode: ", (if compiled: "jit" else: "bytecode-vm")
   echo fmt"  repeat count: {repeats}"
   echo fmt"  calls per repeat: {callsPerRepeat}"
   echo fmt"  total calls: {totalCalls}"
@@ -50,6 +54,7 @@ proc loopProgram(fnDef, callLine: string, repeats, callsPerRepeat: int): string 
 """
 
 proc main() =
+  loadVmSwitches()
   var repeats = 10_000
   var callsPerRepeat = 1_000
 

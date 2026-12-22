@@ -146,7 +146,15 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
         let index = "i" & $g.fresh
         inc g.fresh
         g.vars.add (index, kInt, false)
-        result.add "(repeat " & index & " in " & $g.r.rand(1 .. 4) & "\n" &
+        let turns = g.r.rand(1 .. 4)
+        let step = g.r.sample([1, 1, 2, -1, -3])
+        let first = g.r.rand(-3 .. 3)
+        result.add (case g.r.rand(2)
+          of 0: "(repeat " & index & " in " & $turns & "\n"
+          of 1: "(for " & index & " in ($range " & $first & " " &
+            $(first + turns) & ")\n"
+          else: "(for " & index & " in ($range " & $first & " " &
+            $(first + turns * step) & " " & $step & ")\n") &
           g.body(depth - 1, true) & ")\n"
         g.vars = known
     else:
@@ -276,6 +284,22 @@ const loopPrograms = [
   # The loop sits in a call: operands of the caller stay where they are.
   "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) (fn g [n] (+ (* 2 (f n)) (- (f n) (f 3)))) [(g 50) (g 60)]",
   "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) (let xs []) (repeat i in 60 (xs .push (f i))) xs",
+  # Ranges: bounds, steps, both directions, and what is out of the JIT's reach.
+  "(fn f [a b] (var t 0) (for i in ($range a b) (set t (+ (* t 3) i)) (set t (// t 1000003))) t) [(f 0 50) (f 5 5) (f 9 3) (f -4 4)]",
+  "(fn f [n] (var t 0) (for i in ($range n 0 -3) (set t (+ t i))) (for i in ($range 0 n 7) (set t (- t (* i 2)))) t) [(f 50) (f 100) (f 0)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n ^^include_end) (set t (+ t i))) t) [(f 50) (f 60)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n ^!include_start) (set t (+ t i))) t) [(f 50) (f 60)]",
+  "(fn f [n s] (var t 0) (for i in ($range 0 n s) (set t (+ t i))) t) [(f 50 1) (f 60 3) (f 50 -1) (try (f 5 0) catch Throwable \"failed\")]",
+  "(fn f [n c] (var t 0) (for i in ($range 0 n (if c 1 else 2)) (set t (+ t i))) t) [(f 50 true) (f 50 false) (f 50 true)]",
+  "(fn f [a] (var t 0) (for i in ($range a 9223372036854775807) (set t (+ t 1))) t) [(f 9223372036854775800) (f 9223372036854775806)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n 4611686018427387000) (set t (+ t 1))) t) [(f 50) (f 9223372036854775807)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n) (set t (+ t i))) t) [(f 50) (try (f 2.5) catch Throwable \"failed\") (f 50)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n) (if (== i 3) (continue)) (var k (* i 2)) (if (> k 60) (break)) (set t (+ t k))) t) [(f 5) (f 90)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n) (for j in ($range i 0 -2) (repeat k in 2 (set t (+ t (* i j)))) (if (> j 20) (break)) (if (== j 7) (continue)) (set t (- t k9))) ) t) (var k9 1) [(f 5) (f 40)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n) (var j 0) (while (< j i) (set j (+ j 1)) (if (== j 30) (return t)) (set t (+ t j)))) (- 0 t)) [(f 9) (f 50)]",
+  "(fn f [n] (var t 0) (for i in ($range 0 n) (set i (+ i 5)) (set t (+ t i))) t) [(f 9) (f 50)]",
+  "(fn f [xs n] (var t 0) (for x in xs (for i in ($range 0 n) (set t (+ t (* x i))))) t) [(f [1 2 3] 40) (f [1.5] 40)]",
+  "(fn f [n] (var t 0) (let r ($range 0 n)) (for i in r (set t (+ t i))) t) [(f 40) (f 50)]",
   # Self calls count as work.
   "(fn f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) [(f 15) (f 20)]",
   "(fn f [n] (if (== n 0) 1 else (* n (f (- n 1))))) [(f 15) (f 30)]"]
@@ -337,6 +361,8 @@ suite "JIT":
       check phases(add & "3 (f i))") == @[jpCold]
       check phases(add & "400 (f i))") == @[jpCold]
       check phases(add & "600 (f i))") == @[jpReady]
+      # Entering compiled code costs more than a body this small.
+      check phases("(fn f [a] a) (repeat i in 600 (f i))") == @[jpNever]
       const small = "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) "
       check phases(small & "(f 10) (f 10)") == @[jpCold]
       # Iterations add up over calls.
@@ -358,6 +384,11 @@ suite "JIT":
       # The interpreter's own loop, which `fastLoop` does not run.
       check loopTaken("(fn f [n] (var t 0) (repeat i in n (if (== i 5) (continue)) " &
         "(set t (+ t i))) t) (f 1000)")
+      # Ranges, one inside the other.
+      check loopTaken("(fn f [n] (var t 0) (for i in ($range 0 n) " &
+        "(for j in ($range 0 3) (set t (+ t j)))) t) (f 1000)")
+      check phasesAt(1, "(fn f [n] (var t 0) (for i in ($range 0 n) " &
+        "(set t (+ t i))) t) (f 9)") == @[jpReady]
       # A closure over the locals keeps the loop interpreted.
       check not loopTaken("(fn f [n] (var t 0) (let g (fn [] t)) (repeat i in n " &
         "(set t (+ t i))) (g)) (f 1000)")

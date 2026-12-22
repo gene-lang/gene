@@ -16,7 +16,9 @@ type
   JitKind* = enum
     ## What is known about a value. `jkNone` is "nothing yet" and `jkMixed`
     ## "more than one kind": the bottom and top of the inference lattice.
-    jkNone, jkInt, jkFloat, jkBool, jkNil, jkFunc, jkMixed
+    ## `jkFunc`, `jkRangeFn` and `jkRange` are only ever operands of a call or
+    ## a loop, never results.
+    jkNone, jkInt, jkFloat, jkBool, jkNil, jkFunc, jkRangeFn, jkRange, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1) and nil (0)
