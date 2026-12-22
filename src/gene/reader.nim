@@ -1346,7 +1346,26 @@ proc desugarPath*(lexeme: string, sourceName = "", line = 0, col = 0): Value =
         raiseReadErrorAt(sourceName, line, col,
           "message path segment requires a message name")
       if lexeme.startsWith("/"):
-        body.add newStr((if dotSend.optional: "?." else: ".") & dotSend.rest)
+        if dotSend.rest.startsWith("%"):
+          if dotSend.optional:
+            body.add newNode(newSym("quote"), body = @[newSym("?")])
+          let inner = dotSend.rest[1 .. ^1]
+          let escaped =
+            if inner.startsWith("$") and inner.len > 1:
+              desugarPath("gene/" & inner[1 .. ^1], sourceName, line, col)
+            else:
+              newSym(inner)
+          body.add escaped
+        elif qualifiedMessageSplit(dotSend.rest) > 0:
+          if dotSend.optional:
+            body.add newNode(newSym("quote"), body = @[newSym("?")])
+          let at = qualifiedMessageSplit(dotSend.rest)
+          let qualifier = desugarPath(dotSend.rest[0 ..< at], sourceName, line, col)
+          body.add newNode(newSym("msg"),
+            body = @[qualifier, newSym(dotSend.rest[at + 1 .. ^1])])
+        else:
+          body.add newNode(newSym("quote"),
+            body = @[newSym((if dotSend.optional: "?." else: ".") & dotSend.rest)])
       else:
         body.add newSym((if dotSend.optional: "?~" else: "~") &
                         dotSend.rest)
@@ -1368,20 +1387,26 @@ proc desugarPath*(lexeme: string, sourceName = "", line = 0, col = 0): Value =
         # exists, so no symbol token pays an extra pass over its lexeme.
         raiseReadErrorAt(sourceName, line, col,
           "'%' path segment needs a name; a computed stage must use the " &
-          "long form, e.g. (Path xs %stage) (design §2.1)")
+          "long form, e.g. (Path xs stage) (design §2.1)")
       let escaped =
         if inner.startsWith("$") and inner.len > 1:
           desugarPath("gene/" & inner[1..^1], sourceName, line, col)
         else:
           newSym(inner)
-      body.add newNode(newSym("unquote"), body = @[escaped])
+      if lexeme.startsWith("/"):
+        body.add escaped
+      else:
+        body.add newNode(newSym("unquote"), body = @[escaped])
     else:
       if p.isHexIntLexeme:
         body.add newIntFromHex(p)
       elif p.isIntLexeme:
         body.add newIntFromDecimal(p)
       elif lexeme.startsWith("/"):
-        body.add newStr(p)
+        if p in ["*", "?", "!"]:
+          body.add newNode(newSym("quote"), body = @[newSym(p)])
+        else:
+          body.add newStr(p)
       else:
         body.add newSym(p)
 

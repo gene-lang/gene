@@ -6221,20 +6221,17 @@ proc isSymbolValue*(v: Value): bool {.inline.} =
 proc isStrValue*(v: Value): bool {.inline.} =
   v.tagOf == STRING_TAG
 
-proc isSpecialPathText*(s: string): bool {.inline.} =
-  ## Segment text that is not a plain key: a message (`.m`, `?.m`) or one of
-  ## the whole-segment forms `?`, `!`, `*` (path-design.md §5.2). A Sym and a
-  ## Str segment with the same text mean the same thing.
+proc isPathOperatorSym*(s: string): bool {.inline.} =
+  ## Symbol text that denotes a Path operator: `*`, `?`, `!`, `.m`, or `?.m`.
   if s.len == 0: return false
-  if s[0] == '.': return true
   if s.len == 1: return s[0] in {'?', '!', '*'}
-  s[0] == '?' and s[1] == '.'
+  if s[0] == '.': return true
+  s.len > 2 and s[0] == '?' and s[1] == '.'
 
 proc plainPathKeyBits*(selector: Value): uint64 {.inline.} =
   ## For the selector of a plain one-key read (`row/amount`) — a Node with no
-  ## props whose single segment is an interned Str that is a plain key (not a
-  ## `.msg` / `?.msg` send and not `?`, `!`, `*`) — that key's canonical bits,
-  ## or `0` for any other value.
+  ## props whose single segment is an interned Str — that key's canonical bits,
+  ## or `0` for any other value. Every Str segment is a literal key.
   if selector.tagOf != NODE_TAG:
     return 0'u64
   let node = cast[ptr GeneNode](selector.bits and PAYLOAD_MASK)
@@ -6244,7 +6241,7 @@ proc plainPathKeyBits*(selector: Value): uint64 {.inline.} =
   if (segment shr TAG_SHIFT) != STRING_TAG:
     return 0'u64
   let str = cast[ptr GeneString](segment and PAYLOAD_MASK)
-  if not str.interned or str.s.isSpecialPathText:
+  if not str.interned:
     return 0'u64
   segment
 

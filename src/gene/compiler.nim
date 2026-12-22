@@ -7602,16 +7602,16 @@ proc compileQuasiquote(c: var Compiler, node: Value) =
 
 proc pathSegmentValue(part: Value): Value =
   if part.kind == vkString:
-    return if part.strVal.isSpecialPathText: part else: internStrValue(part)
+    return internStrValue(part)
   if part.kind != vkSymbol:
     return part
   let name = part.symVal
   if name.startsWith("?~"):
-    newStr("?." & name[2 .. ^1])
+    newSym("?." & name[2 .. ^1])
   elif name.startsWith("~"):
-    newStr("." & name[1 .. ^1])
-  elif name.isSpecialPathText:
-    newStr(name)
+    newSym("." & name[1 .. ^1])
+  elif name in ["*", "?", "!"]:
+    part
   else:
     internStr(name)
 
@@ -7620,59 +7620,42 @@ proc selectorLiteral(parts: openArray[Value],
   var body = newSeq[Value](parts.len)
   for i, part in parts:
     body[i] =
-      if part.kind == vkString and not part.strVal.isSpecialPathText:
-        internStrValue(part)
-      else:
-        part
+      if part.kind == vkString: internStrValue(part)
+      else: part
   newNode(newSym("Path"), props = props, body = body)
-
-proc isUnquoteSegment(v: Value): bool =
-  v.kind == vkNode and v.head.isSymbol("unquote")
-
-proc pathQualifiedMessageExpr(part: Value): Value =
-  if part.kind != vkString or
-      (not part.strVal.startsWith(".") and
-       not part.strVal.startsWith("?.")):
-    return NIL
-  let optional = part.strVal.startsWith("?.")
-  let name = part.strVal[(if optional: 2 else: 1) .. ^1]
-  let at = qualifiedMessageSplit(name)
-  if at <= 0:
-    return NIL
-  let qualifier = desugarPath(name[0 ..< at])
-  let message = newNode(newSym("msg"),
-    body = @[qualifier, newSym(name[at + 1 .. ^1])])
-  let dynamic = newNode(newSym("unquote"), body = @[message])
-  if not optional:
-    return dynamic
-  var props = initPropTable()
-  props["optional"] = TRUE
-  newNode(newSym("Path"), props = props, body = @[dynamic])
 
 var pathBuildCheck*: proc(body: openArray[Value]) {.nimcall.}
   ## The VM's check of a Path's segments (path-design.md §5), set at startup.
   ## A Path whose segments are all literals is built here, at compile time, so
   ## it is checked here too: a mistake fails when the Path is constructed.
 
-proc listHasComputedItem(part: Value): bool =
-  ## A List segment (`[0 ($range 2 5)]`) names alternatives; an element written
-  ## as a call is computed, the rest stay literal segments.
-  if part.kind != vkList: return false
-  for item in part.listItems:
-    if item.kind == vkNode or item.isUnquoteSegment: return true
-
-proc compileSelectorList(c: var Compiler, part: Value) =
-  for item in part.listItems:
-    if item.isUnquoteSegment:
-      if item.body.len != 1:
-        raise newException(GeneError, "Path unquote requires one expression")
-      compileExpr(c, item.body[0])
-      discard c.emit(opPathSplice)
-    elif item.kind == vkNode:
-      compileExpr(c, item)
+proc tryStaticSelectorArg(part: Value, lit: var Value): bool =
+  ## Extract a compile-time constant Path segment from an expression in
+  ## `(Path ...)`: a Str, Int, Float, Regex, Range, `(quote sym)`, or a literal
+  ## List of static segments. Every other expression is evaluated normally.
+  case part.kind
+  of vkString:
+    lit = internStrValue(part)
+    true
+  of vkInt, vkFloat, vkRegex, vkRange:
+    lit = part
+    true
+  of vkNode:
+    if (part.head.isSymbol("quote") or part.head.isSymbol("quasiquote")) and
+        part.body.len == 1 and part.props.len == 0 and part.body[0].kind == vkSymbol:
+      lit = part.body[0]
+      true
     else:
-      c.emitConst item
-  discard c.emit(opMakeList, part.listItems.len)
+      false
+  of vkList:
+    var items = newSeq[Value](part.listItems.len)
+    for i, item in part.listItems:
+      if not tryStaticSelectorArg(item, items[i]):
+        return false
+    lit = newList(items, part.listImmutable)
+    true
+  else:
+    false
 
 const BangAfterPluralError* = "Path: ! cannot follow a plural segment"
 
@@ -7683,47 +7666,29 @@ proc checkLiteralGuardOrder(parts: openArray[Value]) =
   for part in parts:
     case part.kind
     of vkList, vkRange, vkRegex: plural = true
-    of vkSymbol, vkString:
-      let text = if part.kind == vkSymbol: part.symVal else: part.strVal
-      if text == "*": plural = true
-      if plural and text == "!": raise newException(GeneError, BangAfterPluralError)
+    of vkSymbol:
+      if part.symVal == "*": plural = true
+      if plural and part.symVal == "!": raise newException(GeneError, BangAfterPluralError)
     else: discard # Computed segments are checked when the Path is built.
 
 proc compileSelector(c: var Compiler, node: Value) =
-  var parts = newSeq[Value](node.body.len)
+  var staticParts = newSeq[Value](node.body.len)
+  var allStatic = true
   for i, part in node.body:
-    let qualified = pathQualifiedMessageExpr(part)
-    parts[i] = if qualified.kind == vkNil: part else: qualified
-  var dynamic = false
-  for part in parts:
-    if part.isUnquoteSegment or part.kind == vkSymbol or
-        part.kind == vkNode or part.listHasComputedItem:
-      dynamic = true
+    if not tryStaticSelectorArg(part, staticParts[i]):
+      allStatic = false
       break
-  if not dynamic:
-    if pathBuildCheck != nil: pathBuildCheck(parts)
-    else: checkLiteralGuardOrder(parts)
-  if not dynamic and node.props.len == 0:
-    c.emitConst selectorLiteral(parts, node.props)
+  if allStatic:
+    if pathBuildCheck != nil: pathBuildCheck(staticParts)
+    else: checkLiteralGuardOrder(staticParts)
+  if allStatic and node.props.len == 0:
+    c.emitConst selectorLiteral(staticParts, node.props)
     return
 
   if node.props.len == 0:
-    for part in parts:
-      if part.isUnquoteSegment:
-        if part.body.len != 1:
-          raise newException(GeneError, "Path unquote requires one expression")
-        compileExpr(c, part.body[0])
-        if parts.len > 1: discard c.emit(opPathSplice)
-      elif part.kind in {vkSymbol, vkNode}:
-        compileExpr(c, part)
-      elif part.listHasComputedItem:
-        compileSelectorList(c, part)
-      else:
-        c.emitConst part
-    # Fold the splice into a single-segment builder so xs/%i retains its
-    # fused list-index instruction sequence.
-    discard c.emit(opMakeSelector, parts.len,
-                   flag = parts.len == 1 and parts[0].isUnquoteSegment)
+    for part in node.body:
+      compileExpr(c, part)
+    discard c.emit(opMakeSelector, node.body.len)
     return
 
   c.emitConst newSym("Path")
@@ -7731,41 +7696,51 @@ proc compileSelector(c: var Compiler, node: Value) =
   for key, value in node.props:
     propNames.add key
     compileExpr(c, value)
-  for part in parts:
-    if part.isUnquoteSegment:
-      if part.body.len != 1:
-        raise newException(GeneError, "Path unquote requires one expression")
-      compileExpr(c, part.body[0])
-      discard c.emit(opPathSplice)
-    elif part.kind in {vkSymbol, vkNode}:
-      compileExpr(c, part)
-    elif part.listHasComputedItem:
-      compileSelectorList(c, part)
-    else:
-      c.emitConst part
+  for part in node.body:
+    compileExpr(c, part)
   let idx = c.chunk.addNodeBuild(NodeBuildProto(propNames: propNames,
-                                                bodyCount: parts.len))
+                                                bodyCount: node.body.len))
   discard c.emit(opMakeNode, idx, flag = true) # validate the constructed Path
 
 proc compileSelectorParts(c: var Compiler, parts: openArray[Value]) =
-  var body = newSeq[Value](parts.len)
-  for i, part in parts:
-    if part.kind == vkSymbol and
-        (part.symVal.startsWith("~%") or part.symVal.startsWith("?~%")):
-      let optional = part.symVal.startsWith("?~%")
-      let name = part.symVal[(if optional: 3 else: 2) .. ^1]
-      let source = if name.startsWith("$"):
-                     desugarPath("gene/" & name[1 .. ^1])
-                   else: newSym(name)
-      let dynamic = newNode(newSym("unquote"), body = @[source])
-      if optional:
-        var props = initPropTable()
-        props["optional"] = TRUE
-        body[i] = newNode(newSym("Path"), props = props, body = @[dynamic])
+  var body: seq[Value]
+  for part in parts:
+    if part.kind == vkNode and part.head.isSymbol("unquote"):
+      if part.body.len != 1:
+        raise newException(GeneError, "Path unquote requires one expression")
+      body.add part.body[0]
+    elif part.kind == vkSymbol:
+      let name = part.symVal
+      if name.startsWith("~%") or name.startsWith("?~%"):
+        let optional = name.startsWith("?~%")
+        let rest = name[(if optional: 3 else: 2) .. ^1]
+        let source = if rest.startsWith("$"):
+                       desugarPath("gene/" & rest[1 .. ^1])
+                     else: newSym(rest)
+        if optional:
+          body.add newNode(newSym("quote"), body = @[newSym("?")])
+        body.add source
+      elif name.startsWith("~") or name.startsWith("?~"):
+        let optional = name.startsWith("?~")
+        let rest = name[(if optional: 2 else: 1) .. ^1]
+        let at = qualifiedMessageSplit(rest)
+        if at > 0:
+          if optional:
+            body.add newNode(newSym("quote"), body = @[newSym("?")])
+          let qualifier = desugarPath(rest[0 ..< at])
+          body.add newNode(newSym("msg"),
+            body = @[qualifier, newSym(rest[at + 1 .. ^1])])
+        else:
+          body.add newNode(newSym("quote"),
+            body = @[newSym((if optional: "?." else: ".") & rest)])
+      elif name in ["*", "?", "!"]:
+        body.add newNode(newSym("quote"), body = @[part])
       else:
-        body[i] = dynamic
+        body.add internStr(name)
+    elif part.kind == vkString:
+      body.add internStrValue(part)
     else:
-      body[i] = pathSegmentValue(part)
+      body.add part
   compileSelector(c, newNode(newSym("Path"), body = body))
 
 proc validateMessageName(name: string)
@@ -7833,7 +7808,7 @@ proc staticPathIndex(c: var Compiler, parts: openArray[Value]): int =
   var segments = newSeq[Value](parts.len)
   for i, part in parts:
     if not (part.isSmallInt or
-            (part.isSymbolValue and not part.symVal.isSpecialPathText)) or
+            (part.isSymbolValue and part.symVal notin ["*", "?", "!"])) or
         part.isPathSendSegment:
       return -1
     segments[i] = pathSegmentValue(part)
@@ -7973,17 +7948,14 @@ proc compileSetPath(c: var Compiler, node: Value) =
       raise newException(GeneError,
         "set cannot assign through a message segment")
     if seg.kind == vkNode and seg.head.isSymbol("unquote"):
-      # Spliced text names a key, even when it looks like a guard or send.
       if seg.body.len != 1:
         raise newException(GeneError,
-          "set path segment must be a Sym, Str, or Int")
+          "set path segment must be a Str or Int")
       compileExpr(c, seg.body[0])
-      discard c.emit(opPathSplice)
     elif seg.kind == vkSymbol:
-      if seg.symVal.isSpecialPathText:
-        # `*`, `?`, `!` are whole Path segments, not keys, so the write engine
-        # takes them; a Str segment is how the runtime tells them apart.
-        c.emitConst newStr(seg.symVal)
+      if seg.symVal in ["*", "?", "!"]:
+        # `*`, `?`, `!` are Path operator symbols, so the write engine takes them.
+        c.emitConst seg
       else:
         c.emitConst internStr(seg.symVal)
     elif seg.kind == vkString:
@@ -8846,7 +8818,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
 
 const inlineForOps = {
   opNoop, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
-  opApplySelectorTop, opGetPath, opPathSplice, opMakeSelector,
+  opApplySelectorTop, opGetPath, opMakeSelector,
   opLoadOuterLocal, opDefineLocal, opRedefineLocal, opSetLocal, opSetName,
   opSetOuterLocal, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
   opIntLe2, opIntGe2, opIntAddConst, opIntSubConst, opIntMulConst,
@@ -10507,8 +10479,12 @@ proc compileNode(c: var Compiler, node: Value, allowModDecl: bool,
       compileQuasiquote(c, node)
       return
     of "Path":
-      compileSelector(c, node)
-      return
+      if not c.hasLexicalBinding("Path") and
+          not c.unitDeclares("Path") and
+          (not c.hasMacros or not c.macros.hasKey("Path")) and
+          c.importedCandidates("Path").len == 0:
+        compileSelector(c, node)
+        return
     of "select":
       if not c.hasLexicalBinding("select") and
           not c.unitDeclares("select") and

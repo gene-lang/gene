@@ -288,8 +288,7 @@ proc installPathWriteMessages(methods: var Table[string, Value]) =
 proc pathSegmentNeedsWriteEngine(seg: Value): bool =
   ## A `set` segment the plain key/position writer cannot take.
   case seg.kind
-  of vkInt, vkFloat: false
-  of vkString: seg.strVal.isSpecialPathText
+  of vkInt, vkFloat, vkString: false
   else: true
 
 proc runSetPathThroughEngine(stack: var seq[Value], baseIndex,

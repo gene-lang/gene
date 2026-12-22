@@ -237,7 +237,7 @@ line two"""
   `(article ^class "user-card" (h2 %user/.Labelled:label) (ul %items...)))
 
 (fn path_examples [session, field]
-  [session/user/name session/items/-1 /user/name (session .%(Path "user" %field))])
+  [session/user/name session/items/-1 /user/name (session .%(Path "user" field))])
 
 # A small entry point keeps the example coherent without making formatting
 # depend on external capabilities.

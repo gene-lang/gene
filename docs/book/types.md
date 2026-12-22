@@ -166,7 +166,7 @@ lets `$size` count it. `MutableListLike` lets `set` replace an item:
   (message delete [index : Int] : Any ((Path "items" index) .delete self)))
 (let ring (Ring ^items [10 20 30]))
 (set ring/1 99)
-[ring/0 ring/-1 ($size ring) ($into ((Path "*") .all ring) [])]
+[ring/0 ring/-1 ($size ring) ($into ((Path `*) .all ring) [])]
 # [10 30 3 [10 99 30]]
 ```
 

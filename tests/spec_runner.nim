@@ -232,8 +232,8 @@ suite "spec — reader surface from design":
     check_eval("(let datum {^a {^b [10 20]}}) " &
                "[(== /a/b/1 (Path \"a\" \"b\" 1)) " &
                " (/a/b/1 datum) ((Path \"a\" \"b\" 1) datum) " &
-               " (Path \"a\" \"b\" \".size\" 1)]",
-               "[true 20 20 (Path \"a\" \"b\" \".size\" 1)]")
+               " (Path \"a\" \"b\" `.size 1)]",
+               "[true 20 20 (Path \"a\" \"b\" .size 1)]")
     check_eval("(let P Path) (let p (P \"a\")) " &
                "[($head p) ($body p) (p {^a 3})]",
                "[(type Path) [\"a\"] 3]")
@@ -262,17 +262,17 @@ suite "spec — reader surface from design":
                "(type X ^props {}) " &
                "(impl P for X (message ping [] : Int 4)) " &
                "(let x (X)) (let m P:ping) (let make Path) (let absent nil) " &
-               "[x/.P:ping (/.P:ping x) ((Path \".P:ping\") x) " &
-               " ((make \".P:ping\") x) x/.%m absent/?.%m]",
+               "[x/.P:ping (/.P:ping x) ((Path P:ping) x) " &
+               " ((make P:ping) x) x/.%m absent/?.%m]",
                "[4 4 4 4 4 nil]")
 
-  test "a literal-key stage bypasses message interpretation and serializes":
+  test "Str keys serialize as data while message symbols do not":
     check_eval("(let m {}) (m .put \".c\" 9) " &
-               "(let p (Path ($key \".c\"))) " &
+               "(let p (Path \".c\")) " &
                "[(p m) ($serde/data? p) " &
                " (== p ($serde/read_data ($serde/write_data p)))]",
                "[9 true true]")
-    check_eval("(let p (Path \".c\")) " &
+    check_eval("(let p (Path `.c)) " &
                "[($serde/data? p) " &
                " (try ($serde/write_data p) false catch SerdeError true)]",
                "[false true]")
@@ -7746,7 +7746,7 @@ suite "spec — a path read that cannot be right raises":
       "(yield [10 20]) (yield [30 40])) "
     for read in ["(let r (rows)) r/x", "(let r (rows)) (let k \"x\") r/%k",
                  "(let r (rows)) ((Path \"x\") r)",
-                 "(let r (rows)) ((Path (quote x)) r)",
+                 "(let r (rows)) (let k \"x\") ((Path k) r)",
                  "(let r (rows)) ((Path ^default 7 \"x\") r)",
                  "(let s (pairs)) s/0", "(let s (pairs)) (let k 0) s/%k",
                  "(let s (pairs)) ((Path 0) s)",
@@ -8308,7 +8308,7 @@ suite "spec — streams from design":
 
   test "selectors read stream items through an explicit $map stage":
     check_eval("(var users [{^name \"Ada\"} {^age 37} {^name \"Bob\"}]) " &
-               "(var names ((Path %$to_stream %($map /name)) users)) " &
+               "(var names ((Path $to_stream ($map /name)) users)) " &
                "[(names .next) " &
                " (names .next) " &
                " (names .has_next)]",
@@ -8323,10 +8323,10 @@ suite "spec — streams from design":
     check_eval("(try ((Path ^^strict \"name\") {^age 37}) " &
                "catch Fault $err/.message)",
                "\"Path ^strict was retired; end the path with ! to require a value\"")
-    check_eval("(try ((Path \"name\" \"!\") {^age 37}) " &
+    check_eval("(try ((Path \"name\" `!) {^age 37}) " &
                "catch PathMissing $err/found)",
                "\"missing\"")
-    check_eval("(try ((Path \"name\" \"!\") {^name nil}) " &
+    check_eval("(try ((Path \"name\" `!) {^name nil}) " &
                "catch PathMissing $err/found)",
                "\"nil\"")
 
@@ -8343,27 +8343,27 @@ suite "spec — streams from design":
     check_eval("(var users [{^name \"Ada\" ^^adult} " &
                "            {^name \"Tim\" ^!adult} " &
                "            {^name \"Bob\" ^^adult}]) " &
-               "(var names ((Path %$to_stream %($filter /adult) %($map /name)) users)) " &
+               "(var names ((Path $to_stream ($filter /adult) ($map /name)) users)) " &
                "[(names .next) " &
                " (names .next) " &
                " (names .has_next)]",
                "[\"Ada\" \"Bob\" false]")
     check_eval("(var users [{^name \"Ada\"} {^name \"Bob\"} {^name \"Cy\"}]) " &
-               "((Path %$to_stream %($map /name) %($take 2) %($into [])) users)",
+               "((Path $to_stream ($map /name) ($take 2) ($into [])) users)",
                "[\"Ada\" \"Bob\"]")
 
   test "selector key wrappers force dynamic key lookup":
     check_eval("(var field \"name\") " &
-               "(var get-name (Path %($key field))) " &
+               "(var get-name (Path ($key field))) " &
                "(get-name {^name \"Ada\"})",
                "\"Ada\"")
     check_eval("(var plus +) " &
-               "[((Path %plus) 4) ((Path %($key plus)) 4)]",
+               "[((Path plus) 4) ((Path ($key plus)) 4)]",
                "[4 nil]")
 
   test "declarations is an ordinary stream selector stage":
     check_eval("(ns m (var b 2) (var a 1)) " &
-               "(var names ((Path %$declarations %($map /name)) m)) " &
+               "(var names ((Path $declarations ($map /name)) m)) " &
                "[(names .next) " &
                " (names .next) " &
                " (names .has_next)]",
@@ -12712,7 +12712,7 @@ suite "spec — serde data core (archive/docs/stdlib.md stage 1)":
   test "serde rejects executable Paths and traverses node metadata":
     check_eval("(import $serde/[data? write_data read_data SerdeError]) " &
                "(var pure /name) " &
-               "(var executable (Path %($map /name))) " &
+               "(var executable (Path ($map /name))) " &
                "[(data? pure) (== pure (read_data (write_data pure))) " &
                " (data? executable) " &
                " (try (write_data executable) catch SerdeError \"rejected\") " &

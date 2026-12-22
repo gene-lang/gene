@@ -1671,14 +1671,6 @@ proc analyzeBody(analysis: ErrorAnalysis, chunk: Chunk, environment: ErrorEnviro
         discard state.pop()
       let head = state.pop()
       push AbstractValue(kind: avNode, nominal: head.nominal)
-    of opPathSplice:
-      let part = state.pop()
-      if part.hasLiteral:
-        var key = part.literal
-        protectPathKey(key)
-        push literalValue(key)
-      else:
-        push part
     of opMakeSelector:
       var parts = newSeq[Value](inst.intArg)
       var known = true
@@ -1686,7 +1678,6 @@ proc analyzeBody(analysis: ErrorAnalysis, chunk: Chunk, environment: ErrorEnviro
         let part = state.pop()
         known = known and part.hasLiteral
         parts[i] = part.literal
-        if inst.flag and part.hasLiteral: protectPathKey(parts[i])
       push (if known: literalValue(newNode(newSym("Path"), body = parts)) else: unknownValue())
     of opApplySelector, opApplySelectorTop, opGetPath:
       let a = if inst.op == opGetPath: literalValue(chunk.constants[inst.intArg])

@@ -61,7 +61,7 @@ type
     opMakeHashMap
     opMakeNode
     opMakePipeline
-    opMakeSelector            # flag: single %k, with opPathSplice folded in
+    opMakeSelector            # build a Path from intArg stack segments
     opApplySelector
     opApplySelectorTop # flag: a miss returns nil and jumps to intArg
     opMakeFn
@@ -202,7 +202,6 @@ type
     opStoreArg                # scopeless calls: stack[curStackBase + intArg] = top; the value stays
     opGetPath                 # target -> value; intArg: Path constant, flag: jump to depth on miss
     opSetStaticPath           # target, value -> stored; intArg: Path constant
-    opPathSplice              # %k: protect Str/Sym keys from Path syntax
 
   Instruction* = object
     ## Plain data, 32 bytes. Operand names live in a process-wide interned
@@ -1412,14 +1411,8 @@ proc addDirectProtocolCall*(chunk: Chunk,
   chunk.directProtocolCalls.add spec
 
 proc isStaticPathSegment*(part: Value): bool {.inline.} =
-  ## Static Path segments in GIR are small Ints or interned plain Strs.
-  part.isSmallInt or (part.isStrValue and not part.strVal.isSpecialPathText)
-
-proc protectPathKey*(part: var Value) =
-  ## Only Str text that could be mistaken for syntax needs the same wrapper as
-  ## $path/as_key. Symbols are not valid Path key segments.
-  if part.isStrValue and part.strVal.isSpecialPathText:
-    part = newNode(newSym("selector_key"), body = @[internStrValue(part)])
+  ## Static Path segments in GIR are small Ints or Strs.
+  part.isSmallInt or part.isStrValue
 
 proc addConst*(chunk: Chunk, value: Value): int =
   result = chunk.constants.len
@@ -1997,7 +1990,7 @@ proc formatInstruction(inst: Instruction): string =
     result.add " macro=" & $inst.intArg
   of opResolveQualifiedMessage, opQualifiedSend, opBindMessage:
     result.add " name=" & inst.name
-  of opNoop, opPop, opNot, opPathSplice, opInFailureCleanup, opMakeIterator, opIteratorHasNext, opIteratorNext,
+  of opNoop, opPop, opNot, opInFailureCleanup, opMakeIterator, opIteratorHasNext, opIteratorNext,
      opIteratorClose, opLoopBreak, opLoopContinue, opLoopLeave, opAwait, opYield,
      opExplicitReturn, opReturn, opReturnBareInt:
     discard
@@ -4115,7 +4108,7 @@ const scopelessOps* = {
   # context is the scope register; the VM sites enter a scopeless body only
   # when no budget or module policy applies, which is all that context
   # decides.
-  opPathSplice, opSetPath, opSetStaticPath,
+  opSetPath, opSetStaticPath,
   opExplicitReturn, opReturn, opReturnBareInt}
 
 const scopelessJumpOps* = {opJump, opJumpIfFalse, opJumpIfFalseOrPop,

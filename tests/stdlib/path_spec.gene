@@ -57,8 +57,8 @@
 
   (it "rejects ! after a plural segment when building a dynamic Path" []
     (fn ^^generator items [x] (yield x))
-    (for segment in ["*" [0] ($range 0 0) #"^a" $path/children $path/props $path/descendants items]
-      (assert_raises (fn [] (Path segment "?" "!")) Fault))
+    (for segment in [`* [0] ($range 0 0) #"^a" $path/children $path/props $path/descendants items]
+      (assert_raises (fn [] (Path segment `? `!)) Fault))
     (let data (sample))
     (let many ($range 0 2))
     (assert_raises (fn [] data/users/%many/email/!) Fault)
@@ -68,9 +68,9 @@
   (it "checks ! across nested Paths and composition boundaries" []
     (let many /users/*)
     (let required /email/!)
-    (assert_raises (fn [] (Path many "!")) Fault)
-    (assert_raises (fn [] (Path "*" required)) Fault)
-    (assert_raises (fn [] (many .append "!")) Fault)
+    (assert_raises (fn [] (Path many `!)) Fault)
+    (assert_raises (fn [] (Path `* required)) Fault)
+    (assert_raises (fn [] (many .append `!)) Fault)
     (assert_raises (fn [] (many .concat required)) Fault))
 
   (it "treats a stored nil as present for ? but absent for !" []
@@ -88,7 +88,7 @@
   (it "fails loudly on a segment kind it cannot read" []
     (assert_raises (fn [] ((Path "a" Str) {^a 1})) Fault)
     (let nested [0 [1 2]])
-    (assert_raises (fn [] (Path "a" %nested)) Fault))
+    (assert_raises (fn [] (Path "a" nested)) Fault))
 
   (it "raises a Fault for a callable that does not take one argument" []
     (assert_raises (fn [] (Path "a" (fn [x y] x))) Fault))
@@ -103,19 +103,19 @@
 (describe "query all"
   (it "yields every result as a lazy Stream" []
     (let data (sample))
-    (assert_equal (all_of_path (Path "users" "*" "email") data)
+    (assert_equal (all_of_path (Path "users" `* "email") data)
                   ["ada@x.org" "linus@y.org"])
-    (assert_equal (all_of_path (Path "users" "*" "name") data)
+    (assert_equal (all_of_path (Path "users" `* "name") data)
                   ["Grace" "Ada" "Linus"]))
 
   (it "filters with a Predicate guard and its combinators" []
     (let data (sample))
-    (assert_equal (all_of_path (Path "users" "*" (not admin?) "name") data)
+    (assert_equal (all_of_path (Path "users" `* (not admin?) "name") data)
                   ["Grace" "Linus"])
     (let dev? (Predicate (fn [u] ($contains? u/roles "dev"))))
-    (assert_equal (all_of_path (Path "users" "*" (or admin? dev?) "name") data)
+    (assert_equal (all_of_path (Path "users" `* (or admin? dev?) "name") data)
                   ["Ada" "Linus"])
-    (assert_equal (all_of_path (Path "users" "*" (and (not admin?) (not dev?)) "name") data)
+    (assert_equal (all_of_path (Path "users" `* (and (not admin?) (not dev?)) "name") data)
                   ["Grace"]))
 
   (it "selects keys by Regex" []
@@ -131,12 +131,12 @@
 
   (it "keeps stored nils and drops misses" []
     (let d {^xs [{^v 1} {^v nil} {}]})
-    (assert_equal (all_of_path (Path "xs" "*" "v") d) [1 nil])
-    (assert_equal (all_of_path (Path "xs" "*" "v" "?") d) [1]))
+    (assert_equal (all_of_path (Path "xs" `* "v") d) [1 nil])
+    (assert_equal (all_of_path (Path "xs" `* "v" `?) d) [1]))
 
   (it "is lazy: $take stops the walk" []
     (let data (sample))
-    (assert_equal (((Path "users" "*" "roles" "*") .all data) -> $take 1 -> $into [])
+    (assert_equal (((Path "users" `* "roles" `*) .all data) -> $take 1 -> $into [])
                   ["admin"]))
 
   (it "walks descendants in document order" []
@@ -155,11 +155,11 @@
     (fn ^^generator words [line]
       (for w in ($str/split line " ") (yield w)))
     (let doc {^lines ["a b" "c"]})
-    (assert_equal (all_of_path (Path "lines" "*" words) doc) ["a" "b" "c"]))
+    (assert_equal (all_of_path (Path "lines" `* words) doc) ["a" "b" "c"]))
 
   (it "matches strings with $path/match" []
     (let d {^names ["ab1" "cd" "ef2"]})
-    (let found (all_of_path (Path "names" "*" ($path/match #"[0-9]") "text") d))
+    (let found (all_of_path (Path "names" `* ($path/match #"[0-9]") "text") d))
     (assert_equal found ["1" "2"]))
 
   (it "tests existence, even of a stored nil" []
@@ -171,9 +171,9 @@
   (it "answers its shape" []
     (assert_equal ((Path "a" 0) .size) 2)
     (assert_equal ((Path "a" 0) .singular?) true)
-    (assert_equal ((Path "a" "*") .singular?) false)
+    (assert_equal ((Path "a" `*) .singular?) false)
     (assert_equal ((Path "a" 0) .selector?) true)
-    (assert_equal ((Path "a" "*") .selector?) false)
+    (assert_equal ((Path "a" `*) .selector?) false)
     (assert_equal ((Path "a" 0 "b") .parent) (Path "a" 0))
     (assert_equal ((Path "a" 0 "b") .last) "b")
     (assert_equal (((Path "a") .append 1) .segments) ["a" 1])))
@@ -264,7 +264,7 @@
   (it "writes every location of a plural selector" []
     (let data (sample))
     (set data/users/%every/active true)
-    (assert_equal (all_of_path (Path "users" "*" "active") data) [true true true])
+    (assert_equal (all_of_path (Path "users" `* "active") data) [true true true])
     (set data/config/%db "redacted")
     (assert_equal (all_of_path (Path "config" db) data) ["redacted" "redacted"]))
 
@@ -340,7 +340,7 @@
     (let ring (Ring ^items [10 20 30 40]))
     (assert_equal ring/0 10)
     (assert_equal ring/-1 40)
-    (assert_equal (all_of_path (Path "*") ring) [10 20 30 40])
+    (assert_equal (all_of_path (Path `*) ring) [10 20 30 40])
     (assert_equal (all_of_path (Path ($range 1 3)) ring) [20 30])
     (assert_equal (all_of_path (Path [0 3]) ring) [10 40]))
 
@@ -394,35 +394,43 @@
     (assert_equal m {^a 1 ^b 2 ^c 3})))
 
 (describe "segments as text"
-  (it "treats a Symbol and a Str with the same text as one segment" []
-    (assert_equal (Path (quote a) (quote b)) (Path "a" "b"))
-    (assert_equal (quote /a/b) (Path "a" "b")))
+  (it "uses Str for keys and operator Symbols for *, ?, !" []
+    (let sym (quote a))
+    (assert_raises (fn [] (Path sym)) Fault)
+    (assert_equal (quote /a/b) (Path "a" "b"))
+    (assert_equal /a/* (Path "a" `*))
+    (assert_equal /a/? (Path "a" `?))
+    (assert_equal /a/! (Path "a" `!)))
 
-  (it "lets $path/as_key force a key that looks like a guard or *" []
-    (let m {^"*" 5 ^"?" 6})
+  (it "treats every Str in Path as a literal key, including *, ?, !" []
+    (let m {^"*" 5 ^"?" 6 ^"!" 7})
+    (assert_equal ((Path "*") m) 5)
+    (assert_equal ((Path "?") m) 6)
+    (assert_equal ((Path "!") m) 7)
     (let star ($path/as_key "*"))
     (assert_equal m/%star 5)
     (assert_equal ((Path ($path/as_key "?")) m) 6))
 
-  (it "treats spliced Str and Sym text as keys, never Path syntax" []
+  (it "treats Str text in splices and Path as keys, never Path syntax" []
     (let d {^a {}})
     (for text in [".size" "?.size" ".P:msg" "*" "?" "!"]
-      (let sym ($to_sym text))
-      (set d/a/%sym 7)
+      (set d/a/%text 7)
       (assert_equal d/a/%text 7)
-      (assert_equal (/a/%sym d) 7)
-      (assert_equal ((Path "a" %text ^default 0) d) 7)
-      (assert_equal (all_of_path (Path "a" [%text]) d) [7])
+      (assert_equal (/a/%text d) 7)
+      (assert_equal ((Path "a" text ^default 0) d) 7)
+      (assert_equal (all_of_path (Path "a" [text]) d) [7])
       (assert_equal (/a/%text .delete d) 7)
-      (assert_equal d/a/%sym nil)))
+      (assert_equal d/a/%text nil)))
 
-  (it "keeps literal sends distinct from spliced text" []
+  (it "keeps literal sends distinct from Str keys" []
     (let k ".size")
     (let m {^".size" 7})
     (assert_equal m/%k 7)
     (assert_equal (/%k m) 7)
+    (assert_equal ((Path ".size") m) 7)
     (assert_equal m/.size 1)
     (assert_equal (/.size m) 1)
+    (assert_equal ((Path `.size) m) 1)
     (assert_equal (/%k .singular?) true)
     (assert_equal (/%k .selector?) true)
     (assert_equal (/%k .has? {}) false)
@@ -430,7 +438,7 @@
     (assert_equal m/%k 8))
 
   (it "reads a Stream forward with * and a Range, and refuses a position" []
-    (assert_equal (all_of_path (Path "*") ([1 2 3 4] .to_stream)) [1 2 3 4])
+    (assert_equal (all_of_path (Path `*) ([1 2 3 4] .to_stream)) [1 2 3 4])
     (assert_equal (all_of_path (Path ($range 1 3)) ([1 2 3 4] .to_stream)) [2 3])
     (assert_raises (fn [] ((Path 0) ([1 2] .to_stream))) Fault)))
 
@@ -506,11 +514,11 @@
 
   (it "skips the branches a ? ends" []
     (let xs [{^a {}} {}])
-    (assert_equal ((Path [0 1] "a" "?" "x") .set xs 1) [1])
-    (assert_equal ((Path [0 1] "a" "?" "x") .set [{} {}] 1) []))
+    (assert_equal ((Path [0 1] "a" `? "x") .set xs 1) [1])
+    (assert_equal ((Path [0 1] "a" `? "x") .set [{} {}] 1) []))
 
   (it "lets a ? cover only the value it tested" []
-    (assert_raises (fn [] ((Path "a" "?" "b" "c" "x") .set {^a {}} 1)) PathMissing)))
+    (assert_raises (fn [] ((Path "a" `? "b" "c" "x") .set {^a {}} 1)) PathMissing)))
 
 (describe "review fixes: index conversion and ranges"
   (it "writes the slot a whole Float reads, never the last item" []
@@ -542,12 +550,12 @@
 (describe "review fixes: guards and validation"
   (it "tests a trailing guard before a delete" []
     (let m {^x nil})
-    (assert_equal ((Path "x" "?") .delete m) nil)
+    (assert_equal ((Path "x" `?) .delete m) nil)
     (assert_equal ($has_key? m "x") true)
-    (assert_raises (fn [] ((Path "x" "!") .delete m)) PathMissing)
+    (assert_raises (fn [] ((Path "x" `!) .delete m)) PathMissing)
     (assert_equal ($has_key? m "x") true)
     (let n {^x 1})
-    (assert_equal ((Path "x" "!") .delete n) 1)
+    (assert_equal ((Path "x" `!) .delete n) 1)
     (assert_equal ($has_key? n "x") false))
 
   (it "never writes a segment it would refuse to read" []
@@ -556,7 +564,7 @@
     (assert_equal ($has_key? n "*") false)
     (let xs [10 20])
     (let nested [0 [1]])
-    (assert_raises (fn [] ((Path %nested) .delete xs)) Fault)
+    (assert_raises (fn [] ((Path nested) .delete xs)) Fault)
     (assert_equal xs [10 20])))
 
 (fn ^^generator two_items []
@@ -576,12 +584,12 @@
 
   (it "calls a user ListLike get only as far as the answer" []
     (let tape (Tape ^items [10 20 30] ^calls []))
-    (assert_equal ((Path "*") tape) 10)
+    (assert_equal ((Path `*) tape) 10)
     (assert_equal tape/calls [0])))
 
 (describe "review fixes: optional sends and exact keys"
   (it "ends the branch at ?.m in every query mode" []
-    (let p (Path "x" "?.size" (fn [_] 123)))
+    (let p (Path "x" `?.size (fn [_] 123)))
     (assert_equal (p {^x nil}) nil)
     (assert_equal (p .has? {^x nil}) false)
     (assert_equal (all_of_path p {^x nil}) [])
@@ -603,11 +611,11 @@
   (it "refuses to mix the families, even on a Node" []
     (let mixed [0 "name"])
     (let ranged [($range 0 3) #"^tag_"])
-    (assert_raises (fn [] (Path %ranged)) Fault)
-    (assert_raises (fn [] (Path %mixed)) Fault)
-    (assert_raises (fn [] ((Path %mixed) (quote (n ^name 1 2)))) Fault)
+    (assert_raises (fn [] (Path ranged)) Fault)
+    (assert_raises (fn [] (Path mixed)) Fault)
+    (assert_raises (fn [] ((Path mixed) (quote (n ^name 1 2)))) Fault)
     (let nested [0 [1]])
-    (assert_raises (fn [] (Path %nested)) Fault))
+    (assert_raises (fn [] (Path nested)) Fault))
 
   (it "keeps the first occurrence of each position or name" []
     (let xs [10 20 30 40 50])
@@ -716,14 +724,14 @@
     (let sym ($path/as_key (quote a)))
     (let picks [sym "a" sym #"^a" ($path/as_key 42)])
     (assert_equal (all_of_path (Path picks "n") m) [1 2 3])
-    (assert_equal ((Path [%sym] "n") .update m 9) [9])
+    (assert_equal ((Path [sym] "n") .update m 9) [9])
     (assert_equal ((Path sym "n") m) 9)
     (assert_equal m/a/n 2))
 
   (it "skips missed alternatives and empty patterns" []
     (let d {^b 2})
     (assert_equal (all_of_path (Path ["a" "b"]) d) [2])
-    (assert_equal (all_of_path (Path ["a" "b"] "?") d) [2])
+    (assert_equal (all_of_path (Path ["a" "b"] `?) d) [2])
     (assert_equal (all_of_path (Path [#"^z" "b"]) d) [2])
     (assert_equal (all_of_path (Path [($range 1 1) 0]) [1]) [1]))
 
@@ -734,7 +742,7 @@
     (let xs [{} {}])
     (assert_raises (fn [] ((Path [0 8 1] "x") .set xs 1)) PathMissing)
     (assert_equal xs [{^x 1} {}])
-    (assert_equal ((Path [0 8 1] "?" "x") .set xs 2) [2 2]))
+    (assert_equal ((Path [0 8 1] `? "x") .set xs 2) [2 2]))
 
   (it "leaves the remainder of a bounded Stream available" []
     (let s ([1 2 3] .to_stream))
@@ -760,8 +768,8 @@
 
   (it "validates selector families when constructing a Path with a default" []
     (let key "a")
-    (assert_raises (fn [] (Path [0 %key] ^default 5)) Fault)
-    (assert_equal ((Path [%key] ^default 5) {}) 5))
+    (assert_raises (fn [] (Path [0 key] ^default 5)) Fault)
+    (assert_equal ((Path [key] ^default 5) {}) 5))
 
   (it "rejects a Regex anywhere in a create before mutating" []
     (let m {^abc {}})

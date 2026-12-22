@@ -4303,7 +4303,8 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     # property key and `buf/.len` types as a member that does not exist.
     if needsPathWalk(value, bindings):
       let receiver = analysis.analyzeExpr(value.body[0], bindings)
-      let selector = analysis.analyzeSelector(slashParts(value), bindings, loc)
+      let selector = analysis.analyzeSelector(slashParts(value), bindings, loc,
+                                              fromSlash = true)
       return pathOp("read", loc, expected, @[receiver, selector])
     let last = value.body[^1]
     if last.kind == vkSymbol and
@@ -4645,12 +4646,13 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
         value.body[0].head.isSym("path"):
       let target = value.body[0]
       if target.body.len < 2: raise webError(loc, "set requires a nonempty Path")
-      let parts = slashParts(target)
-      for part in parts:
-        if part.kind == vkString and (part.strVal.startsWith(".") or part.strVal.startsWith("?.")):
+      for i in 1 ..< target.body.len:
+        let seg = target.body[i]
+        if seg.kind == vkSymbol and (seg.symVal.startsWith("~") or seg.symVal.startsWith("?~")):
           raise webError(loc, "set cannot assign through a message segment")
+      let parts = slashParts(target)
       let base = analysis.analyzeExpr(target.body[0], bindings)
-      let selector = analysis.analyzeSelector(parts, bindings, loc)
+      let selector = analysis.analyzeSelector(parts, bindings, loc, fromSlash = true)
       var hint: WebType
       if parts.len == 1 and not needsPathWalk(target, bindings):
         if base.typ.kind == wtkList: hint = base.typ.item

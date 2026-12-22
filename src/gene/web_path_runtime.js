@@ -1,6 +1,6 @@
 // Shared JS/TS Path runtime. Keep the public segment list intact; only the
 // execution plan flattens nested Paths. undefined is a miss, null a stored nil.
-const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
+const { $gene_path, $gene_path_tool, $gene_path_marker,
         $gene_path_step, $gene_path_set } = (() => {
   const segmentTag = Symbol.for('gene.path_segment');
   const order = Symbol.for('gene.prop-order');
@@ -8,6 +8,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
   const isPath = (v /*: any*/) => v?.[Symbol.for('gene.path_value')] === true;
   const isText = (v /*: any*/) => typeof v === 'string';
   const text = (v /*: any*/) => v;
+  const symText = (v /*: symbol*/) => Symbol.keyFor(v) ?? v.description ?? '';
   const own = (v /*: any*/, k /*: any*/) => Object.prototype.hasOwnProperty.call(v, k);
   const isHash = (v /*: any*/) => v?.$gene_map === true && !v[order];
   const isRecord = (v /*: any*/) => v?.[record] === true;
@@ -59,7 +60,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
   // identity across modules. Never interpret a user Map as a segment object.
   const markers = new Map();
   function $gene_path_marker(name /*: string*/) /*: any*/ {
-    if (name === '?' || name === '!' || name === '*') return name;
+    if (name === '?' || name === '!' || name === '*') return Symbol.for(name);
     if (!['children', 'props', 'descendants'].includes(name)) fault(`Unknown Path marker: ${name}`);
     if (!markers.has(name)) {
       const fn = (v /*: any*/) => Array.from(select(name, v));
@@ -69,25 +70,20 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
     return markers.get(name);
   }
 
-  function $gene_path_splice(v /*: any*/) {
-    if (!isText(v)) return v;
-    const key = text(v);
-    return kind(key) === 'key' ? key : $gene_path_tool('as_key', key);
-  }
-
   const plural = new Set(['children', 'props', 'descendants', 'generator', 'list', 'range', 'regex']);
   const slots = new Set(['key', 'as_key', 'index', 'list', 'range', 'regex']);
   const readOnly = new Set(['children', 'props', 'descendants', 'predicate']);
   const guard = (k /*: string*/) => k === '?' || k === '!';
 
   function kind(seg /*: any*/) /*: string*/ {
-    if (isText(seg)) {
-      const s = text(seg);
+    if (typeof seg === 'string') return 'key';
+    if (typeof seg === 'symbol') {
+      const s = symText(seg);
       if (s === '*') return 'children';
       if (guard(s)) return s;
-      if (s.startsWith('?.')) return 'optional';
-      if (s.startsWith('.')) return 'message';
-      return 'key';
+      if (s.startsWith('?.') && s.length > 2) return 'optional';
+      if (s.startsWith('.') && s.length > 1) return 'message';
+      fault(`Unsupported Path segment: ${label(seg)}`);
     }
     if (typeof seg === 'bigint' || typeof seg === 'number') return 'index';
     if (seg?.[segmentTag]) return seg[segmentTag];
@@ -401,8 +397,8 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
       case '?': if (v != null) yield v; return;
       case '!': if (v == null) missing(path, i, 'nil'); yield v; return;
       case 'predicate': if (test(seg, v)) yield v; return;
-      case 'message': yield send(v, text(seg).slice(1)); return;
-      case 'optional': if (v != null) yield send(v, text(seg).slice(2)); return;
+      case 'message': yield send(v, symText(seg).slice(1)); return;
+      case 'optional': if (v != null) yield send(v, symText(seg).slice(2)); return;
       case 'call': yield invoke(seg, v); return;
       case 'generator': {
         const source = invoke(seg, v);
@@ -526,7 +522,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
     const last = parts.length - 1;
     for (let i = 0; i <= last; i++) {
       // Build the diagnostic Path only on failure. Never repeat a lookup.
-      if (parent == null) missing(path ?? $gene_path(parts.map($gene_path_splice)), i, 'nil',
+      if (parent == null) missing(path ?? $gene_path(parts), i, 'nil',
         `Path set: the parent of segment ${i + 1} is nil`);
       const key = parts[i];
       if (typeof key !== 'bigint' && typeof key !== 'string') fault(`Unsupported Path segment: ${label(key)}`);
@@ -535,7 +531,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
         if (typeof key === 'bigint' && child === undefined) fault(`set index out of range: ${key}`);
         return store(parent, key, value);
       }
-      if (child === undefined) missing(path ?? $gene_path(parts.map($gene_path_splice)), i, 'missing',
+      if (child === undefined) missing(path ?? $gene_path(parts), i, 'missing',
         `Path write: segment ${i + 1} found nothing; the parent of a write must exist (guard it with ? to skip)`);
       parent = child;
     }
@@ -589,8 +585,7 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
   function $gene_path(segments /*: any[]*/, fallback /*: any*/ = null, retiredStrict = false) /*: any*/ {
     const body = segments.slice();
     const { steps, singular, selector } = plan(body);
-    const plain = body.length > 0 && body.every(part => typeof part === 'bigint' ||
-      (isText(part) && kind(part) === 'key'));
+    const plain = body.length > 0 && body.every(part => typeof part === 'bigint' || typeof part === 'string');
     function first(root /*: any*/, absent /*: any*/) /*: any*/ {
       if (retiredStrict) fault('Path ^strict was retired; end the path with ! to require a value');
       if (plain) {
@@ -630,6 +625,6 @@ const { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
     return path;
   }
 
-  return { $gene_path, $gene_path_splice, $gene_path_tool, $gene_path_marker,
+  return { $gene_path, $gene_path_tool, $gene_path_marker,
            $gene_path_step, $gene_path_set };
 })();

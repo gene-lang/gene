@@ -8368,9 +8368,10 @@ proc pathIsSerializableData(v: Value, active: var HashSet[uint64]): bool =
   defer: active.excl v.bits
   for segment in v.body:
     case segment.kind
-    of vkInt, vkSymbol, vkString:
-      if segment.kind == vkString and
-          (segment.strVal.startsWith(".") or segment.strVal.startsWith("?.")):
+    of vkInt, vkString:
+      discard
+    of vkSymbol:
+      if segment.symVal notin ["*", "?", "!"]:
         return false
     of vkNode:
       if segment.head.isSymbol("selector_key") and segment.body.len == 1:

@@ -272,8 +272,8 @@ value, so it is a guard. Combine them with `$path/not`, `and`, and `or`:
 (import $path/[Predicate not])
 (let data {^todos [{^title "a" ^done true} {^title "b" ^done false}]})
 (let done? (Predicate (fn [t] (== t/done true))))
-[($into ((Path "todos" "*" done? "title") .all data) [])
- ($into ((Path "todos" "*" (not done?) "title") .all data) [])]
+[($into ((Path "todos" `* done? "title") .all data) [])
+ ($into ((Path "todos" `* (not done?) "title") .all data) [])]
 # [["a"] ["b"]]
 ```
 
@@ -426,7 +426,7 @@ path, even a stored `nil`. `.segments`, `.size`, `.parent`, `.last`,
 
 ```gene runnable
 (let data {^a nil})
-[(/a .has? data) (/b .has? data) ((Path "a" "*") .singular?) ($path/exists? /a data)]
+[(/a .has? data) (/b .has? data) ((Path "a" `*) .singular?) ($path/exists? /a data)]
 # [true false false true]
 ```
 
@@ -435,9 +435,11 @@ The `$path` namespace holds what a Path needs: `children`, `props`, and
 `head`, `not`, `and`, and `or`, `match`, `exists?`, and `as_key`. The
 filesystem path functions moved to `$fs/path` ([Input and output](io.md)).
 
-> **Watch out:** `(Path "*")` selects children, but with `(let k "*")`,
-> `/%k` and `(Path %k)` read the key `"*"`. Use `($path/as_key "*")` to
-> force a literal key in a constructor without a splice.
+In `(Path ...)`, every `Str` is a literal key — including `"*"`, `"?"`, `"!"`,
+and `".size"`. Use the operator symbols `` `* ``, `` `? ``, `` `! ``, `` `.msg ``,
+and `` `?.msg `` (or a held message like `Self:size` / `P:msg`) for path
+operators and message sends, and `$path/as_key` for non-`Str` keys in a
+`HashMap`.
 
 ## Namespaces
 

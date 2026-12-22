@@ -2637,7 +2637,6 @@ proc applySelector(selector, target: Value, dispatchScope: Scope = nil,
                    keepMissing = false): Value
 proc staticLookup(target, segment: Value): Value
 proc staticLookupValue(target, segment: Value): Value
-proc pathQualifiedMessageValue(text: string, scope: Scope): Value
 proc bindCallScope(callee: Value, proto: FunctionProto, args: openArray[Value],
                    named: NamedArgs):
                    tuple[scope: Scope, returnType: Value]
@@ -2852,24 +2851,9 @@ proc biPathConstruct(args: openArray[Value], call: ptr NativeCall): Value {.nimc
   if call != nil:
     for i, name in call.namedNames:
       props[name] = call.namedValues[i]
-  var parts: seq[Value]
-  let scope {.cursor.} = if call == nil: nil else: call.dispatchScope
-  for part in args:
-    if part.kind == vkString:
-      let message = pathQualifiedMessageValue(part.strVal, scope)
-      if message.kind != vkNil:
-        if part.strVal.startsWith("?."):
-          var optional = initPropTable()
-          optional["optional"] = TRUE
-          parts.add newNode(newSym("Path"), props = optional,
-                            body = @[message])
-        else:
-          parts.add message
-        continue
-    if part.kind == vkString and not part.strVal.isSpecialPathText:
-      parts.add internStrValue(part)
-    else:
-      parts.add part
+  var parts = newSeq[Value](args.len)
+  for i, part in args:
+    parts[i] = if part.kind == vkString: internStrValue(part) else: part
   validatePathSegments(parts)
   newNode(newSym("Path"), props = props, body = parts)
 
@@ -7526,7 +7510,7 @@ proc tryPlainPath(root: Value, segments: openArray[Value],
         if not segment.isInternedStr: return MISSING
         keyBits = segment.bits
       else:
-        if segment.isStrValue and not segment.strVal.isSpecialPathText:
+        if segment.isStrValue:
           if segment.isInternedStr:
             keyBits = segment.bits
           else:
@@ -7761,11 +7745,13 @@ proc selectorPath(name: string, path: Value): seq[Value] =
   for segment in path.body:
     case segment.kind
     of vkInt, vkString:
-      if segment.kind == vkString and
-          (segment.strVal.startsWith(".") or segment.strVal.startsWith("?.")):
+      result.add segment
+    of vkSymbol:
+      if segment.symVal.startsWith(".") or segment.symVal.startsWith("?."):
         raise newException(GeneError,
           name & " cannot update through a Path message segment")
-      result.add segment
+      raise newException(GeneError,
+        name & " cannot update through Path stage: " & $segment.kind)
     else:
       raise newException(GeneError,
         name & " cannot update through Path stage: " & $segment.kind)
@@ -9238,8 +9224,7 @@ proc runSetPath(stack: var seq[Value], baseIndex, segCount: int): Value
     let value {.cursor.} = stack[baseIndex + 2]
     let base {.cursor.} = stack[baseIndex]
     let segment {.cursor.} = stack[baseIndex + 1]
-    if not value.isManaged and base.isNodeValue and segment.isInternedStr and
-        not segment.strVal.isSpecialPathText:
+    if not value.isManaged and base.isNodeValue and segment.isInternedStr:
       return setCheckedNodeProp(base, segment, value)
   var target = MISSING
   if segCount > 1 and not stack[baseIndex + segCount].pathSegmentNeedsWriteEngine:
@@ -14433,7 +14418,7 @@ const plainLoopBodyOps = {
   opLoadLocalField, opLoadLocalFast, opLoadOuterLocal, opDefineLocal, opRedefineLocal,
   opSetLocal, opSetLocalPop, opSetOuterLocal, opMakeList, opMakeListSplice, opMakeMap,
   opMakeHashMap, opMakeNode, opMakeSelector, opApplySelector,
-  opApplySelectorTop, opGetPath, opPathSplice, opCall0, opCall1, opCall2, opCall, opCallSplice,
+  opApplySelectorTop, opGetPath, opCall0, opCall1, opCall2, opCall, opCallSplice,
   opCallName0, opCallName1, opCallNameN, opCallLocal0, opCallLocal1,
   opCallLocalN, opCallParentLocal0, opCallParentLocal1, opCallOuterLocal0,
   opCallOuterLocal1, opNew, opResolveMessage, opSend, opSendLocal,
@@ -23576,10 +23561,6 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 head: head, props: props, body: body, meta: meta,
                 sourceLoc: stageProto.sourceLoc, slot: detected.slot)
           spush newPipeline(spop(), stages, proto.immutable)
-        of opPathSplice:
-          if sp < 1:
-            raise newException(GeneError, "VM stack underflow in Path splice")
-          protectPathKey(stack[sp - 1])
         of opMakeSelector:
           if inst[].intArg == 1 and sp >= 2 and
               ip < chunk.instructions.len and
@@ -23596,9 +23577,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             let segment = stack[sp - 1]
             let targetKind = stack[sp - 2].kind
             if (targetKind == vkList or targetKind == vkMap) and
-                (segment.kind == vkInt or
-                 (segment.kind == vkString and
-                  (inst[].flag or not segment.strVal.isSpecialPathText))):
+                (segment.kind == vkInt or segment.kind == vkString):
               # An immediate value carries no borrowed authority and no
               # construction, so the check could only answer no.
               if segment.isManaged:
@@ -23628,8 +23607,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               body[i] = spop()
           for i in 0 ..< body.len:
             rejectCallerEnvEscape("selector construction", body[i])
-            if inst[].flag: protectPathKey(body[i])
-            if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+            if body[i].kind == vkString:
               body[i] = internStrValue(body[i])
           validatePathSegments(body)
           spush newNode(newSym("Path"), body = body)
@@ -32045,38 +32023,8 @@ proc selectorMissingResult(selector: Value): Value =
   else:
     NIL
 
-proc pathQualifiedMessageValue(text: string, scope: Scope): Value =
-  if not text.startsWith(".") and not text.startsWith("?."):
-    return NIL
-  let member = text[(if text.startsWith("?."): 2 else: 1) .. ^1]
-  let at = qualifiedMessageSplit(member)
-  if at <= 0:
-    return NIL
-  if scope == nil:
-    raise newException(GeneError,
-      "qualified Path message construction requires a lexical scope")
-  let qualifierText = member[0 ..< at]
-  var qualifier = NIL
-  if qualifierText != "Self":
-    let names = qualifierText.split('/')
-    if not scope.lookupOptional(names[0], qualifier):
-      raiseUndefinedSymbol(names[0])
-    for i in 1 ..< names.len:
-      qualifier = staticLookup(qualifier, newStr(names[i]))
-      if qualifier.isMissing:
-        raiseUndefinedSymbol(names[0 .. i].join("/"))
-    if qualifier.kind != vkProtocol:
-      if qualifier.kind == vkType:
-        raiseCallKindError("message qualifier", "Protocol",
-          "type " & qualifier.typeName, qualifier, scope,
-          "type-direct messages are sent bare, (receiver .name), or held as Self:name")
-      raiseCallKindError("message value", "Protocol",
-                         freezeRejectName(qualifier), qualifier, scope)
-  newBoundMessage(qualifier, member[at + 1 .. ^1],
-    (if qualifier.kind == vkProtocol: qualifier.bits else: 0'u64), scope)
-
 proc applyPathMessageSegment(segment, target: Value, scope: Scope): Value =
-  let text = segment.strVal
+  let text = segment.symVal
   let optional = text.startsWith("?.")
   if optional and target.isAbsent:
     return target
@@ -32129,11 +32077,8 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
   if not keepMissing and selector.props.len == 0 and selector.body.len == 1:
     let segment = selector.body[0]
     case segment.kind
-    of vkInt:
+    of vkInt, vkString:
       return staticLookupValue(target, segment)
-    of vkString:
-      if not segment.strVal.isSpecialPathText:
-        return staticLookupValue(target, segment)
     else:
       discard
   if selector.props.len > 0:
@@ -32163,9 +32108,11 @@ proc applySelector(selector, target: Value, dispatchScope: Scope,
         else:
           applyPathHeldMessage(segment, result, scope)
       of vkString:
-        if segment.strVal.startsWith("?.") and result.isAbsent:
+        staticLookup(result, segment)
+      of vkSymbol:
+        if segment.symVal.startsWith("?.") and result.isAbsent:
           MISSING
-        elif segment.strVal.startsWith(".") or segment.strVal.startsWith("?."):
+        elif segment.symVal.startsWith(".") or segment.symVal.startsWith("?."):
           applyPathMessageSegment(segment, result, scope)
         else:
           staticLookup(result, segment)

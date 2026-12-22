@@ -338,7 +338,7 @@ proc getSyntax(r: var BinReader): Value =
     var body = r.getSyntaxItems()
     if head.isSymbolValue and head.symVal == "Path":
       for i in 0 ..< body.len:
-        if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+        if body[i].kind == vkString:
           body[i] = internStrValue(body[i])
     let meta = r.getSyntaxProps()
     result = newNode(head, props, body, meta, r.getByte() != 0)

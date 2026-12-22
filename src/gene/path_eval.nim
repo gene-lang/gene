@@ -52,10 +52,12 @@ proc classifyPathSegment(seg: Value): PathSegKind =
   of vkInt, vkFloat:
     pskInt
   of vkString:
-    let text = seg.strVal
-    if text.len >= 1 and text[0] == '.':
+    pskKey
+  of vkSymbol:
+    let text = seg.symVal
+    if text.len >= 2 and text[0] == '.':
       pskMessage
-    elif text.len >= 2 and text[0] == '?' and text[1] == '.':
+    elif text.len >= 3 and text[0] == '?' and text[1] == '.':
       pskOptMessage
     elif text == "?":
       pskGuardOpt
@@ -64,6 +66,7 @@ proc classifyPathSegment(seg: Value): PathSegKind =
     elif text == "*":
       pskChildren
     else:
+      raiseUnsupportedPathSegment(seg)
       pskKey
   of vkList: pskList
   of vkRange: pskRange
@@ -133,7 +136,7 @@ proc flattenPathSegments(body: openArray[Value], segs: var seq[Value]) =
   for seg in body:
     if seg.kind == vkNode and seg.isSelector:
       if seg.props.hasKey("optional"):
-        segs.add newStr("?")
+        segs.add newSym("?")
       flattenPathSegments(seg.body, segs)
     else:
       segs.add seg
@@ -813,11 +816,12 @@ proc next(c: PathCursor, found: var Value): bool =
 proc pathSegmentSimple(seg: Value): bool =
   ## A segment the single-value loop in `applySelector` handles on its own.
   case seg.kind
-  of vkInt, vkFloat, vkProtocolMessage, vkFfiCallable:
+  of vkInt, vkFloat, vkString, vkProtocolMessage, vkFfiCallable:
     true
-  of vkString:
-    let text = seg.strVal
-    not (text.len == 1 and text[0] in {'?', '!', '*'})
+  of vkSymbol:
+    let text = seg.symVal
+    (text.len >= 2 and text[0] == '.') or
+      (text.len >= 3 and text[0] == '?' and text[1] == '.')
   of vkFunction:
     not FunctionProto(seg.fnCode).isGenerator
   of vkNativeFn:

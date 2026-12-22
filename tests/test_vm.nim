@@ -3313,8 +3313,8 @@ suite "vm — optimized typed boundaries":
 suite "compiler — Path guard order":
   test "literal ! cannot follow a plural segment, even across a send":
     for source in ["data/users/*/email/!", "data/users/*/.size/!", "/users/*/!",
-                   "(set data/users/*/email/! 1)", "(Path [0] \"!\")",
-                   "(Path #\"^a\" \"?\" \"!\")"]:
+                   "(set data/users/*/email/! 1)", "(Path [0] `!)",
+                   "(Path #\"^a\" `? `!)"]:
       try:
         discard compileSource(source)
         fail()
@@ -4276,9 +4276,9 @@ suite "vm — Paths":
     # `^strict` was retired: a `!` guard says the same where it is written.
     ck "(try ((Path ^^strict \"name\") {^age 37}) catch Fault $err/.message)",
        "\"Path ^strict was retired; end the path with ! to require a value\""
-    ck "(try ((Path \"name\" \"!\") {^age 37}) catch PathMissing $err/found)",
+    ck "(try ((Path \"name\" `!) {^age 37}) catch PathMissing $err/found)",
        "\"missing\""
-    ck "(try ((Path \"name\" \"!\") {^name nil}) catch PathMissing $err/found)",
+    ck "(try ((Path \"name\" `!) {^name nil}) catch PathMissing $err/found)",
        "\"nil\""
   test "Paths read list indexes and path sends expose list behavior":
     ck "(var xs [10 20 30]) xs/1", "20"
@@ -4301,7 +4301,7 @@ suite "vm — Paths":
 
   test "a Path reads a stream's items only through an explicit $map stage":
     ck "(var users [{^name \"Ada\"} {^age 37} {^name \"Bob\"}]) " &
-       "(var names ((Path %$to_stream %($map /name)) users)) " &
+       "(var names ((Path $to_stream ($map /name)) users)) " &
        "[(names .next) (names .next) (names .has_next)]",
        "[\"Ada\" nil true]"
     expect GeneError:
@@ -4331,33 +4331,39 @@ suite "vm — dynamic Paths":
   test "Path values capture dynamic segments":
     ck "(var field \"name\") (var get /%field) (set field \"age\") (get {^name \"Ada\" ^age 37})",
        "\"Ada\""
-  test "explicit Path construction can capture dynamic segments":
-    ck "(var field \"name\") (var get (Path %field)) (get {^name \"Ada\"})",
+  test "explicit Path construction evaluates ordinary expressions":
+    ck "(var field \"name\") (var get (Path field)) (get {^name \"Ada\"})",
        "\"Ada\""
+    ck "(var star \"*\") (var dot \".size\") (var d {^\"*\" 7 ^\".size\" 9}) " &
+       "[((Path \"*\") d) ((Path star) d) ((Path \".size\") d) ((Path dot) d) " &
+       " ((Path `.size) d) ((Path `?.size) nil) ($into ((Path `*) .all [1 2]) [])]",
+       "[7 7 9 9 2 nil [1 2]]"
+    expect GeneError:
+      discard runStr("(var field \"name\") (Path %field)")
   test "callable dynamic segments act as Path stages":
     ck "(var stage not) (var s /%stage) (s false)", "true"
   test "dynamic Path keys can be forced explicitly":
     ck "(var field \"name\") " &
-       "(var get (Path %($key field))) " &
+       "(var get (Path ($key field))) " &
        "(get {^name \"Ada\"})",
        "\"Ada\""
     ck "(var plus +) " &
-       "[((Path %plus) 4) ((Path %($key plus)) 4)]",
+       "[((Path plus) 4) ((Path ($key plus)) 4)]",
        "[4 nil]"
     ck "(var field \"name\") " &
        "(var users [{^name \"Ada\"} {^age 37} {^name \"Bob\"}]) " &
-       "(var names ((Path %$to_stream %($map (Path %($key field)))) users)) " &
+       "(var names ((Path $to_stream ($map (Path ($key field)))) users)) " &
        "[(names .next) (names .next) (names .has_next)]",
        "[\"Ada\" nil true]"
   test "complex selector stages adapt stream helpers":
     ck "(var users [{^name \"Ada\" ^^adult} " &
        "            {^name \"Tim\" ^!adult} " &
        "            {^name \"Bob\" ^^adult}]) " &
-       "(var names ((Path %$to_stream %($filter /adult) %($map /name)) users)) " &
+       "(var names ((Path $to_stream ($filter /adult) ($map /name)) users)) " &
        "[(names .next) (names .next) (names .has_next)]",
        "[\"Ada\" \"Bob\" false]"
     ck "(var users [{^name \"Ada\"} {^name \"Bob\"} {^name \"Cy\"}]) " &
-       "((Path %$to_stream %($map /name) %($take 2) %($into [])) users)",
+       "((Path $to_stream ($map /name) ($take 2) ($into [])) users)",
        "[\"Ada\" \"Bob\"]"
 
 suite "vm — node projection built-ins":
@@ -4437,7 +4443,7 @@ suite "vm — functional Path updates":
     expect GeneError: discard runStr("($assoc_in 1 /x 2)")
     expect GeneError: discard runStr("($update_in {^score 1} /score 1)")
     expect GeneError:
-      discard runStr("(var s (Path %($map /name))) " &
+      discard runStr("(var s (Path ($map /name))) " &
                      "($assoc_in {^name \"Ada\"} s \"Bob\")")
 
 suite "vm — container update built-ins":
@@ -4561,7 +4567,7 @@ suite "vm — namespaces":
        "{^a 1 ^b 2}"
   test "declarations exposes namespace bindings as a stream":
     ck "(ns m (var b 2) (var a 1)) " &
-       "(var names ((Path %$declarations %($map /name)) m)) " &
+       "(var names ((Path $declarations ($map /name)) m)) " &
        "[(names .next) (names .next) (names .has_next)]",
        "[\"a\" \"b\" false]"
     ck "(ns m (var a 1)) (var ds (m .declarations)) (ds .next)",

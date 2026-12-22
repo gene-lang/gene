@@ -46,7 +46,7 @@
 
 # `.all` answers every result as a lazy Stream. Misses are dropped.
 (check "all of many"
-  ($into ((Path "users" "*" "email") .all data) [])
+  ($into ((Path "users" `* "email") .all data) [])
   ["ada@x.org" "linus@y.org"])
 
 # A Range slices positions, a Regex selects the keys that match, and a List
@@ -64,10 +64,10 @@
 # A Predicate filters: it passes the value through or ends the branch.
 (let admin? (Predicate (fn [u] ($contains? u/roles "admin"))))
 (check "a Predicate"
-  ($into ((Path "users" "*" admin? "name") .all data) [])
+  ($into ((Path "users" `* admin? "name") .all data) [])
   ["Ada"])
 (check "not a Predicate"
-  ($into ((Path "users" "*" (not admin?) "name") .all data) [])
+  ($into ((Path "users" `* (not admin?) "name") .all data) [])
   ["Grace" "Linus"])
 
 # --- 3. A Path is a value --------------------------------------------------
@@ -83,7 +83,8 @@
 # that is bound first; a bare name inside a slash path is a key.
 (let which 1)
 (check "a dynamic segment" data/users/%which/name "Ada")
-(check "$path/as_key forces a key" ((Path ($path/as_key "*")) {^* 1}) 1)
+(check "Str \"*\" in Path is a literal key" ((Path "*") {^"*" 1}) 1)
+(check "$path/as_key forces a key" ((Path ($path/as_key "*")) {^"*" 1}) 1)
 
 # --- 4. Writing in place ---------------------------------------------------
 

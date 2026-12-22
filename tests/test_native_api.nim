@@ -79,7 +79,7 @@ suite "native api — roots and trampoline":
 
   test "roots escape scope-owned Paths with held messages":
     var scope = newGlobalScope()
-    discard run(compileSource("(let p (Path \".Self:head\"))"), scope)
+    discard run(compileSource("(let p (Path Self:head))"), scope)
     let stored = scope.lookup("p")
     let root = geneRoot(stored)
     check geneRootGet(root).bits != stored.bits

@@ -17,8 +17,9 @@ import ./[gir, printer, reader, types]
 # so the strict object decoder needs the format to say so.
 # Static path reads and writes carry a Path constant instead of stack segments.
 # Explicit Path splices now preserve text as keys, including in opMakeSelector.
-# A named opBlockScope now consumes a binder from the operand stack.
-const GirArtifactFormat* = 50
+# Path operators (`*, `?, `!, `.msg, `?.msg) are Sym segments, Str is always a
+# literal key, and opPathSplice was removed.
+const GirArtifactFormat* = 51
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.
@@ -262,7 +263,7 @@ proc fromJsonHook(value: var Value, node: JsonNode) =
         var body = decodeSyntaxItems(parts[2])
         if head.isSymbolValue and head.symVal == "Path":
           for i in 0 ..< body.len:
-            if body[i].kind == vkString and not body[i].strVal.isSpecialPathText:
+            if body[i].kind == vkString:
               body[i] = internStrValue(body[i])
         value = newNode(head, decodeSyntaxProps(parts[1]), body,
           decodeSyntaxProps(parts[3]), immutable)

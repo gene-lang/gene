@@ -42,11 +42,9 @@ proc capturePathOperand(emitter: var WebEmitter, child: WebExpr): string =
   emitter.line("const " & result & " = " & emitted & ";")
 
 proc plainPathOperand(part: WebExpr): WebExpr =
-  if part.kind == wekInt or (part.kind == wekStr and not part.text.isSpecialPathText):
+  if part.kind in {wekInt, wekStr} or
+      (part.kind != wekPathOp and part.typ != nil and part.typ.kind in {wtkInt, wtkStr}):
     return part
-  if part.kind == wekPathOp and part.text == "splice" and
-      part.children[0].typ.kind in {wtkInt, wtkStr}:
-    return part.children[0]
 
 proc emitPlainPath(emitter: var WebEmitter, expr: WebExpr): string =
   # Only eliminate a Path that doesn't escape. Inspect the whole plan before
@@ -83,7 +81,6 @@ proc emitPathExpr(emitter: var WebEmitter, expr: WebExpr): string =
   if expr.kind == wekSetPath:
     return args[1] & ".set(" & args[0] & ", " & args[2] & ")"
   if expr.text == "read": return args[1] & "(" & args[0] & ")"
-  if expr.text == "splice": return "$gene_path_splice(" & args[0] & ")"
   if expr.text == "regex":
     return "new RegExp(" & jsString(webRegexPattern(expr.keys[0], expr.keys[1])) &
       ", " & jsString(expr.keys[1].replace("x", "")) & ")"

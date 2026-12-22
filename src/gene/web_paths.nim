@@ -52,6 +52,11 @@ proc pathArgument(analysis: WebAnalysis, form: Value,
     let hint = WebType(kind: wtkCallback, name: "callable context",
       params: newSeqWith(arity, webType(wtkAny)), returnType: webType(wtkAny))
     return analysis.analyzeExpr(form, bindings, hint)
+  if form.kind == vkNode and form.head.isSym("msg") and form.body.len == 2 and
+      form.body[0].isSym("Self") and form.body[1].kind == vkSymbol and
+      analysis.currentTypeName.len == 0:
+    return WebExpr(kind: wekSym, typ: webType(wtkSym), loc: SourceLoc(),
+                   text: "." & form.body[1].symVal)
   analysis.analyzeExpr(form, bindings)
 
 proc analyzePathTool(analysis: WebAnalysis, name: string, value: Value,
@@ -99,37 +104,33 @@ proc analyzePathMethod(analysis: WebAnalysis, receiver: WebExpr, name: string,
 
 proc analyzePathPart(analysis: WebAnalysis, part: Value,
                      bindings: var Table[string, WebBinding], loc: SourceLoc,
-                     inList = false): WebExpr =
+                     inList = false, allowUnquote = false): WebExpr =
   if part.kind == vkNode and part.head.isSym("unquote"):
+    if not allowUnquote:
+      raise webError(loc, "unquote (%) is only allowed in quasiquote and slash paths")
     if part.body.len != 1: raise webError(loc, "Path splice expects one value")
-    return pathOp("splice", loc, children = @[analysis.pathArgument(part.body[0], bindings)])
+    return analysis.pathArgument(part.body[0], bindings)
   if part.kind == vkList:
     if inList: raise webError(loc, "a List of Path segments cannot be nested")
     result = WebExpr(kind: wekList, loc: loc, typ: webType(wtkList, webType(wtkAny)))
     for item in part.listItems:
       if not item.isSym(","):
-        result.children.add analysis.analyzePathPart(item, bindings, loc, true)
+        result.children.add analysis.analyzePathPart(item, bindings, loc, true, allowUnquote)
     return
   if inList and part.kind == vkSymbol:
     return WebExpr(kind: wekStr, text: part.symVal, typ: webType(wtkStr), loc: loc)
-  if part.kind == vkString and (part.strVal.startsWith(".") or part.strVal.startsWith("?.")):
-    let optional = part.strVal.startsWith("?.")
-    let message = part.strVal[(if optional: 2 else: 1)..^1]
-    if message.len == 0: raise webError(loc, "empty Path message")
-    let at = qualifiedMessageSplit(message)
-    if at > 0 or message.startsWith("%"):
-      let held = if at > 0:
-                   newNode(newSym("msg"), body = @[newSym(message[0..<at]), newSym(message[at+1..^1])])
-                 else: newSym(message[1..^1])
-      let arg = analysis.analyzeExpr(held, bindings)
-      if not optional: return arg
-      return WebExpr(kind: wekSelector, typ: webPathType(), loc: loc,
-        children: @[WebExpr(kind: wekStr, typ: webType(wtkStr), text: "?", loc: loc), arg])
   analysis.pathArgument(part, bindings)
+
+proc quotedSymName(part: Value): string =
+  if part.kind == vkNode and
+      (part.head.isSym("quote") or part.head.isSym("quasiquote")) and
+      part.body.len == 1 and part.body[0].kind == vkSymbol:
+    return part.body[0].symVal
 
 proc analyzeSelector(analysis: WebAnalysis, parts: openArray[Value],
                      bindings: var Table[string, WebBinding], loc: SourceLoc,
-                     path: Value = NIL, expected: WebType = nil): WebExpr =
+                     path: Value = NIL, expected: WebType = nil,
+                     fromSlash = false): WebExpr =
   let typ = webPathType()
   if expected != nil and expected.kind in {wtkCallback, wtkCallable}:
     typ.params = expected.params
@@ -145,21 +146,39 @@ proc analyzeSelector(analysis: WebAnalysis, parts: openArray[Value],
       else: raise webError(loc, "unknown Path option: ^" & name)
   var plural = false
   for part in parts:
-    if part.kind in {vkList, vkRegex, vkRange} or (part.kind == vkString and part.strVal == "*"):
+    let sym = quotedSymName(part)
+    if part.kind in {vkList, vkRegex, vkRange} or sym == "*":
       plural = true
-    if plural and part.kind == vkString and part.strVal == "!":
+    if plural and sym == "!":
       raise webError(loc, BangAfterPluralError)
-    result.children.add analysis.analyzePathPart(part, bindings, loc)
+    result.children.add analysis.analyzePathPart(part, bindings, loc,
+                                                 allowUnquote = fromSlash)
 
 proc slashParts(form: Value): seq[Value] =
   for i in 1 ..< form.body.len:
     let part = form.body[i]
     if part.kind != vkSymbol:
       result.add part
-    elif part.symVal.startsWith("?~"):
-      result.add newStr("?." & part.symVal[2..^1])
-    elif part.symVal.startsWith("~"):
-      result.add newStr("." & part.symVal[1..^1])
+    elif part.symVal in ["*", "?", "!"]:
+      result.add newNode(newSym("quote"), body = @[part])
+    elif part.symVal.startsWith("?~%") or part.symVal.startsWith("~%"):
+      let optional = part.symVal.startsWith("?~%")
+      let rest = part.symVal[(if optional: 3 else: 2) .. ^1]
+      if optional:
+        result.add newNode(newSym("quote"), body = @[newSym("?")])
+      result.add newSym(rest)
+    elif part.symVal.startsWith("?~") or part.symVal.startsWith("~"):
+      let optional = part.symVal.startsWith("?~")
+      let rest = part.symVal[(if optional: 2 else: 1) .. ^1]
+      let at = qualifiedMessageSplit(rest)
+      if at > 0:
+        if optional:
+          result.add newNode(newSym("quote"), body = @[newSym("?")])
+        result.add newNode(newSym("msg"),
+          body = @[newSym(rest[0 ..< at]), newSym(rest[at + 1 .. ^1])])
+      else:
+        result.add newNode(newSym("quote"),
+          body = @[newSym((if optional: "?." else: ".") & rest)])
     else: result.add newStr(part.symVal)
 
 proc needsPathWalk(form: Value, bindings: Table[string, WebBinding]): bool =

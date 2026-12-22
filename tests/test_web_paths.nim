@@ -63,7 +63,7 @@ suite "web paths: reads and guards":
     checkPaths("""
       (fn literal_key [data : Any, key : Str] : (List Any)
         (set data/%key 7)
-        (let before [data/%key (/%key data) ((Path %key) data)])
+        (let before [data/%key (/%key data) ((Path key) data)])
         (/%key .set data 8)
         [before data/%key (/%key .delete data) (/%key .has? data)])
     """, """
@@ -261,7 +261,7 @@ suite "web paths: plural selectors":
       (fn positive [n : Int] : Bool (> n 0))
       (fn filtered [xs : (List Int)] : Any
         (let keep ($path/Predicate positive))
-        ($into ((Path "*" keep) .all xs) []))
+        ($into ((Path `* keep) .all xs) []))
       (fn below [data : Any] : Any ($into ((Path $path/descendants) .all data) []))
     """, """
       assert.deepEqual([m.filtered([-1n, 2n, 0n, 3n]), m.below({xs: [[1n], 2n]})], vm);
@@ -286,7 +286,7 @@ suite "web paths: composition and lazy traversal":
       (fn run [] : (List Any)
         (let s ($to_stream [1 2 3]))
         (let prefix ($into ((Path ($range 0 2)) .all s) []))
-        [prefix ($into s []) ($into ((Path "*" pairs) .all [1 3]) [])])
+        [prefix ($into s []) ($into ((Path `* pairs) .all [1 3]) [])])
     """, "assert.deepEqual(m.run(), vm);", "(run)")
 
   test "imports, predicate combinators and aliased descendants":
@@ -294,7 +294,7 @@ suite "web paths: composition and lazy traversal":
       (import $path/[Predicate not descendants])
       (fn run [] : Any
         (let positive (Predicate (fn [x : Int] : Bool (> x 0))))
-        ($into ((Path "*" (not positive)) .all [1 0 -1]) []))
+        ($into ((Path `* (not positive)) .all [1 0 -1]) []))
       (fn walk [data : Any] : Any ($into ((Path descendants) .all data) []))
     """, """
       assert.deepEqual(m.run(), [0n, -1n]);
@@ -334,7 +334,7 @@ suite "web paths: composition and lazy traversal":
   test "Str-only PropMap keys and Path segments match the VM":
     checkPaths("""
       (fn run [] : (List Any)
-        (let d {^a 1 ^b 2})
+        (let d {^a 1 ^b 2 ^"*" 9 ^".size" 8})
         (var keys : (List Str) [])
         (var matched : (List Bool) [])
         (map_for [k v] in d
@@ -346,6 +346,11 @@ suite "web paths: composition and lazy traversal":
         [keys
          matched
          d/%str_k
+         ((Path "*") d)
+         ((Path ".size") d)
+         ((Path `.size) d)
+         ((Path `?.size) nil)
+         ($into ((Path `*) .all [1 2]) [])
          ((Path ($path/as_key (quote a))) hm)
          ((Path ($path/as_key "a")) hm)
          (try (do d/%sym "ok") catch Fault "path-sym-rejected")

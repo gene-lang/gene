@@ -214,9 +214,9 @@ when defined(geneRcStats):
 
     test "a directly stored Path releases its held-message scope":
       for slots in [true, false]:
-        check leakedManaged("(Path \".Self:head\")",
+        check leakedManaged("(Path Self:head)",
           useLocalSlots = slots) == 0
-        check leakedManaged("(let p (Path \".Self:head\")) p",
+        check leakedManaged("(let p (Path Self:head)) p",
           useLocalSlots = slots) == 0
 
     test "namespaces bound in their own scope are reclaimed":
@@ -270,7 +270,7 @@ when defined(geneRcStats):
         let pathLeak = leakedManaged("""
           (fn make_path []
             (scope
-              (let p (Path ".Self:head"))
+              (let p (Path Self:head))
               p))
           (let p (make_path))
           ($assert (== (p (quote (payload))) (quote payload)))
