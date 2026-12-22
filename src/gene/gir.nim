@@ -435,8 +435,26 @@ type
     returnPlan*: CheckPlan
     bindUsable*: bool         # the planned binder may bind this signature
 
+  JitSlot* {.acyclic.} = ref object of RootObj
+    ## Compiled code for a function (`jit.JitCode`), opaque here.
+
+  JitPhase* = enum
+    jpCold       ## interpreted, counting calls
+    jpReady      ## `code` may be entered
+    jpNever      ## interpreted for good
+
+  JitState* = object
+    ## A function's standing with the JIT. Runtime-only: never serialized, and
+    ## never copied to another prototype, whose bytecode may differ.
+    code*: JitSlot
+    id*: uint64              ## identity for guards; 0 until one is needed
+    phase*: JitPhase
+    tries*: uint8
+    heat*: uint16
+
   FunctionProto* {.acyclic.} = ref object of FunctionCode
     name*: string
+    jit*: JitState
     bindPlans*: CheckPlans   # runtime-only; see CheckPlan. Never serialized.
     capturePlan*: CapturePlan # nil: the closure holds its defining scope
     sourceLoc*: SourceLoc
@@ -4093,6 +4111,15 @@ GENE_AOT_INLINE GeneStatus gene_aot_report_error(GeneContext *ctx, GeneNativeErr
     lines.add "/* no fixed-representation native functions or FFI wrappers */"
   lines.add "/* Gene generated module end. */"
   lines.join("\n")
+
+var jitIds: uint64
+
+proc ensureJitId*(proto: FunctionProto): uint64 =
+  ## An identity no other prototype of this process has or will have, unlike
+  ## an address, which a new one can take over.
+  if proto.jit.id == 0:
+    proto.jit.id = atomicAddFetch(addr jitIds, 1'u64, ATOMIC_RELAXED)
+  proto.jit.id
 
 const scopelessOps* = {
   opNoop, opPushConst, opPop, opNot,

@@ -10,6 +10,7 @@ import ./[import_spec, module_resolver]
 import ./io_lifecycle
 import ./pending_exception
 import ./coverage
+import ./jit
 when defined(geneAtomicGenerationRetirementProbe):
   import ./retirement_native_gate
 import ./ext/logging
@@ -28,6 +29,11 @@ var
     ## records, replay or text kernels admits one yet.
   smallIntClosuresEnabled* = true
   scopeReuseEnabled* = true
+  jitEnabled* = true
+    ## Whether hot scalar functions are compiled to machine code (`jit.nim`).
+  jitReport* = false
+    ## `GENE_JIT_REPORT=1`: a line on stderr for each function compiled or
+    ## given up on, with the reason.
 
 proc envSwitch(name: string, default: bool): bool =
   let raw = getEnv(name, "").strip().toLowerAscii
@@ -44,6 +50,8 @@ proc loadVmSwitches*() =
   fastLoopResumeEnabled = envSwitch("GENE_VM_FASTLOOP_RESUME", false)
   smallIntClosuresEnabled = envSwitch("GENE_VM_SMALLINT_CLOSURES", true)
   scopeReuseEnabled = envSwitch("GENE_VM_SCOPE_REUSE", true)
+  jitEnabled = envSwitch("GENE_VM_JIT", true)
+  jitReport = envSwitch("GENE_JIT_REPORT", false)
   when defined(geneVmCoverage):
     initCoverageEnv()
 
@@ -12935,6 +12943,7 @@ proc biRuntimeBindCall(args: openArray[Value],
   # caller's cached resolution.
   let proto = FunctionProto()
   proto[] = app.boundCallTemplate[]
+  proto.jit = JitState()
   proto.chunk = newChunk()
   proto.chunk[] = app.boundCallTemplate.chunk[]
   proto.chunk.owner = proto
@@ -14734,6 +14743,7 @@ proc resolveMessageContract(fn: Value, selfType: Value, rejectSelf = false,
   let scope = if declarationScope != nil: declarationScope else: fn.fnScope
   let proto = FunctionProto()
   proto[] = original[]
+  proto.jit = JitState()
   # The specialized signature re-resolves Self and its type annotations, so
   # the original's check plans may name bindings this copy no longer has.
   proto.bindPlans = nil
@@ -18274,6 +18284,7 @@ proc cloneSuperProto(proto: FunctionProto,
     return cloned[key]
   let copy = FunctionProto()
   copy[] = proto[]
+  copy.jit = JitState()
   cloned[key] = copy
   copy.chunk = cloneSuperChunk(proto.chunk, copy, cloned)
   copy.scopelessChunk = cloneSuperChunk(proto.scopelessChunk, copy, cloned)
@@ -19722,6 +19733,188 @@ proc weakScopeLiveOnStack(ctx: pointer, target: pointer): bool {.nimcall.} =
       current = current.parent
   false
 
+# --- The JIT's entry policy ----------------------------------------------------
+
+when defined(macosx):
+  proc pthreadSelf(): pointer {.importc: "pthread_self", header: "<pthread.h>".}
+  proc stackTop(thread: pointer): pointer {.
+    importc: "pthread_get_stackaddr_np", header: "<pthread.h>".}
+  proc stackSize(thread: pointer): csize_t {.
+    importc: "pthread_get_stacksize_np", header: "<pthread.h>".}
+
+const
+  JitHotCalls = 40           ## calls before a function that cannot loop compiles
+  JitMissLimit = 32          ## refused entries in a row before compiling again
+  JitMaxTries = 4
+  JitMaxArgs = 8
+
+var jitStackLimit {.threadvar.}: pointer
+
+proc currentJitStackLimit(): pointer =
+  ## The lowest address compiled code may let this thread's stack reach. Past
+  ## it a deep recursion moves to the interpreter, whose frames are on the heap.
+  if jitStackLimit == nil:
+    var here: int
+    let current = cast[uint](addr here)
+    var size, top: uint
+    when defined(macosx):
+      top = cast[uint](stackTop(pthreadSelf()))
+      size = uint(stackSize(pthreadSelf()))
+    # Keep a quarter, at most a megabyte, for whatever the bail runs next.
+    # Where the bounds are unknown, assume no more than 256 KB is left.
+    jitStackLimit =
+      if size >= 256 * 1024 and top >= current and top - current < size:
+        cast[pointer](top - size + min(size div 4, 1024 * 1024))
+      else:
+        cast[pointer](current - 256 * 1024)
+  jitStackLimit
+
+proc jitOuterSlot(scope: Scope, depth, slot: int): ptr Value =
+  ## The slot `depth` scopes above `scope`, or nil when it is not defined.
+  var holder {.cursor.} = scope
+  for _ in 0 ..< depth:
+    if holder == nil: return nil
+    holder = holder.parent
+  if holder == nil or slot < 0 or slot >= holder.slots.len or
+      not holder.slotDefined(slot):
+    return nil
+  addr holder.slots[slot]
+
+proc jitCalleeProto(value: Value, scope: Scope): FunctionProto =
+  ## The prototype compiled code may call `value` through: a plain function
+  ## with the same defining scope as its caller, so that both read the same
+  ## outer slots and run in the same module.
+  if value.kind != vkFunction or value.isSyntaxFn or value.fnHasErrorLease or
+      value.fnScopeAddr != cast[pointer](scope):
+    return nil
+  let code {.cursor.} = cast[FunctionCode](value.fnCodeAddr)
+  if code == nil or not (code of FunctionProto): return nil
+  result = FunctionProto(code)
+  if result.boundExecutionPolicy != nil: result = nil
+
+proc jitCompile(proto: FunctionProto, scope: Scope, stack: seq[Value],
+                argsStart: int) {.noinline.} =
+  var kinds: seq[JitKind]
+  for i in 0 ..< proto.params.len: kinds.add kindOf(stack[argsStart + i])
+  let resolve: JitResolver = proc (depth, slot: int): JitRef =
+    let held = jitOuterSlot(scope, depth, slot)
+    if held == nil: return
+    let callee = jitCalleeProto(held[], scope)
+    if callee != nil: return JitRef(kind: jrkFunction, proto: callee)
+    if kindOf(held[]) != jkMixed: return JitRef(kind: jrkValue, value: held[])
+  let started = if jitReport: getMonoTime() else: MonoTime()
+  let made = compileJit(proto, kinds, resolve)
+  inc proto.jit.tries
+  proto.jit.heat = 0
+  if made.code != nil:
+    proto.jit.code = made.code
+    proto.jit.phase = jpReady
+  elif made.permanent or proto.jit.tries >= JitMaxTries:
+    proto.jit.phase = jpNever
+  if jitReport:
+    let took = (getMonoTime() - started).inMicroseconds
+    let name = if proto.name.len > 0: proto.name else: "(fn)"
+    let at = " (" & proto.sourceLoc.sourceName & ":" & $proto.sourceLoc.line & ")"
+    if made.code != nil:
+      stderr.writeLine "jit: compiled " & name & at & " for " & $kinds & " -> " &
+        $made.code.ret & ", " & $made.functions & " function(s), " &
+        $made.bytes & " bytes, " & $took & " us"
+    else:
+      stderr.writeLine "jit: " & name & at & " stays interpreted: " & made.why
+
+proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
+  for guard in code.deps:
+    let held = jitOuterSlot(scope, guard.depth, guard.slot)
+    if held == nil: return false
+    if guard.isFunction:
+      let callee {.cursor.} = held[]
+      if callee.kind != vkFunction or callee.fnHasErrorLease or
+          callee.fnScopeAddr != cast[pointer](scope):
+        return false
+      let body {.cursor.} = cast[FunctionCode](callee.fnCodeAddr)
+      if body == nil or not (body of FunctionProto) or
+          FunctionProto(body).jit.id != guard.bits:
+        return false
+    elif held[].bits != guard.bits:
+      return false
+  true
+
+proc interpreterObserved(): bool {.inline.} =
+  ## Whether a diagnostic that describes the interpreter is running. Compiled
+  ## code pushes no frames and runs no `fastLoop`, so it would leave holes in
+  ## what the tail-call and coverage reports say.
+  when defined(geneVmCoverage):
+    if coverageAnyOn(): return true
+  collectTailCallStats or reportTailFallbacks
+
+proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
+                argsStart: int, value: var Value): bool {.noinline.} =
+  ## Run a call of `proto`, defined in `scope`, as compiled code, compiling it
+  ## first when it has become worth it. False means the call has had no effect
+  ## and the interpreter must make it. The caller has checked the argument
+  ## count and that no budget, lease or policy applies.
+  if not jitEnabled or interpreterObserved(): return false
+  # Code shared with other threads is only read: it is entered if it was
+  # compiled before it was shared, and its counters are left alone.
+  let shared = proto.chunk == nil or proto.chunk.spawnPublished
+  if proto.jit.phase == jpCold:
+    if shared: return false
+    if proto.jit.heat == 0 and proto.wantsEagerCompile:
+      proto.jit.heat = JitHotCalls
+    else:
+      inc proto.jit.heat
+    if proto.jit.heat < JitHotCalls: return false
+    jitCompile(proto, scope, stack, argsStart)
+    if proto.jit.phase != jpReady: return false
+  let code {.cursor.} = cast[JitCode](proto.jit.code)
+  let count = code.params.len
+  if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
+  var words {.noinit.}: array[JitMaxArgs, uint64]
+  var accepted = true
+  for i in 0 ..< count:
+    let arg {.cursor.} = stack[argsStart + i]
+    case code.params[i]
+    of jkInt:
+      if not arg.isSmallInt: accepted = false
+      else: words[i] = cast[uint64](arg.smallIntVal)
+    of jkFloat:
+      if arg.kind != vkFloat: accepted = false
+      else: words[i] = cast[uint64](arg.floatVal)
+    of jkBool:
+      if arg.kind != vkBool: accepted = false
+      else: words[i] = uint64(ord(arg.boolVal))
+    else:
+      if arg.kind != vkNil: accepted = false
+      else: words[i] = 0
+    if not accepted: break
+  if not accepted or not code.jitGuardsHold(scope):
+    if not shared:
+      inc code.misses
+      if code.misses >= JitMissLimit:
+        # What it was compiled for is no longer what it is called with.
+        proto.jit.phase = if proto.jit.tries < JitMaxTries: jpCold else: jpNever
+        proto.jit.code = nil
+    return false
+  var context = JitContext(stackLimit: currentJitStackLimit())
+  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
+                addr context) != 0:
+    # Running the call twice is only worth it when it is rare.
+    if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0 and not shared:
+      proto.jit.phase = jpNever
+      if jitReport:
+        stderr.writeLine "jit: " & proto.name &
+          " dropped: it kept leaving compiled code"
+      proto.jit.code = nil
+    return false
+  if not shared: code.misses = 0
+  value =
+    case code.ret
+    of jkInt: newInt(cast[int64](words[0]))
+    of jkFloat: newFloat(cast[float64](words[0]))
+    of jkBool: newBool(words[0] != 0)
+    else: NIL
+  true
+
 when defined(geneFastLoopTests):
   var smallIntClosureAttempts*: int
     ## Whether eligible closures reach `trySmallIntClosure`, for the tests that
@@ -20794,6 +20987,20 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             continue
           if callsRun == 0: demote = true
           covMiss(erCallResult)
+        if proto.jit.phase != jpNever and argc == proto.params.len:
+          var compiled: Value
+          if tryJitCall(proto, calleeScope, stack, sp - argc, compiled):
+            for _ in 0 ..< argc + onStack:
+              dec sp
+              discard move stack[sp]
+            push compiled
+            when defined(geneVmCoverage):
+              if coverageCallsOn() and covCallSite != nil:
+                inc covCallSite.callNative
+                covCallSite = nil
+            inc callsRun
+            inc ip
+            continue
         var inlineOk = proto.nativeOp == ncoNone and
           proto.scopelessChunk != nil and argc == proto.params.len and
           not proto.scopelessInDefining and
@@ -23985,6 +24192,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           bound.define(PipelineArgumentsName, escapeWeakFunctions(arguments))
           let proto = FunctionProto()
           proto[] = chunk.functions[plan.functionIndex][]
+          proto.jit = JitState()
           proto.chunk = newChunk()
           proto.chunk[] = chunk.functions[plan.functionIndex].chunk[]
           proto.chunk.owner = proto
@@ -24526,6 +24734,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 if native.handled:
                   spush native.value
                   continue
+              if proto.jit.phase != jpNever and proto.params.len == 0 and
+                  instructionBudget <= 0 and evalBudget == nil and
+                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                var compiled: Value
+                if tryJitCall(proto, calleeScope, stack, sp, compiled):
+                  strunc(sp)
+                  spush compiled
+                  continue
               if proto.scopelessChunk != nil and proto.params.len == 0 and
                   proto.canBypassCallBudget(calleeScope, scope) and
                   proto.scopelessFieldReadsOk(calleeScope, scope):
@@ -24691,6 +24907,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 if native.handled:
                   strunc(argsStart)
                   spush native.value
+                  continue
+              if proto.jit.phase != jpNever and argCount == proto.params.len and
+                  instructionBudget <= 0 and evalBudget == nil and
+                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                var compiled: Value
+                if tryJitCall(proto, calleeScope, stack, argsStart, compiled):
+                  strunc(argsStart)
+                  spush compiled
                   continue
               if proto.scopelessChunk != nil and argCount == proto.params.len and
                   not scopelessTailWouldKeepFrame(proto, inst[].tail,
@@ -25321,6 +25545,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 if native.handled:
                   strunc(calleeIndex)
                   spush native.value
+                  continue
+              if proto.jit.phase != jpNever and argCount == proto.params.len and namedCount == 0 and
+                  instructionBudget <= 0 and evalBudget == nil and
+                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                var compiled: Value
+                if tryJitCall(proto, calleeScope, stack, argsStart, compiled):
+                  strunc(calleeIndex)
+                  spush compiled
                   continue
               if namedCount == 0 and proto.scopelessChunk != nil and
                   argCount == proto.params.len and

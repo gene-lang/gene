@@ -1,0 +1,482 @@
+## The AArch64 backend: `ir` to machine code.
+##
+## Conventions inside a unit. Arguments arrive in x0-x7 and d0-d7, counted per
+## class, and the result leaves in x0 or d0. x16, x17, d30 and d31 are scratch.
+## x27 holds the lowest stack address compiled code may use, and x28 the
+## `JitContext`. To bail, any function branches to one address that restores the
+## stack pointer the entry saved and returns 1, dropping every frame between.
+
+import ./[ir, regalloc]
+
+type
+  JitContext* = object
+    savedSp*: pointer        ## written by the entry, read by a bail
+    stackLimit*: pointer
+
+  JitEntry* = proc (args: ptr UncheckedArray[uint64],
+                    context: ptr JitContext): int64 {.cdecl, gcsafe, raises: [].}
+    ## Reads one word per parameter and writes the result word over the first.
+    ## Returns 0, or 1 when the code bailed and `args` still holds the arguments.
+
+  Asm = object
+    code: seq[uint32]
+    fixups: seq[tuple[at, label: int]]
+    labels: seq[int]          ## label -> code index, or -1
+
+const
+  MaxRegArgs* = 8
+  Scratch0 = 16
+  Scratch1 = 17
+  FScratch0 = 30
+  FScratch1 = 31
+  LimitReg = 27
+  ContextReg = 28
+  FP = 29
+  LR = 30
+  SP = 31
+  ZR = 31
+  EntryFrame = 176
+
+let registers = RegFile(
+  callerSaved: [rcInt: @[9, 10, 11, 12, 13, 14, 15],
+                rcFloat: @[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]],
+  calleeSaved: [rcInt: @[19, 20, 21, 22, 23, 24, 25, 26],
+                rcFloat: @[8, 9, 10, 11, 12, 13, 14, 15]])
+
+# --- Encoding ----------------------------------------------------------------
+
+proc put(a: var Asm, word: uint32) {.inline.} = a.code.add word
+
+proc newLabel(a: var Asm): int =
+  a.labels.add -1
+  a.labels.high
+
+proc bindLabel(a: var Asm, label: int) = a.labels[label] = a.code.len
+
+proc rrr(a: var Asm, base: uint32, d, n, m: int) =
+  a.put base or uint32(m) shl 16 or uint32(n) shl 5 or uint32(d)
+
+proc movReg(a: var Asm, d, n: int) =
+  if d != n: a.rrr(0xAA0003E0'u32, d, 0, n)              # orr d, xzr, n
+
+proc fmovReg(a: var Asm, d, n: int) =
+  if d != n: a.rrr(0x1E604000'u32, d, n, 0)
+
+proc fmovFromInt(a: var Asm, d, n: int) = a.rrr(0x9E670000'u32, d, n, 0)
+
+proc addImm(a: var Asm, d, n, value: int) =              # add d, n, #value (sp ok)
+  a.put 0x91000000'u32 or uint32(value) shl 10 or uint32(n) shl 5 or uint32(d)
+
+proc subImm(a: var Asm, d, n, value: int) =
+  a.put 0xD1000000'u32 or uint32(value) shl 10 or uint32(n) shl 5 or uint32(d)
+
+proc loadImm(a: var Asm, d: int, value: int64) =
+  ## As few 16-bit moves as the value needs, from zeros or from ones.
+  let bits = cast[uint64](value)
+  var zeros, ones = 0
+  for i in 0 .. 3:
+    let part = (bits shr (16 * i)) and 0xFFFF
+    if part == 0: inc zeros
+    if part == 0xFFFF: inc ones
+  let inverted = ones > zeros
+  let filler = if inverted: 0xFFFF'u64 else: 0'u64
+  var first = true
+  for i in 0 .. 3:
+    let part = (bits shr (16 * i)) and 0xFFFF
+    if part == filler and not (first and i == 3): continue
+    let shift = uint32(i) shl 21
+    if first:
+      let base = if inverted: 0x92800000'u32 else: 0xD2800000'u32  # movn, movz
+      let field = if inverted: part xor 0xFFFF else: part
+      a.put base or shift or uint32(field) shl 5 or uint32(d)
+      first = false
+    else:
+      a.put 0xF2800000'u32 or shift or uint32(part) shl 5 or uint32(d)  # movk
+
+proc loadStore(a: var Asm, base: uint32, r, n, offset: int) =
+  ## 64-bit, at a multiple of 8 below 32768.
+  a.put base or uint32(offset div 8) shl 10 or uint32(n) shl 5 or uint32(r)
+
+proc ldr(a: var Asm, r, n, offset: int) = a.loadStore(0xF9400000'u32, r, n, offset)
+proc str(a: var Asm, r, n, offset: int) = a.loadStore(0xF9000000'u32, r, n, offset)
+proc fldr(a: var Asm, r, n, offset: int) = a.loadStore(0xFD400000'u32, r, n, offset)
+proc fstr(a: var Asm, r, n, offset: int) = a.loadStore(0xFD000000'u32, r, n, offset)
+
+type CC = enum
+  ccEq = 0, ccNe = 1, ccLo = 3, ccMi = 4, ccPl = 5, ccVs = 6, ccHi = 8,
+  ccLs = 9, ccGe = 10, ccLt = 11, ccGt = 12, ccLe = 13
+
+proc inverse(cc: CC): CC = CC(ord(cc) xor 1)
+
+proc intCC(cond: Cond): CC =
+  case cond
+  of cEq: ccEq
+  of cNe: ccNe
+  of cLt: ccLt
+  of cGt: ccGt
+  of cLe: ccLe
+  of cGe: ccGe
+
+proc floatCC(cond: Cond): CC =
+  ## False for an unordered pair, except `cNe`. The inverse of each is then
+  ## true for it, which is what branching on "does not hold" needs.
+  case cond
+  of cEq: ccEq
+  of cNe: ccNe
+  of cLt: ccMi
+  of cGt: ccGt
+  of cLe: ccLs
+  of cGe: ccGe
+
+proc jump(a: var Asm, label: int) =
+  a.fixups.add (a.code.len, label)
+  a.put 0x14000000'u32
+
+proc call(a: var Asm, label: int) =
+  a.fixups.add (a.code.len, label)
+  a.put 0x94000000'u32
+
+proc jumpIf(a: var Asm, cc: CC, label: int) =
+  a.fixups.add (a.code.len, label)
+  a.put 0x54000000'u32 or uint32(ord(cc))
+
+proc jumpZero(a: var Asm, r, label: int, zero: bool) =
+  a.fixups.add (a.code.len, label)
+  a.put (if zero: 0xB4000000'u32 else: 0xB5000000'u32) or uint32(r)
+
+proc cset(a: var Asm, d: int, cc: CC) =                  # csinc d, xzr, xzr, !cc
+  a.put 0x9A9F07E0'u32 or uint32(ord(cc.inverse)) shl 12 or uint32(d)
+
+proc resolve(a: var Asm): bool =
+  for (at, label) in a.fixups:
+    let distance = a.labels[label] - at
+    let word = a.code[at]
+    if (word and 0x7C000000'u32) == 0x14000000'u32:      # b, bl
+      if abs(distance) >= 1 shl 25: return false
+      a.code[at] = word or (cast[uint32](int32(distance)) and 0x03FFFFFF'u32)
+    else:                                                # b.cond, cbz, cbnz
+      if abs(distance) >= 1 shl 18: return false
+      a.code[at] = word or
+        (cast[uint32](int32(distance)) and 0x7FFFF'u32) shl 5
+  true
+
+# --- Functions ---------------------------------------------------------------
+
+type FnState = object
+  fn: IrFunction
+  alloc: Allocation
+  labelBase: int
+  bodyLabel, bailLabel: int
+  frame: int                 ## bytes, 0 for a frameless leaf
+  slotBase: int
+
+proc slotOffset(s: FnState, slot: int): int = s.slotBase + slot * 8
+
+proc intIn(a: var Asm, s: FnState, o: Opnd, scratch: int): int =
+  ## The register that holds `o`, loading a constant or a spill into `scratch`.
+  case o.kind
+  of okImm:
+    if o.imm == 0: return ZR
+    a.loadImm(scratch, o.imm)
+    scratch
+  of okReg:
+    let home = s.alloc.homes[o.reg]
+    if home.kind == hkReg: return home.index
+    a.ldr(scratch, SP, s.slotOffset(home.index))
+    scratch
+  of okNone: ZR
+
+proc baseIn(a: var Asm, s: FnState, o: Opnd, scratch: int): int =
+  ## `intIn` for an instruction with an immediate form, where 31 is sp, not
+  ## zero.
+  result = a.intIn(s, o, scratch)
+  if result == ZR:
+    a.loadImm(scratch, 0)
+    result = scratch
+
+proc floatIn(a: var Asm, s: FnState, o: Opnd, scratch: int): int =
+  let home = s.alloc.homes[o.reg]
+  if home.kind == hkReg: return home.index
+  a.fldr(scratch, SP, s.slotOffset(home.index))
+  scratch
+
+proc destination(s: FnState, r: VReg, scratch: int): int =
+  let home = s.alloc.homes[r]
+  if home.kind == hkReg: home.index else: scratch
+
+proc finish(a: var Asm, s: FnState, r: VReg, held: int) =
+  ## Store a result computed in a scratch register to its frame slot.
+  let home = s.alloc.homes[r]
+  if home.kind == hkSlot:
+    if s.fn.classes[r] == rcFloat: a.fstr(held, SP, s.slotOffset(home.index))
+    else: a.str(held, SP, s.slotOffset(home.index))
+
+proc moveArgs(a: var Asm, s: FnState, args: openArray[Opnd]) =
+  ## No home is an argument register, so the moves cannot overwrite a source.
+  var ints, floats = 0
+  for arg in args:
+    if arg.kind == okReg and s.fn.classes[arg.reg] == rcFloat:
+      a.fmovReg(floats, a.floatIn(s, arg, floats))
+      inc floats
+    else:
+      a.movReg(ints, a.intIn(s, arg, ints))
+      inc ints
+
+proc saveRestore(a: var Asm, s: FnState, save: bool) =
+  var offset = 16
+  for r in s.alloc.saved[rcInt]:
+    if save: a.str(r, SP, offset) else: a.ldr(r, SP, offset)
+    offset += 8
+  for r in s.alloc.saved[rcFloat]:
+    if save: a.fstr(r, SP, offset) else: a.fldr(r, SP, offset)
+    offset += 8
+
+proc prologue(a: var Asm, s: FnState) =
+  if s.frame == 0: return
+  a.subImm(SP, SP, s.frame)
+  a.put 0xA9000000'u32 or uint32(LR) shl 10 or uint32(SP) shl 5 or uint32(FP) # stp
+  a.addImm(FP, SP, 0)
+  if s.alloc.hasCalls:
+    # Only a function that calls can be part of a deep recursion.
+    a.put 0xEB3B63FF'u32                                 # cmp sp, x27
+    a.jumpIf(ccLo, s.bailLabel)
+  a.saveRestore(s, true)
+
+proc epilogue(a: var Asm, s: FnState) =
+  if s.frame == 0: return
+  a.saveRestore(s, false)
+  a.put 0xA9400000'u32 or uint32(LR) shl 10 or uint32(SP) shl 5 or uint32(FP) # ldp
+  a.addImm(SP, SP, s.frame)
+
+proc compareInts(a: var Asm, s: FnState, x, y: Opnd) =
+  let n = a.baseIn(s, x, Scratch0)
+  if y.kind == okImm and y.imm >= 0 and y.imm < 4096:
+    a.put 0xF100001F'u32 or uint32(y.imm) shl 10 or uint32(n) shl 5
+  elif y.kind == okImm and y.imm < 0 and y.imm > -4096:
+    a.put 0xB100001F'u32 or uint32(-y.imm) shl 10 or uint32(n) shl 5   # cmn
+  else:
+    a.rrr(0xEB00001F'u32, 0, n, a.intIn(s, y, Scratch1))
+
+proc compareFloats(a: var Asm, s: FnState, x, y: Opnd) =
+  let n = a.floatIn(s, x, FScratch0)
+  a.rrr(0x1E602000'u32, 0, n, a.floatIn(s, y, FScratch1))
+
+proc addSub(a: var Asm, s: FnState, inst: IrInst) =
+  let d = s.destination(inst.dst, Scratch0)
+  var x = inst.a
+  var y = inst.b
+  var adding = inst.op == irAdd
+  if adding and x.kind == okImm: swap(x, y)
+  let n = a.baseIn(s, x, Scratch0)
+  if y.kind == okImm and y.imm > -4096 and y.imm < 4096:
+    if y.imm < 0: adding = not adding
+    a.put (if adding: 0xB1000000'u32 else: 0xF1000000'u32) or
+      uint32(abs(y.imm)) shl 10 or uint32(n) shl 5 or uint32(d)
+  else:
+    a.rrr((if adding: 0xAB000000'u32 else: 0xEB000000'u32), d, n,
+          a.intIn(s, y, Scratch1))
+  a.jumpIf(ccVs, s.bailLabel)
+  a.finish(s, inst.dst, d)
+
+proc multiply(a: var Asm, s: FnState, inst: IrInst) =
+  let n = a.intIn(s, inst.a, Scratch0)
+  let m = a.intIn(s, inst.b, Scratch1)
+  let d = s.destination(inst.dst, Scratch0)
+  # The high half must be the sign of the low half. It goes to an argument
+  # register, which holds nothing between instructions.
+  a.rrr(0x9B407C00'u32, 0, n, m)                         # smulh x0
+  a.rrr(0x9B007C00'u32, d, n, m)                         # mul
+  a.put 0xEB80FC1F'u32 or uint32(d) shl 16               # cmp x0, d, asr #63
+  a.jumpIf(ccNe, s.bailLabel)
+  a.finish(s, inst.dst, d)
+
+proc divide(a: var Asm, s: FnState, inst: IrInst) =
+  let n = a.intIn(s, inst.a, Scratch0)
+  let m = a.intIn(s, inst.b, Scratch1)
+  let d = s.destination(inst.dst, Scratch0)
+  if inst.b.kind != okImm:
+    a.jumpZero(m, s.bailLabel, zero = true)
+  elif inst.b.imm == 0:
+    a.jump(s.bailLabel)
+  if inst.op == irDiv:
+    if inst.b.kind != okImm or inst.b.imm == -1:
+      # The one quotient past int64: low(int64) / -1.
+      let safe = a.newLabel
+      a.put 0xB100041F'u32 or uint32(m) shl 5            # cmn m, #1
+      a.jumpIf(ccNe, safe)
+      a.rrr(0xEB00001F'u32, 0, ZR, n)                    # cmp xzr, n
+      a.jumpIf(ccVs, s.bailLabel)
+      a.bindLabel(safe)
+    a.rrr(0x9AC00C00'u32, d, n, m)                       # sdiv
+  else:
+    a.rrr(0x9AC00C00'u32, 0, n, m)                       # sdiv x0
+    a.put 0x9B008000'u32 or uint32(m) shl 16 or uint32(n) shl 10 or uint32(d) # msub
+  a.finish(s, inst.dst, d)
+
+proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
+                  entries: openArray[int], bailLabel: int): bool =
+  var s = FnState(fn: functions[index], bailLabel: bailLabel)
+  s.alloc = s.fn.allocate(registers)
+  s.labelBase = a.labels.len
+  for _ in 0 ..< s.fn.labels: discard a.newLabel
+  s.bodyLabel = a.newLabel
+  let savedCount = s.alloc.saved[rcInt].len + s.alloc.saved[rcFloat].len
+  if s.alloc.hasCalls or savedCount > 0 or s.alloc.slots > 0:
+    s.slotBase = 16 + savedCount * 8
+    s.frame = (s.slotBase + s.alloc.slots * 8 + 15) div 16 * 16
+    if s.frame >= 4096: return false
+  a.bindLabel(entries[index])
+  a.prologue(s)
+  a.bindLabel(s.bodyLabel)
+  var ints, floats = 0
+  for r in s.fn.params:
+    let home = s.alloc.homes[r]
+    if s.fn.classes[r] == rcFloat:
+      case home.kind
+      of hkReg: a.fmovReg(home.index, floats)
+      of hkSlot: a.fstr(floats, SP, s.slotOffset(home.index))
+      of hkNone: discard
+      inc floats
+    else:
+      case home.kind
+      of hkReg: a.movReg(home.index, ints)
+      of hkSlot: a.str(ints, SP, s.slotOffset(home.index))
+      of hkNone: discard
+      inc ints
+  for i, inst in s.fn.code:
+    template label(): int = s.labelBase + int(inst.target)
+    case inst.op
+    of irLabel: a.bindLabel(label())
+    of irMov:
+      if s.fn.classes[inst.dst] == rcFloat:
+        let d = s.destination(inst.dst, FScratch0)
+        a.fmovReg(d, a.floatIn(s, inst.a, d))
+        a.finish(s, inst.dst, d)
+      else:
+        let d = s.destination(inst.dst, Scratch0)
+        a.movReg(d, a.intIn(s, inst.a, d))
+        a.finish(s, inst.dst, d)
+    of irFConst:
+      let d = s.destination(inst.dst, FScratch0)
+      a.fmovFromInt(d, a.intIn(s, inst.a, Scratch0))
+      a.finish(s, inst.dst, d)
+    of irIntToFloat:
+      let d = s.destination(inst.dst, FScratch0)
+      a.rrr(0x9E620000'u32, d, a.intIn(s, inst.a, Scratch0), 0)   # scvtf
+      a.finish(s, inst.dst, d)
+    of irAdd, irSub: a.addSub(s, inst)
+    of irMul: a.multiply(s, inst)
+    of irDiv, irRem: a.divide(s, inst)
+    of irFAdd, irFSub, irFMul, irFDiv:
+      let n = a.floatIn(s, inst.a, FScratch0)
+      let m = a.floatIn(s, inst.b, FScratch1)
+      let d = s.destination(inst.dst, FScratch0)
+      if inst.op == irFDiv:
+        a.put 0x1E602008'u32 or uint32(m) shl 5          # fcmp m, #0.0
+        a.jumpIf(ccEq, s.bailLabel)
+      a.rrr((case inst.op
+             of irFAdd: 0x1E602800'u32
+             of irFSub: 0x1E603800'u32
+             of irFMul: 0x1E600800'u32
+             else: 0x1E601800'u32), d, n, m)
+      a.finish(s, inst.dst, d)
+    of irCmp, irFCmp:
+      let d = s.destination(inst.dst, Scratch0)
+      if inst.op == irCmp:
+        a.compareInts(s, inst.a, inst.b)
+        a.cset(d, intCC(inst.cond))
+      else:
+        a.compareFloats(s, inst.a, inst.b)
+        a.cset(d, floatCC(inst.cond))
+      a.finish(s, inst.dst, d)
+    of irJmp:
+      if i + 1 >= s.fn.code.len or s.fn.code[i + 1].op != irLabel or
+          s.fn.code[i + 1].target != inst.target:
+        a.jump(label())
+    of irBrTrue, irBrFalse:
+      a.jumpZero(a.intIn(s, inst.a, Scratch0), label(),
+                 zero = inst.op == irBrFalse)
+    of irBrCmp, irBrNotCmp:
+      a.compareInts(s, inst.a, inst.b)
+      let cc = intCC(inst.cond)
+      a.jumpIf((if inst.op == irBrCmp: cc else: cc.inverse), label())
+    of irBrFCmp, irBrNotFCmp:
+      a.compareFloats(s, inst.a, inst.b)
+      let cc = floatCC(inst.cond)
+      a.jumpIf((if inst.op == irBrFCmp: cc else: cc.inverse), label())
+    of irCall:
+      a.moveArgs(s, inst.args)
+      a.call(entries[inst.callee])
+      let home = s.alloc.homes[inst.dst]
+      if s.fn.classes[inst.dst] == rcFloat:
+        if home.kind == hkReg: a.fmovReg(home.index, 0)
+        elif home.kind == hkSlot: a.fstr(0, SP, s.slotOffset(home.index))
+      else:
+        if home.kind == hkReg: a.movReg(home.index, 0)
+        elif home.kind == hkSlot: a.str(0, SP, s.slotOffset(home.index))
+    of irTailCall:
+      a.moveArgs(s, inst.args)
+      if inst.callee == index:
+        a.jump(s.bodyLabel)
+      else:
+        a.epilogue(s)
+        a.jump(entries[inst.callee])
+    of irRet:
+      if s.fn.ret == jkFloat: a.fmovReg(0, a.floatIn(s, inst.a, 0))
+      else: a.movReg(0, a.intIn(s, inst.a, 0))
+      a.epilogue(s)
+      a.put 0xD65F03C0'u32                               # ret
+  true
+
+proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
+  ## The C-callable entry (`JitEntry`), and the bail that leaves through it.
+  proc saved(a: var Asm, save: bool) =
+    for i in 0 .. 9:
+      if save: a.str(19 + i, SP, 16 + i * 8) else: a.ldr(19 + i, SP, 16 + i * 8)
+    for i in 0 .. 7:
+      if save: a.fstr(8 + i, SP, 96 + i * 8) else: a.fldr(8 + i, SP, 96 + i * 8)
+  a.subImm(SP, SP, EntryFrame)
+  a.put 0xA9000000'u32 or uint32(LR) shl 10 or uint32(SP) shl 5 or uint32(FP)
+  a.addImm(FP, SP, 0)
+  a.saved(true)
+  a.str(0, SP, 160)
+  a.movReg(ContextReg, 1)
+  a.str(FP, ContextReg, 0)
+  a.ldr(LimitReg, ContextReg, 8)
+  a.movReg(Scratch0, 0)
+  var ints, floats = 0
+  for i, r in first.params:
+    if first.classes[r] == rcFloat:
+      a.fldr(floats, Scratch0, i * 8)
+      inc floats
+    else:
+      a.ldr(ints, Scratch0, i * 8)
+      inc ints
+  a.call(firstLabel)
+  a.ldr(Scratch0, SP, 160)
+  if first.ret == jkFloat: a.fstr(0, Scratch0, 0) else: a.str(0, Scratch0, 0)
+  a.loadImm(0, 0)
+  let leave = a.newLabel
+  a.bindLabel(leave)
+  a.saved(false)
+  a.put 0xA9400000'u32 or uint32(LR) shl 10 or uint32(SP) shl 5 or uint32(FP)
+  a.addImm(SP, SP, EntryFrame)
+  a.put 0xD65F03C0'u32
+  a.bindLabel(bailLabel)
+  a.ldr(Scratch0, ContextReg, 0)
+  a.addImm(SP, Scratch0, 0)
+  a.loadImm(0, 1)
+  a.jump(leave)
+
+proc generate*(functions: openArray[IrFunction]): seq[uint32] =
+  ## Position-independent code whose first instruction is the entry to
+  ## `functions[0]`. Empty when a function is too large to encode.
+  var a: Asm
+  var entries: seq[int]
+  for _ in functions: entries.add a.newLabel
+  let bail = a.newLabel
+  a.emitEntry(functions[0], entries[0], bail)
+  for i in 0 ..< functions.len:
+    if not a.emitFunction(functions, i, entries, bail): return @[]
+  if not a.resolve: return @[]
+  a.code

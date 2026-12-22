@@ -528,14 +528,14 @@ const storeAndMessagePrograms = [
   """(type P ^props {^x Int})
 (let p (P ^x 0))
 (fn f [vs] (for v in vs (set p/x v)))
-(let got (try (f [1 2 true 4]) catch e "refused"))
+(let got (try (f [1 2 true 4]) catch Error "refused"))
 [got p/x]""",
   # Undeclared field, immutable Map, missing parent.
   """(type P ^props {^x Int})
 (fn f [n] (let p (P ^x 0)) (repeat i in n (set p/zz i))) (f 3)""",
   """(fn f [n] (let m {^a {^b 1}}) (repeat i in n (set m/c/b i))) (f 3)""",
   # Managed values and a big Int leave the loop and still arrive.
-  """(fn f [vs] (let m {^a 0}) (let seen []) 
+  """(fn f [vs] (let m {^a 0}) (let seen [])
   (for v in vs (set m/a v) (seen .push m/a)) seen)
 (f [1 "s" 2.5 [1] nil 4611686018427387904 7])""",
   # Messages: a store, a read, arguments, and a typed parameter.
@@ -573,7 +573,7 @@ const storeAndMessagePrograms = [
   """(type C ^props {^n Int} (message put_it [v] (set self/n v)))
 (let c (C ^n 0))
 (fn f [vs] (for v in vs (c .put_it v)))
-(let got (try (f [1 2 "x" 9]) catch e "refused")) [got c/n]""",
+(let got (try (f [1 2 "x" 9]) catch Error "refused")) [got c/n]""",
   # Field-reading accessors, including a field that holds a function.
   """(fn items_of [s] s/items) (fn call_of [s] s/run)
 (fn f [n s] (var t 0) (let m {})
@@ -593,6 +593,13 @@ const storeAndMessagePrograms = [
 (f 4 (fn [a b c] (- (- a b) c)))"""]
 
 suite "fastLoop":
+  setup:
+    # These programs measure `fastLoop`; the JIT would run some of them whole.
+    let jitWasEnabled = jitEnabled
+    jitEnabled = false
+  teardown:
+    jitEnabled = jitWasEnabled
+
   test "stores, messages and path reads match runLoop":
     for source in storeAndMessagePrograms:
       checkpoint source

@@ -22,7 +22,7 @@ const
   maxMaskWords = 8
   chunkSkipped = ",owner,dispatchCache,fastLoopJumps,spawnPublished," &
     "spawnPublishedSuperBits,plainLoopBody,borrowsScope,macroRuntimeLease,"
-  functionSkipped = ",bindPlans,smallIntLeafEligible,"
+  functionSkipped = ",bindPlans,smallIntLeafEligible,jit,"
 
 type
   BinWriter = object

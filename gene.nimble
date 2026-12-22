@@ -127,6 +127,7 @@ task test, "Run the test suite":
   exec "nim c -r --path:src --hints:off tests/test_keyindex.nim"
   exec "nim c -r --path:src --hints:off tests/test_scope_discipline.nim"
   exec "nim c -r --path:src --hints:off tests/test_call_shapes.nim"
+  exec "nim c -r -d:release --path:src --hints:off tests/test_jit.nim"
   exec "nim c -r -d:geneStoreFaultTests --path:src --hints:off tests/test_store_faults.nim"
   exec "nim c -r --path:src --hints:off tests/test_package_release.nim"
   exec "python3 tests/test_registry_https.py"

@@ -215,6 +215,39 @@ level, a message, and an optional payload:
 An application configures where logs go. A library should take or create a
 named logger, never configure routes.
 
+## The JIT
+
+On 64-bit Arm macOS and Linux, `gene` compiles hot numeric functions to machine
+code while the program runs. Nothing in the source asks for it, and a compiled
+function gives the same results and errors as an interpreted one. Other
+platforms interpret everything.
+
+A function is compiled when its only effect is its result: arithmetic,
+comparisons, `if`, `&&`, `||`, `while`, `repeat`, `break`, `continue`, local
+variables, and calls to other such functions, over `Int`, `Float`, `Bool`, and
+`nil`. One that touches a list, a map, a string, or an instance, sends a
+message, or assigns an outer variable stays interpreted.
+
+Type annotations are optional. The kinds come from the arguments of the call
+that triggers the compile, and a function later called with other kinds is
+compiled again for those. A function that loops or calls itself is compiled at
+its first call, any other after 40 calls. When a result does not fit 64 bits, a
+divisor is zero, or recursion gets very deep, the interpreter runs that call
+again from its arguments. A function that keeps doing so goes back to being
+interpreted.
+
+`GENE_JIT_REPORT=1` prints a line to standard error for each function that is
+compiled, or that stays interpreted and why. `GENE_VM_JIT=0` turns the JIT off.
+
+```sh
+GENE_JIT_REPORT=1 gene run app.gene
+GENE_VM_JIT=0 gene run app.gene
+```
+
+Code running under an execution budget is always interpreted, so that its
+limits are checked. So is everything while `--report_tail_fallbacks` or the loop
+coverage counters below are on, because they describe the interpreter.
+
 ## Loop coverage counters
 
 `nimble vmcoverage` builds a diagnostic `bin/gene-coverage`: the ordinary

@@ -553,14 +553,17 @@ proc toJsonHook(fn: FunctionProto, options: ToJsonOptions): JsonNode =
   # are not part of the portable schema.
   var portable = fn[]
   portable.bindPlans = nil
+  portable.jit = JitState()
   result = toJson(portable, options)
   result.delete("smallIntLeafEligible")
+  result.delete("jit")
 
 proc fromJsonHook(fn: var FunctionProto, node: JsonNode, options = Joptions()) =
   if node.kind == JNull:
     fn = nil
     return
-  if node.kind != JObject or node.hasKey("smallIntLeafEligible"):
+  if node.kind != JObject or node.hasKey("smallIntLeafEligible") or
+      node.hasKey("jit"):
     raise newException(ValueError, "invalid encoded GIR function")
   # Supply the derived field only to the object decoder. Keep the portable
   # schema strict and compatible with artifacts written before this fast path.
@@ -569,6 +572,7 @@ proc fromJsonHook(fn: var FunctionProto, node: JsonNode, options = Joptions()) =
     fields[key] = value
   fields["smallIntLeafEligible"] = %false
   fields["bindPlans"] = newJNull()
+  fields["jit"] = toJson(JitState())
   fn = FunctionProto()
   fromJson(fn[], fields, options)
 
