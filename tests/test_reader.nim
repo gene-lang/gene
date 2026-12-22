@@ -221,16 +221,27 @@ suite "reader — sugars":
     check_read("$", "$")
     check_read("($ 1 2)", "($ 1 2)")
   test "interpolation delimiters honor nested lexical forms":
-    check_read("$\"$(do \\\"x)\\\")\"", "((path gene to_str) (do \"x)\"))")
-    check_read("$\"$(match #\\\"[)]\\\" value)\"", "((path gene to_str) (match #\"[)]\" value))")
-    check_read("$\"$(do # ignored )\\n x)\"", "((path gene to_str) (do x))")
-    check_read("$\"${{^label \\\"}\\\"}}\"", "((path gene to_str) {^label \"}\"})")
+    check_read("$\"n: ${($str/join xs \",\")}\"",
+               "((path gene to_str) \"n: \" ((path gene str join) xs \",\"))")
+    check_read("$\"n: $($str/join xs \",\")\"",
+               "((path gene to_str) \"n: \" ((path gene str join) xs \",\"))")
+    check_read("$\"$(do \"x)\")\"", "((path gene to_str) (do \"x)\"))")
+    check_read("$\"$(match #\"[)]\" value)\"", "((path gene to_str) (match #\"[)]\" value))")
+    check_read("$\"$(do # ignored )\n x)\"", "((path gene to_str) (do x))")
+    check_read("$\"${{^label \"}\"}}\"", "((path gene to_str) {^label \"}\"})")
     check_read("$\"$(do ')' x)\"", "((path gene to_str) (do ')' x))")
-    check_read("$\"${{{\\\"key\\\" : \\\"}\\\"}}}\"", "((path gene to_str) {{\"key\" : \"}\"}})")
+    check_read("$\"${{{\"key\" : \"}\"}}}\"", "((path gene to_str) {{\"key\" : \"}\"}})")
     check_read("$\"\"\"$(do \"x)\")\"\"\"", "((path gene to_str) (do \"x)\"))")
+    check_read("$\"outer ${$\"inner ${($str/join xs \",\")}\"}\"",
+               "((path gene to_str) \"outer \" ((path gene to_str) \"inner \" ((path gene str join) xs \",\")))")
+    check_read("$\"a\\\"b ${($str/join xs \"\\\"\")} c\"",
+               "((path gene to_str) \"a\\\"b \" ((path gene str join) xs \"\\\"\") \" c\")")
+    check_read("$\"a\\\\${x}\"", "((path gene to_str) \"a\\\\\" x)")
   test "interpolation respects max_depth":
     expect ReadError:
       discard read("$\"$((x))\"", options = ReadOptions(maxDepth: 1))
+    expect ReadError:
+      discard read("$\"${$\"${x}\"}\"", options = ReadOptions(maxDepth: 1))
 
 suite "reader — paths":
   test "absolute path":      check_read("/user/name",   "(Path \"user\" \"name\")")

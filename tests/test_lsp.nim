@@ -197,13 +197,15 @@ suite "lsp — analysis":
   test "triple regex and interpolation atoms preserve raw form ranges":
     let src = "(var pattern #\"\"\"[)#]+\"\"\"im)\n" &
               "(var text $\"\"\"value ${name} ) #\"\"\")\n" &
+              "(var joined $\"n: ${($str/join xs \",\")}\")\n" &
               "(var after 1)"
     let a = analyze(src)
     check a.parsed
-    check a.symbols.len == 3
+    check a.symbols.len == 4
     check a.symbols[0].range.endPos.line == 0
     check a.symbols[1].range.endPos.line == 1
-    check a.symbols[2].name == "after"
+    check a.symbols[2].range.endPos.line == 2
+    check a.symbols[3].name == "after"
 
   test "char literals with delimiters do not break form ranges":
     let src = "(var close ')')\n(var open '(')\n(var after 2)"

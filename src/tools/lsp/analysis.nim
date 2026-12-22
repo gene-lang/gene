@@ -55,15 +55,20 @@ type
 # (#< ... >#), strings ("...", """...""", $"..."), and regex literals (#"...").
 # ---------------------------------------------------------------------------
 
+proc matchingCloseOffset*(src: string, openOffset: int): int
+
 proc skipString(src: string, start: int): int =
   ## `start` is at the opening quote. Returns the offset just past the close.
   var i = start
   if src.continuesWith("\"\"\"", i):
     i += 3
     while i < src.len:
-      if src.continuesWith("\"\"\"", i):
+      if src[i] == '\\':
+        i += 2
+      elif src.continuesWith("\"\"\"", i):
         return i + 3
-      inc i
+      else:
+        inc i
     return src.len
   inc i
   while i < src.len:
@@ -72,6 +77,25 @@ proc skipString(src: string, start: int): int =
       i += 2
     of '"':
       return i + 1
+    else:
+      inc i
+  src.len
+
+proc skipInterpolatedString*(src: string, start: int): int =
+  ## `start` is at the opening quote of `$"..."` or `$"""..."""`. Tracks nested
+  ## `${...}` and `$(...)` expressions so inner quotes/delimiters stay inside.
+  var i = start
+  let triple = src.continuesWith("\"\"\"", i)
+  i += (if triple: 3 else: 1)
+  while i < src.len:
+    if triple and src.continuesWith("\"\"\"", i):
+      return i + 3
+    if not triple and src[i] == '"':
+      return i + 1
+    if src[i] == '\\':
+      i += 2
+    elif src[i] == '$' and i + 1 < src.len and src[i + 1] in {'{', '('}:
+      i = matchingCloseOffset(src, i + 1)
     else:
       inc i
   src.len
@@ -166,7 +190,7 @@ proc skipCommentOrAtom(src: string, i: var int): bool =
     true
   of '$':
     if i + 1 < src.len and src[i + 1] == '"':
-      i = skipString(src, i + 1)
+      i = skipInterpolatedString(src, i + 1)
       true
     else:
       false

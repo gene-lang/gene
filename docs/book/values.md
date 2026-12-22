@@ -140,11 +140,14 @@ into user-perceived characters, and `.bytes` into UTF-8 bytes as Ints:
 > instead of reading the first character. Name the unit first: `word/.chars/0`
 > reads a code point, `word/.graphemes/0` a user-perceived character.
 
-> **Watch out:** a string literal inside `${…}` ends the interpolation early.
-> `$"n: ${($str/join xs ",")}"` is a read error,
-> `unterminated interpolation '{...'`. Bind the literal to a name first, or
-> use a triple-quoted string, which allows it:
-> `$"""n: ${($str/join xs ", ")}"""`.
+String literals, nested calls, and even nested interpolated strings work
+directly inside `${…}` and `$(…)`:
+
+```gene runnable
+(let xs ["a" "b" "c"])
+$"n: ${($str/join xs ", ")}"
+# "n: a, b, c"
+```
 
 ## Symbols and characters
 

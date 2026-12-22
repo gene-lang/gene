@@ -36,9 +36,18 @@ type
 
   Token* = object
     kind*: TokenKind
+    interpId: int32
     lexeme*: string
     flags*: string
     line*, col*: int
+
+  InterpPartKind = enum
+    ipText, ipExpr
+
+  InterpPart = object
+    kind: InterpPartKind
+    text: string
+    line, col: int
 
   SpannedToken* = object
     kind*: TokenKind
@@ -83,6 +92,9 @@ type
     captureTrivia: bool
     spannedTokens: seq[SpannedToken]
     spanStart: int               # start of the token being scanned by tooling
+    pendingInterpolation: bool
+    interpLexDepth: int
+    interpParts: seq[seq[InterpPart]]
     readChunk: proc(): string {.closure.} # empty string signals EOF
     inputEnded: bool
     discardedBytes, recordStart, maxRecordBytes: int
@@ -837,13 +849,95 @@ proc tokenizeImpl(r: var Reader,
                   interpolationClosers: ptr InterpolationCloserStack,
                   interpolationClosed: var bool,
                   captureSpans: static bool = false,
+                  singleToken: static bool = false)
+
+proc scanInterpolatedString(r: var Reader, triple: bool,
+                            parts: var seq[InterpPart],
+                            collectParts: bool): string =
+  inc r.interpLexDepth
+  defer: dec r.interpLexDepth
+  let maxLexDepth =
+    if r.options.maxDepth > 0: max(256, r.options.maxDepth + 16)
+    else: 256
+  if r.interpLexDepth > maxLexDepth:
+    r.raiseReadError("interpolation nesting depth exceeded")
+  let rawStart = r.pos
+  var textBuf = ""
+  var closed = false
+  while r.hasByte(r.pos):
+    if triple:
+      if r.matchesAt("\"\"\"", r.pos):
+        let rawEnd = r.pos
+        r.advanceBytes(3)
+        if collectParts and textBuf.len > 0:
+          parts.add InterpPart(kind: ipText, text: move(textBuf))
+        closed = true
+        if collectParts or r.captureTrivia:
+          return r.src[rawStart ..< rawEnd]
+        return ""
+    else:
+      if r.nextChar() == '\"':
+        let rawEnd = r.pos
+        r.advance()
+        if collectParts and textBuf.len > 0:
+          parts.add InterpPart(kind: ipText, text: move(textBuf))
+        closed = true
+        if collectParts or r.captureTrivia:
+          return r.src[rawStart ..< rawEnd]
+        return ""
+    let c2 = r.nextChar()
+    if c2 == '\\':
+      r.advance()
+      let decoded = r.parseEscapeRune(
+        if triple: "triple-quoted string literal" else: "string literal").toUTF8()
+      if collectParts:
+        textBuf.add decoded
+    elif c2 == '$' and r.hasByte(r.pos + 1) and r.src[r.pos + 1] in {'{', '('}:
+      if collectParts and textBuf.len > 0:
+        parts.add InterpPart(kind: ipText, text: move(textBuf))
+        textBuf = ""
+      let interpLine = r.line
+      let interpCol = r.col
+      r.advance() # consume '$'
+      let opener = r.nextChar()
+      let exprStart = r.pos
+      let exprLine = r.line
+      let exprCol = r.col
+      var closers: InterpolationCloserStack
+      var exprClosed = false
+      tokenizeImpl(r, addr closers, exprClosed,
+                   captureSpans = false, singleToken = false)
+      if not exprClosed:
+        raiseReadIncompleteAt(r.sourceName, interpLine, interpCol,
+          "unterminated interpolation '" & $opener & "...'",
+          r.context.snapshot(r.sourceName))
+      if collectParts:
+        let exprText =
+          if opener == '{': r.src[exprStart + 1 ..< r.pos - 1]
+          else: r.src[exprStart ..< r.pos]
+        let startCol = if opener == '{': exprCol + 1 else: exprCol
+        parts.add InterpPart(kind: ipExpr, text: exprText,
+                             line: exprLine, col: startCol)
+    else:
+      if collectParts:
+        textBuf.add c2
+      r.advance()
+  if not closed:
+    r.raiseReadIncomplete(
+      if triple: "unterminated triple-quoted string literal"
+      else: "unterminated string literal")
+
+proc tokenizeImpl(r: var Reader,
+                  interpolationClosers: ptr InterpolationCloserStack,
+                  interpolationClosed: var bool,
+                  captureSpans: static bool = false,
                   singleToken: static bool = false) =
   ## The normal tokenizer passes nil. Interpolation supplies a closer stack;
   ## only delimiter tokens consult it, so ordinary token emission remains the
   ## original hot path.
   template addToken(reader: var Reader, tokKind: TokenKind, tokLexeme: string,
                     tokLine, tokCol, tokStart: int,
-                    tokFlags: string = "") =
+                    tokFlags: string = "", tokInterpId: int32 = 0) =
     when captureSpans:
       reader.spannedTokens.add SpannedToken(kind: tokKind, lexeme: tokLexeme,
         flags: tokFlags, line: tokLine, col: tokCol,
@@ -852,7 +946,8 @@ proc tokenizeImpl(r: var Reader,
       # Interpolation scanning needs only the lexical position and balanced
       # delimiters, not a token stream.
       if interpolationClosers == nil:
-        reader.tokens.add Token(kind: tokKind, lexeme: tokLexeme, flags: tokFlags,
+        reader.tokens.add Token(kind: tokKind, interpId: tokInterpId,
+                                lexeme: tokLexeme, flags: tokFlags,
                                 line: tokLine, col: tokCol)
         when singleToken: return
 
@@ -1008,6 +1103,8 @@ proc tokenizeImpl(r: var Reader,
       else:
         let interpolated = r.hasByte(r.pos + 1) and r.src[r.pos + 1] == '"'
         r.advance()
+        if interpolated:
+          r.pendingInterpolation = true
         r.addToken(if interpolated: tkDollar else: tkSymbol,
                    "$", startLine, startCol, startByte)
     of '^':
@@ -1045,47 +1142,61 @@ proc tokenizeImpl(r: var Reader,
         let lexeme = r.src[start ..< r.pos]
         r.addToken(tkSymbol, lexeme, startLine, startCol, startByte)
     of '\"':
-      # String literal
+      # String literal (plain or interpolated following `$`).
+      let isInterp = r.pendingInterpolation
+      r.pendingInterpolation = false
       r.advance()
-      var lexeme = ""
-      if r.matchesAt("\"\"", r.pos):
+      let isTriple = r.matchesAt("\"\"", r.pos)
+      if isTriple:
         r.advance(); r.advance()
-        var closed = false
-        while r.hasByte(r.pos):
-          if r.matchesAt("\"\"\"", r.pos):
-            r.advanceBytes(3)
-            closed = true
-            break
-          let c2 = r.nextChar()
-          if c2 == '\\':
-            r.advance()
-            lexeme.add r.parseEscapeRune("triple-quoted string literal").toUTF8()
-          else:
-            lexeme.add c2
-            r.advance()
-        if not closed:
-          r.raiseReadIncomplete("unterminated triple-quoted string literal")
+      if isInterp:
+        var parts: seq[InterpPart]
+        let collectParts = interpolationClosers == nil and not captureSpans
+        let lexeme = r.scanInterpolatedString(isTriple, parts, collectParts)
+        var interpId: int32 = 0
+        if collectParts:
+          r.interpParts.add move(parts)
+          interpId = int32(r.interpParts.len)
+        # `$` remains its own token so semantic parsing keeps the current
+        # desugaring. The string token owns only the quoted source span; tooling
+        # combines the adjacent pair into one interpolation occurrence.
+        r.addToken(tkString, lexeme, startLine, startCol, startByte,
+                   tokInterpId = interpId)
       else:
-        var closed = false
-        while r.hasByte(r.pos):
-          let c2 = r.nextChar()
-          if c2 == '\"':
-            r.advance()
-            closed = true
-            break
-          if c2 == '\\':
-            r.advance()
-            lexeme.add r.parseEscapeRune("string literal").toUTF8()
-          else:
-            lexeme.add c2
-            r.advance()
-        if not closed:
-          r.raiseReadIncomplete("unterminated string literal")
-
-      # `$` remains its own token so semantic parsing keeps the current
-      # desugaring. The string token owns only the quoted source span; tooling
-      # combines the adjacent pair into one interpolation occurrence.
-      r.addToken(tkString, lexeme, startLine, startCol, startByte)
+        var lexeme = ""
+        if isTriple:
+          var closed = false
+          while r.hasByte(r.pos):
+            if r.matchesAt("\"\"\"", r.pos):
+              r.advanceBytes(3)
+              closed = true
+              break
+            let c2 = r.nextChar()
+            if c2 == '\\':
+              r.advance()
+              lexeme.add r.parseEscapeRune("triple-quoted string literal").toUTF8()
+            else:
+              lexeme.add c2
+              r.advance()
+          if not closed:
+            r.raiseReadIncomplete("unterminated triple-quoted string literal")
+        else:
+          var closed = false
+          while r.hasByte(r.pos):
+            let c2 = r.nextChar()
+            if c2 == '\"':
+              r.advance()
+              closed = true
+              break
+            if c2 == '\\':
+              r.advance()
+              lexeme.add r.parseEscapeRune("string literal").toUTF8()
+            else:
+              lexeme.add c2
+              r.advance()
+          if not closed:
+            r.raiseReadIncomplete("unterminated string literal")
+        r.addToken(tkString, lexeme, startLine, startCol, startByte)
     of '\'':
       let lexeme = r.parseCharLiteral()
       r.addToken(tkChar, lexeme, startLine, startCol, startByte)
@@ -1132,12 +1243,6 @@ proc tokenizeImpl(r: var Reader,
 proc tokenize(r: var Reader, captureSpans: static bool = false) =
   var interpolationClosed = false
   tokenizeImpl(r, nil, interpolationClosed, captureSpans)
-
-proc tokenizeInterpolation(r: var Reader): bool =
-  var interpolationClosers: InterpolationCloserStack
-  var interpolationClosed = false
-  tokenizeImpl(r, addr interpolationClosers, interpolationClosed)
-  interpolationClosed
 
 proc tokenKindName*(kind: TokenKind): string =
   case kind
@@ -2029,53 +2134,34 @@ proc parseHashMap(r: var Reader): Value =
 proc read*(src: string, sourceName = "",
            options: ReadOptions = ReadOptions()): Value
 
-proc interpolationExpressionEnd(lexeme, sourceName: string,
-                              start, line, col: int): int =
-  ## `start` points at the opening `{` or `(`.  Re-lexing this suffix makes
-  ## strings, regexes, comments, and nested delimiters opaque to delimiter
-  ## matching, unlike character-by-character scanning of the cooked string.
-  # Boundary scanning needs lexer state only. Avoid initReader's eager token
-  # buffer: interpolation mode neither materializes nor parses these tokens.
-  var expressionReader = Reader(
-    src: lexeme, sourceName: sourceName, pos: start, line: 1, col: start + 1)
-  if not expressionReader.tokenizeInterpolation():
-    raiseReadIncompleteAt(sourceName, line, col,
-      "unterminated interpolation '" & $lexeme[start] & "...'")
-  expressionReader.pos
-
-proc readInterpolationForm(src, sourceName: string, options: ReadOptions,
+proc readInterpolationForm(src, sourceName: string, line, col, startDepth: int,
+                           options: ReadOptions,
+                           locs: var Table[uint64, SourceLoc],
                            wraps: var Table[uint64, WrapSyntax]): Value =
   var inner = initReader(src, sourceName, options)
+  inner.line = line
+  inner.col = col
+  inner.parseDepth = startDepth
   inner.tokenize()
   inner.skipDatumComments()
   result = if inner.peekKind() == tkEof: NIL else: inner.parseForm()
+  for key, loc in inner.locs:
+    locs[key] = loc
   for key, syntax in inner.wraps:
     wraps[key] = syntax
 
-proc parseInterpolatedString(lexeme, sourceName: string,
-                             line, col: int, options: ReadOptions,
-                             wraps: var Table[uint64, WrapSyntax]): Value =
-  var body = newSeq[Value]()
-  var i = 0
-  var last = 0
-  while i < lexeme.len:
-    if lexeme[i..^1].startsWith("${"):
-      if i > last: body.add newStr(lexeme[last ..< i])
-      let start = i + 1
-      i = interpolationExpressionEnd(lexeme, sourceName, start, line, col)
-      let exprStr = lexeme[start + 1 ..< i - 1]
-      body.add readInterpolationForm(exprStr, sourceName, options, wraps)
-      last = i
-    elif lexeme[i..^1].startsWith("$("):
-      if i > last: body.add newStr(lexeme[last ..< i])
-      let start = i + 1
-      i = interpolationExpressionEnd(lexeme, sourceName, start, line, col)
-      let exprStr = lexeme[start ..< i]
-      body.add readInterpolationForm(exprStr, sourceName, options, wraps)
-      last = i
-    else:
-      inc i
-  if last < lexeme.len: body.add newStr(lexeme[last..^1])
+proc parseInterpolatedParts(parts: seq[InterpPart], sourceName: string,
+                            startDepth: int, options: ReadOptions,
+                            locs: var Table[uint64, SourceLoc],
+                            wraps: var Table[uint64, WrapSyntax]): Value =
+  var body = newSeqOfCap[Value](parts.len)
+  for part in parts:
+    case part.kind
+    of ipText:
+      body.add newStr(part.text)
+    of ipExpr:
+      body.add readInterpolationForm(part.text, sourceName, part.line, part.col,
+                                     startDepth, options, locs, wraps)
   newNode(geneMemberPath("to_str"), body = body)
 
 proc parseWrapOperand(r: var Reader, marker: Token, label: string): Value =
@@ -2271,8 +2357,12 @@ proc parseForm(r: var Reader): Value =
   of tkDotDotDot: finish newSym("...")
   of tkDollar:
     let s = r.next()
-    finish parseInterpolatedString(s.lexeme, r.sourceName, tok.line, tok.col,
-                                   r.options, r.wraps)
+    if s.interpId > 0:
+      let parts = move(r.interpParts[int(s.interpId) - 1])
+      finish parseInterpolatedParts(parts, r.sourceName, r.parseDepth,
+                                    r.options, r.locs, r.wraps)
+    finish newNode(geneMemberPath("to_str"),
+                   body = (if s.lexeme.len > 0: @[newStr(s.lexeme)] else: @[]))
   of tkRParen, tkRBracket, tkRBrace:
     r.raiseReadErrorAt(tok, "unexpected closing delimiter '" & tok.lexeme & "'")
   of tkEof:

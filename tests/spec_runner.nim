@@ -332,10 +332,13 @@ suite "spec — reader surface from design":
     check_read("$\"\"", "((path gene to_str))")
 
   test "interpolation closes only at lexer-visible delimiters":
-    check_read("$\"$(do \\\"x)\\\")\"", "((path gene to_str) (do \"x)\"))")
-    check_read("$\"$(match #\\\"[)]\\\" value)\"", "((path gene to_str) (match #\"[)]\" value))")
-    check_read("$\"${{^label \\\"}\\\"}}\"", "((path gene to_str) {^label \"}\"})")
-    check_read("$\"${{{\\\"key\\\" : \\\"}\\\"}}}\"", "((path gene to_str) {{\"key\" : \"}\"}})")
+    check_read("$\"n: ${($str/join xs \",\")}\"", "((path gene to_str) \"n: \" ((path gene str join) xs \",\"))")
+    check_read("$\"n: $($str/join xs \",\")\"", "((path gene to_str) \"n: \" ((path gene str join) xs \",\"))")
+    check_read("$\"$(do \"x)\")\"", "((path gene to_str) (do \"x)\"))")
+    check_read("$\"$(match #\"[)]\" value)\"", "((path gene to_str) (match #\"[)]\" value))")
+    check_read("$\"${{^label \"}\"}}\"", "((path gene to_str) {^label \"}\"})")
+    check_read("$\"${{{\"key\" : \"}\"}}}\"", "((path gene to_str) {{\"key\" : \"}\"}})")
+    check_read("$\"outer ${$\"inner ${($str/join xs \",\")}\"}\"", "((path gene to_str) \"outer \" ((path gene to_str) \"inner \" ((path gene str join) xs \",\")))")
     check_read("$\"\"\"$(do \"x)\")\"\"\"", "((path gene to_str) (do \"x)\"))")
 
   test "ordered literal dispatch covers every documented prefix family":

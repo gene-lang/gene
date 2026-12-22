@@ -49,7 +49,22 @@ proc hasInteriorComment(src: string, a, b: int): bool =
     case src[i]
     of '"': i = skipStringRaw(src, i)
     of '$':
-      if i + 1 < src.len and src[i + 1] == '"': i = skipStringRaw(src, i + 1)
+      if i + 1 < src.len and src[i + 1] == '"':
+        let endIdx = span.skipInterpolatedString(src, i + 1)
+        # Preserve interior comments inside `${...}` / `$(...)` expressions too.
+        var j = i + (if src.continuesWith("\"\"\"", i + 1): 4 else: 2)
+        let stop = min(endIdx, b)
+        while j < stop:
+          if src[j] == '\\':
+            j += 2
+          elif src[j] == '$' and j + 1 < stop and src[j + 1] in {'{', '('}:
+            let closeExpr = span.matchingCloseOffset(src, j + 1)
+            if hasInteriorComment(src, j + 2, min(closeExpr - 1, stop)):
+              return true
+            j = closeExpr
+          else:
+            inc j
+        i = endIdx
       else: inc i
     of '\'':
       # char literal: skip up to closing quote on the same line
@@ -81,7 +96,7 @@ proc formSpan(src: string, startOff: int): int =
   if i + 1 < src.len and src[i] == '#' and src[i + 1] in {'(', '[', '{'}:
     return span.matchingCloseOffset(src, i)
   if i + 1 < src.len and src[i] == '$' and src[i + 1] == '"':
-    return skipStringRaw(src, i + 1)
+    return span.skipInterpolatedString(src, i + 1)
   if i + 1 < src.len and src[i] == '#' and src[i + 1] == '"':
     i = skipStringRaw(src, i + 1)
     while i < src.len and src[i] in {'A'..'Z', 'a'..'z'}: inc i
@@ -211,9 +226,7 @@ proc resugarInterp(v: Value): string =
         else: sb.add ch
     else:
       let expression = oneLine(item)
-      # The surrounding string reader would consume expression quotes/escapes.
-      # Keep the ordinary conversion form when interpolation is not lossless.
-      if '"' in expression or '\\' in expression or '\n' in expression:
+      if '\n' in expression:
         return ""
       sb.add "${" & expression & "}"
   sb.add '"'
