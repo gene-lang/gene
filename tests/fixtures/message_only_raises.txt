@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 404	src/gene/compiler.nim
+# 409	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -26,11 +26,12 @@
 # 187	src/gene/native_managed.nim
 # 29	src/gene/path_eval.nim
 # 13	src/gene/path_write.nim
-# 266	src/gene/stdlib.nim
+# 270	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
-# 832	src/gene/vm.nim
+# 833	src/gene/vm.nim
+# 4	src/gene_wasi.nim
 #
 src/gene.nim	--package-root is not a directory: 
 src/gene/aot_checked.nim	typed_native function 
@@ -89,8 +90,6 @@ src/gene/compiler.nim	<expr name & " is a special form, but a binding named " & 
 src/gene/compiler.nim	<expr node.head.symVal & " does not accept ^" & key)>
 src/gene/compiler.nim	<expr rejected)>
 src/gene/compiler.nim	<expr what & " '" & s & "' may not end in '?'; optionality moved t>
-src/gene/compiler.nim	Path unquote requires one expression
-src/gene/compiler.nim	Path unquote requires one expression
 src/gene/compiler.nim	Path unquote requires one expression
 src/gene/compiler.nim	^effects is reserved for a future static effect system
 src/gene/compiler.nim	^errors must be a list
@@ -248,6 +247,9 @@ src/gene/compiler.nim	inline impl body items must be message declarations — no
 src/gene/compiler.nim	inline impl body items must be message declarations — no `for`, 
 src/gene/compiler.nim	inline impl requires a protocol
 src/gene/compiler.nim	inline impl requires a protocol
+src/gene/compiler.nim	invalid named parameter '^
+src/gene/compiler.nim	invalid named parameter '^
+src/gene/compiler.nim	invalid named parameter '^
 src/gene/compiler.nim	leading '
 src/gene/compiler.nim	leading `
 src/gene/compiler.nim	loop does not accept props
@@ -282,6 +284,7 @@ src/gene/compiler.nim	macro requires a name and parameter vector
 src/gene/compiler.nim	macro requires a parameter vector
 src/gene/compiler.nim	match ^exhaustive requires a literal Bool
 src/gene/compiler.nim	match is not exhaustive; add else, a binding arm, or ^!exhaustive
+src/gene/compiler.nim	match is not exhaustive; missing 
 src/gene/compiler.nim	match only accepts ^exhaustive
 src/gene/compiler.nim	message 
 src/gene/compiler.nim	message 
@@ -310,8 +313,12 @@ src/gene/compiler.nim	named parameter requires a name
 src/gene/compiler.nim	named parameter requires a name
 src/gene/compiler.nim	named parameter requires a name
 src/gene/compiler.nim	named parameter requires a name
+src/gene/compiler.nim	named parameter requires a name
+src/gene/compiler.nim	named parameter requires a name
 src/gene/compiler.nim	named rest parameter cannot have a default
+src/gene/compiler.nim	named rest parameter cannot have a local alias
 src/gene/compiler.nim	named rest parameter requires a name
+src/gene/compiler.nim	named rest parameters are not supported in macro/fexpr parameters
 src/gene/compiler.nim	named rest parameters are not supported in macro/fexpr parameters
 src/gene/compiler.nim	namespace '
 src/gene/compiler.nim	new expects a Type argument
@@ -348,7 +355,6 @@ src/gene/compiler.nim	quasiquote expects one template
 src/gene/compiler.nim	quasiquoted pipeline stages do not support body splices
 src/gene/compiler.nim	recursive type alias
 src/gene/compiler.nim	repeat does not accept props
-src/gene/compiler.nim	repeat index 
 src/gene/compiler.nim	repeat index must be a local name
 src/gene/compiler.nim	repeat requires a count
 src/gene/compiler.nim	repeat requires an index, in, and a count
@@ -927,11 +933,13 @@ src/gene/stdlib.nim	<expr name & " expects one value")>
 src/gene/stdlib.nim	<expr name & " fill must be a one-character Str, got " & $fill.run>
 src/gene/stdlib.nim	<expr name & " got an unknown LogLevel")>
 src/gene/stdlib.nim	<expr name & " got unexpected named argument: " & actual)>
+src/gene/stdlib.nim	<expr name & " has no numeric result")>
 src/gene/stdlib.nim	<expr name & " offset must be an Int")>
 src/gene/stdlib.nim	<expr name & " reads " & $width & " bytes at offset " & $off &>
 src/gene/stdlib.nim	<expr name & " received an invalid FsWatcher")>
 src/gene/stdlib.nim	<expr name & " received an invalid repl/Session")>
 src/gene/stdlib.nim	<expr name & " requires a scheduler scope")>
+src/gene/stdlib.nim	<expr name & " result is out of range")>
 src/gene/stdlib.nim	<expr name & " shift count must be in 0..63")>
 src/gene/stdlib.nim	<expr name & " value out of range " & $lo & ".." & $hi & ": " & $v>
 src/gene/stdlib.nim	<expr name & " watcher belongs to another application")>
@@ -1009,6 +1017,7 @@ src/gene/stdlib.nim	css/scoped canonical serialization rejects
 src/gene/stdlib.nim	css/scoped expects a Str label followed by CSS node data
 src/gene/stdlib.nim	css/scoped expects a scoped CSS node
 src/gene/stdlib.nim	curl_easy_init failed
+src/gene/stdlib.nim	division by zero
 src/gene/stdlib.nim	division by zero
 src/gene/stdlib.nim	division by zero
 src/gene/stdlib.nim	duplicate log payload key: 
@@ -1117,6 +1126,7 @@ src/gene/stdlib.nim	parse/read_all ^reject_duplicate_props expects Bool
 src/gene/stdlib.nim	parse/read_all got unexpected named argument: 
 src/gene/stdlib.nim	pkg/application expects no arguments
 src/gene/stdlib.nim	pkg/application requires an Application
+src/gene/stdlib.nim	random byte count must be between 1 and 1024
 src/gene/stdlib.nim	repl/bind expects (repl/Session, Str, Any)
 src/gene/stdlib.nim	repl/bind requires a native host
 src/gene/stdlib.nim	repl/bind: Session is busy
@@ -1320,6 +1330,7 @@ src/gene/vm.nim	<expr name & " cannot resolve the calling application")>
 src/gene/vm.nim	<expr name & " cannot update through " & $target.kind)>
 src/gene/vm.nim	<expr name & " cannot update through " & $target.kind)>
 src/gene/vm.nim	<expr name & " cannot update through " & $target.kind)>
+src/gene/vm.nim	<expr name & " cannot update through Path stage: " & $segment.kind>
 src/gene/vm.nim	<expr name & " cannot update through Path stage: " & $segment.kind>
 src/gene/vm.nim	<expr name & " cannot update through Path stage: " & $segment.kind>
 src/gene/vm.nim	<expr name & " cannot update through a Path message segment")>
@@ -1581,7 +1592,6 @@ src/gene/vm.nim	VM stack underflow
 src/gene/vm.nim	VM stack underflow binding message
 src/gene/vm.nim	VM stack underflow checking message callable
 src/gene/vm.nim	VM stack underflow constructing pipeline stream
-src/gene/vm.nim	VM stack underflow in Path splice
 src/gene/vm.nim	VM stack underflow in call
 src/gene/vm.nim	VM stack underflow in call
 src/gene/vm.nim	VM stack underflow in conditional jump
@@ -1763,6 +1773,7 @@ src/gene/vm.nim	duplicate binding:
 src/gene/vm.nim	duplicate impl message: 
 src/gene/vm.nim	duplicate prospective impl 
 src/gene/vm.nim	duplicate visible impl 
+src/gene/vm.nim	embedded source path and content must be nonempty
 src/gene/vm.nim	empty? expects a list-like value, got 
 src/gene/vm.nim	enum 
 src/gene/vm.nim	enum 
@@ -1955,7 +1966,6 @@ src/gene/vm.nim	protocol
 src/gene/vm.nim	protocol ^inherit entries must be protocols
 src/gene/vm.nim	protocol message '
 src/gene/vm.nim	put takes a name, not an index
-src/gene/vm.nim	qualified Path message construction requires a lexical scope
 src/gene/vm.nim	quasiquote produced more than one direct '_' pipeline slot
 src/gene/vm.nim	range ^
 src/gene/vm.nim	range expects 2..3 arguments, got 
@@ -2087,3 +2097,7 @@ src/gene/vm.nim	yield is only valid in a generator
 src/gene/vm.nim	yield is only valid in a generator
 src/gene/vm.nim	| expects at least two alternatives, got 
 src/gene/vm.nim	| expects types or protocols as alternatives, got 
+src/gene_wasi.nim	Harness main must return nil or an exit status from 0 to 255
+src/gene_wasi.nim	embedded Harness entry has no main
+src/gene_wasi.nim	embedded package manifest missing: 
+src/gene_wasi.nim	main must return nil or an exit status from 0 to 255

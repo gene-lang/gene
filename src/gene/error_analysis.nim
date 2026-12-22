@@ -2101,7 +2101,7 @@ proc analyzeBody(analysis: ErrorAnalysis, chunk: Chunk, environment: ErrorEnviro
       discard state.pop()
       let matched = chunk.matches[inst.intArg]
       var value: AbstractValue
-      var exhaustive = matched.elseBody != nil
+      var exhaustive = matched.elseBody != nil or matched.exhaustive
       var exitState: ref AbstractState
       proc analyzeBranch(branch: Chunk): AbstractValue =
         let branchEnv = newErrorEnvironment(environment, environment.source, environment.prefix)

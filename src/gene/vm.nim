@@ -18309,6 +18309,7 @@ proc cloneSuperChunk(chunk: Chunk, owner: FunctionProto,
         body: cloneSuperChunk(clause.body, childOwner(clause.body), cloned))
     result.matches[i] = MatchProto(clauses: clauses, tailResult: match.tailResult,
       elseBorrowsScope: match.elseBorrowsScope,
+      exhaustive: match.exhaustive,
       elseBody: cloneSuperChunk(match.elseBody, childOwner(match.elseBody), cloned))
   for i, attempt in chunk.tries:
     var catches: seq[CatchClause]
@@ -39154,6 +39155,11 @@ proc appendCompileInterfaceRows(iface: CompileNamespaceInterface,
       row.add "\x1f" & entry.typeForm.print()
     if entry.nativeSpec.kind != vkNil:
       row.add "\x1f" & entry.nativeSpec.print()
+    if entry.enumVariants.len > 0:
+      var variants: seq[string]
+      for variant in entry.enumVariants:
+        variants.add variant.name & ":" & $variant.payloadArity
+      row.add "\x1f" & entry.enumIdentity & "\x1e" & variants.join("\x1e")
     rows.add row
     if entry.category == cbcNamespace:
       appendCompileInterfaceRows(entry.namespace, path, rows)

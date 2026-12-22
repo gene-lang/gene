@@ -112,7 +112,7 @@ line two"""
   (match value when 1 "one" when 2 "two" else "other"))
 
 (fn status_text [status : Status] : Str
-  (match ^!exhaustive status
+  (match status
     when Status/pending
       "pending"
     when Status/active

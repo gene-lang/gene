@@ -1,5 +1,5 @@
 import gene/[compiler, types, vm, printer]
-import std/unittest
+import std/[os, strutils, tempfiles, unittest]
 
 template ck(src, expected: string) =
   check run(compileSource(src), newGlobalScope()).print() == expected
@@ -99,6 +99,140 @@ suite "match — branch scope":
       discard runStr("(match 1 when x (var y x) y) y")
   test "branch bodies can update outer bindings":
     ck "(var total 0) (match [1 2] ^!exhaustive when [a b] (set total (+ a b))) total", "3"
+
+suite "match — enum exhaustiveness":
+  test "unit and backed enums are exhaustive when all variants are covered":
+    ck "(enum Color red green blue) " &
+       "(fn label [c] (match c when Color/red \"r\" when Color/green \"g\" when Color/blue \"b\")) " &
+       "[(label Color/red) (label Color/green) (label Color/blue)]",
+       "[\"r\" \"g\" \"b\"]"
+    ck "(enum Filter ^backing Str (all \"all\") (active \"active\") (done \"done\")) " &
+       "(fn label [f : Filter] (match f when Filter/all 0 when Filter/active 1 when Filter/done 2)) " &
+       "[(label Filter/all) (label Filter/active) (label Filter/done)]",
+       "[0 1 2]"
+
+  test "payload enums and parenthesized unit variants are exhaustive with irrefutable binders":
+    ck "(enum Shape (circle Int) (rect Int Int) point) " &
+       "(fn area [s : Shape] " &
+       "  (match s " &
+       "    when (Shape/circle r) (* 3 r r) " &
+       "    when (Shape/rect w h) (* w h) " &
+       "    when (Shape/point) 0)) " &
+       "[(area (Shape/circle 2)) (area (Shape/rect 3 4)) (area Shape/point)]",
+       "[12 12 0]"
+    ck "(enum Opt [T] (some T) none) " &
+       "(fn unwrap_or_zero [o] " &
+       "  (match o " &
+       "    when (Opt/some 0) 100 " &
+       "    when (Opt/some v) v " &
+       "    when Opt/none 0)) " &
+       "[(unwrap_or_zero (Opt/some 0)) (unwrap_or_zero (Opt/some 7)) (unwrap_or_zero Opt/none)]",
+       "[100 7 0]"
+
+  test "combinators, nullable enums, local enums, forward refs, and namespaces work":
+    ck "(enum Color red green blue) " &
+       "(fn warm [c] (match c when (| Color/red Color/green) true when Color/blue false)) " &
+       "[(warm Color/red) (warm Color/blue)]",
+       "[true false]"
+    ck "(enum Status ok (err Str)) " &
+       "(fn show [s] (match s when (& whole Status/ok) whole when (& _ (Status/err m)) m)) " &
+       "[(show Status/ok) (show (Status/err \"boom\"))]",
+       "[Status/ok \"boom\"]"
+    ck "(enum Color red green blue) " &
+       "(fn opt_label [c] (match c when Color/red \"r\" when Color/green \"g\" when Color/blue \"b\" when nil \"none\")) " &
+       "[(opt_label Color/green) (opt_label nil)]",
+       "[\"g\" \"none\"]"
+    ck "(fn f [c] (match c when Color/red 1 when Color/blue 2)) " &
+       "(enum Color red blue) " &
+       "[(f Color/red) (f Color/blue)]",
+       "[1 2]"
+    ck "(fn local_enum [] " &
+       "  (enum Bit zero one) " &
+       "  (match Bit/one when Bit/zero 0 when Bit/one 1)) " &
+       "(local_enum)",
+       "1"
+    ck "(ns palette (enum Color red blue)) " &
+       "(match palette/Color/blue when palette/Color/red 1 when palette/Color/blue 2)",
+       "2"
+
+  test "built-in enums are exhaustive without ^!exhaustive":
+    ck "(let ch ($channel ^capacity 1)) " &
+       "(ch .send 9) " &
+       "(fn pull [] (match (ch .try_recv) when (TryRecv/value v) v when TryRecv/empty -1)) " &
+       "[(pull) (pull)]",
+       "[9 -1]"
+    ck "(let s ($to_stream [4])) " &
+       "(fn step [] (match (s .try_next) when (TryNext/value v) v when TryNext/exhausted 0 when (TryNext/error _) -1)) " &
+       "[(step) (step)]",
+       "[4 0]"
+    ck "(fn describe_outcome [o] " &
+       "  (match o " &
+       "    when (TaskOutcome/ok v) v " &
+       "    when (TaskOutcome/error _) \"err\" " &
+       "    when (TaskOutcome/fault _) \"fault\" " &
+       "    when (TaskOutcome/cancelled) \"cancelled\")) " &
+       "(describe_outcome TaskOutcome/cancelled)",
+       "\"cancelled\""
+
+  test "imported enums are exhaustive across modules":
+    let root = createTempDir("gene-match-enum-import-", "")
+    defer: removeDir(root)
+    writeFile(root / "colors.gene", """
+      (mod colors)
+      (enum Color red green blue)
+    """)
+    writeFile(root / "main.gene", """
+      (mod main)
+      (import Color ^from "./colors.gene")
+      (import Color:Hue ^from "./colors.gene")
+      (import *:c ^from "./colors.gene")
+      (let a (match Color/red when Color/red 1 when Color/green 2 when Color/blue 3))
+      (let b (match Hue/green when Hue/red 1 when Hue/green 2 when Hue/blue 3))
+      (let d (match c/Color/blue when c/Color/red 1 when c/Color/green 2 when c/Color/blue 3))
+      (let out [a b d])
+    """)
+    let app = newApplication(root)
+    let module = app.loadFileModule(root / "main.gene")
+    check module.moduleRootNamespace.nsScope.lookup("out").print() == "[1 2 3]"
+
+  test "incomplete, refutable, wrong-arity, shadowed, and mixed enum matches fail to compile":
+    try:
+      discard compileSource(
+        "(enum Color red green blue) " &
+        "(match Color/red when Color/red 1 when Color/green 2)")
+      fail()
+    except GeneError as e:
+      check "match is not exhaustive" in e.msg
+      check "Color/blue" in e.msg
+    try:
+      discard compileSource(
+        "(enum Opt (some Int) none) " &
+        "(match Opt/none when (Opt/some 0) 1 when Opt/none 2)")
+      fail()
+    except GeneError as e:
+      check "match is not exhaustive" in e.msg
+      check "Opt/some" in e.msg
+    expect GeneError:
+      discard compileSource(
+        "(enum Opt (some Int) none) " &
+        "(match Opt/none when Opt/some 1 when Opt/none 2)")
+    expect GeneError:
+      discard compileSource(
+        "(enum Shape (rect Int Int) point) " &
+        "(match Shape/point when (Shape/rect w) w when Shape/point 0)")
+    expect GeneError:
+      discard compileSource(
+        "(enum Color red blue) " &
+        "(fn bad [Color x] (match x when Color/red 1 when Color/blue 2))")
+    expect GeneError:
+      discard compileSource(
+        "(enum Color red blue) " &
+        "(match Color/red when Color/red 1 when Color/blue 2 when 99 3)")
+    expect MatchFault:
+      discard runStr(
+        "(enum Color red blue) " &
+        "(fn f [x] (match x when Color/red 1 when Color/blue 2)) " &
+        "(f 42)")
 
 suite "destructuring — var":
   test "list destructuring":

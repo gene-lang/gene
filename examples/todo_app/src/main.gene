@@ -182,7 +182,7 @@
   (if ($absent? flt) TodoFilter/all else flt))
 
 (fn keep? [flt : TodoFilter]
-  (match flt ^!exhaustive
+  (match flt
     when TodoFilter/active (fn [t] (! (done? t)))
     when TodoFilter/done   done?
     when TodoFilter/all    (fn [t] true)))

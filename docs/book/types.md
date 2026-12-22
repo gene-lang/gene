@@ -234,7 +234,8 @@ inherited message keeps it. Here a `Pup` compares itself with any `Dog`:
 ## Enums
 
 `enum` declares a type with a fixed set of variants. A plain variant is a
-value, and a variant with types in parentheses carries a payload:
+value, and a variant with types in parentheses carries a payload. Matching
+every variant of an `enum` is exhaustive without an `else` arm:
 
 ```gene runnable
 (enum Color red green blue)
@@ -242,8 +243,7 @@ value, and a variant with types in parentheses carries a payload:
 (fn area [s : Shape] : Int
   (match s
     when (Shape/circle r) (* 3 r r)
-    when (Shape/rect w h) (* w h)
-    else 0))
+    when (Shape/rect w h) (* w h)))
 [Color/red (Color/green .ordinal) (Color .names) (area (Shape/rect 2 3))]
 # [Color/red 1 [red green blue] 6]
 ```

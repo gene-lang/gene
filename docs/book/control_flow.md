@@ -121,9 +121,11 @@ is visible in another arm or after the `match`.
 
 Prefer `match` to a chain of `==` tests on the same value.
 
-> **Watch out:** `match` needs a final `else` or an arm that always matches,
-> such as `when _ …`. Without one, it fails to compile with
-> `match is not exhaustive; add else, a binding arm, or ^!exhaustive`.
+> **Watch out:** `match` needs a final `else`, an arm that always matches
+> (such as `when _ …`), or arms covering every variant of an `enum`. Without
+> one, it fails to compile with
+> `match is not exhaustive; add else, a binding arm, or ^!exhaustive` (or names
+> the missing enum variants).
 
 To leave a `match` partial on purpose, write `^!exhaustive` before the value.
 An unmatched value then raises `MatchFault: no matching pattern`:

@@ -1388,3 +1388,74 @@ suite "web embedded standard-library modules":
     """)
     expect WebProfileError:
       discard buildWebModule(root / "bad.gene", root / "out")
+
+suite "web match enum exhaustiveness":
+  test "complete unit, payload, nullable, combinator, and aliased imported enum matches compile and run":
+    let root = createTempDir("gene-web-enum-exhaustive-", "")
+    defer: removeDir(root)
+    writeFile(root / "palette.gene", """
+      (mod palette ^profile web)
+      (enum Color red green blue)
+      (enum Shape (circle Int) (rect Int Int) point)
+    """)
+    writeFile(root / "main.gene", """
+      (mod main ^profile web)
+      (import Color:Hue ^from "./palette.gene")
+      (import Shape ^from "./palette.gene")
+      (fn hue_code [h : Hue] : Int
+        (match h
+          when Hue/red 1
+          when Hue/green 2
+          when Hue/blue 3))
+      (fn is_warm [h : Hue] : Bool
+        (match h
+          when (| Hue/red Hue/green) true
+          when Hue/blue false))
+      (fn opt_hue [h : Hue?] : Int
+        (match h
+          when Hue/red 1
+          when Hue/green 2
+          when Hue/blue 3
+          when nil 0))
+      (fn area [s : Shape] : Int
+        (match s
+          when (Shape/circle r) (* 3 (* r r))
+          when (Shape/rect w h) (* w h)
+          when Shape/point 0))
+    """)
+    discard buildWebModule(root / "main.gene", root / "out")
+    writeFile(root / "out" / "check.mjs", """
+      import assert from 'node:assert/strict';
+      import {Color, Shape} from './palette.mjs';
+      import {hue_code, is_warm, opt_hue, area} from './main.mjs';
+      assert.equal(hue_code(Color.red), 1n);
+      assert.equal(hue_code(Color.blue), 3n);
+      assert.equal(is_warm(Color.green), true);
+      assert.equal(is_warm(Color.blue), false);
+      assert.equal(opt_hue(null), 0n);
+      assert.equal(opt_hue(Color.green), 2n);
+      assert.equal(area(Shape.circle(2n)), 12n);
+      assert.equal(area(Shape.rect(3n, 4n)), 12n);
+      assert.equal(area(Shape.point), 0n);
+    """)
+    let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
+    checkpoint ran.output
+    check ran.exitCode == 0
+
+  test "incomplete, refutable, and missing-nil web enum matches fail with missing variants":
+    for (source, expected) in [
+      ("(enum Color red green blue) (fn f [c : Color] : Int (match c when Color/red 1 when Color/green 2))",
+       "Color/blue"),
+      ("(enum Opt (some Int) none) (fn f [o : Opt] : Int (match o when (Opt/some 0) 1 when Opt/none 2))",
+       "Opt/some"),
+      ("(enum Color red blue) (fn f [c : Color?] : Int (match c when Color/red 1 when Color/blue 2))",
+       "nil"),
+      ("(enum Color red blue) (fn f [Color : Any, x : Any] : Int (match x when Color/red 1 when Color/blue 2))",
+       "web match is not exhaustive")
+    ]:
+      var msg = ""
+      try:
+        discard analyzeWebModule("(mod bad_enum ^profile web) " & source, "bad_enum.gene")
+      except WebProfileError as e:
+        msg = e.msg
+      check expected in msg

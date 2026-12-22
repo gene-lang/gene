@@ -635,10 +635,16 @@ type
     exportedImplsKnown*: bool
     exportedImpls*: seq[CompileImplInterface]
 
+  EnumVariantSummary* = object
+    name*: string
+    payloadArity*: int
+
   CompileInterfaceEntry* = object
     category*: CompileBindingCategory
     namespace*: CompileNamespaceInterface
     protocolMessages*: seq[string]
+    enumIdentity*: string
+    enumVariants*: seq[EnumVariantSummary]
     ffiStruct*: FfiStructProto
     nativeType*: NativeTypeProto
     nativeSpec*: Value
@@ -830,6 +836,7 @@ type
     elseBody*: Chunk             # nil when there is no else branch
     tailResult*: bool            # selected arm result is the callable's result
     elseBorrowsScope*: bool
+    exhaustive*: bool            # compiler proved match exhaustive (else, catch-all, or enum)
 
   CatchClause* = object
     errorType*: Value            # source-level type following `catch`

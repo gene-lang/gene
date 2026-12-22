@@ -56,6 +56,12 @@ type
     exportPrefix: seq[string]
     namespace: CompileNamespaceInterface
 
+  LocalEnumInfo = object
+    identity: string
+    variants: seq[EnumVariantSummary]
+    isNamespace: bool
+    namespace: CompileNamespaceInterface
+
   Compiler = object
     chunk: Chunk
     sourceName: string
@@ -173,6 +179,7 @@ type
     importedCompileEntries: Table[string, CompileInterfaceEntry]
     wildcardCandidates: Table[string, seq[StaticWildcardCandidate]]
     aliasInterfaces: Table[string, StaticAliasInterface]
+    localEnums: Table[string, LocalEnumInfo]
     parameterAliases: Table[string, Value]
     declaredUnitNames: HashSet[string]
     preparedUnitNames: ref HashSet[string] # immutable source-context prepass
@@ -482,7 +489,11 @@ proc reserveLocal(c: var Compiler, name: string,
     for path in c.macros.keys:
       if path.startsWith(name & "/"): hiddenPaths.add path
     for path in hiddenPaths: c.macros.del(path)
-  if not importing: c.aliasInterfaces.del(name)
+  if not importing:
+    c.aliasInterfaces.del(name)
+    c.localEnums[name] = LocalEnumInfo()
+  else:
+    c.localEnums.del(name)
   c.ordinaryFnNames.del(name)
   c.generatorFnNames.del(name)
   c.declaredNames.incl name
@@ -1054,6 +1065,7 @@ proc childCompiler(c: Compiler): Compiler =
            importedCompileEntries: c.importedCompileEntries,
            wildcardCandidates: c.wildcardCandidates,
            aliasInterfaces: c.aliasInterfaces,
+           localEnums: c.localEnums,
            parameterAliases: c.parameterAliases,
            declaredUnitNames: c.declaredUnitNames,
            preparedUnitNames: c.preparedUnitNames,
@@ -5928,11 +5940,41 @@ proc collectCompileInterfaceForm(form: Value,
         category: cbcType,
         nativeSpec: form.props.getOrDefault("native", NIL),
         typeForm: form)
-  of "enum", "alias":
+  of "enum":
+    let name = form.declaredName
+    if name.len > 0 and not form.declarationIsPrivate:
+      var variants: seq[EnumVariantSummary]
+      var start = 1
+      if start < form.body.len and form.body[start].kind == vkList:
+        inc start
+      let hasBacking = form.props.hasKey("backing")
+      var seen = initHashSet[string]()
+      for i in start ..< form.body.len:
+        let item = form.body[i]
+        if item.kind == vkNode and
+            (item.head.isSymbol("message") or item.head.isSymbol("impl")):
+          continue
+        if item.kind == vkSymbol:
+          if item.symVal notin seen:
+            seen.incl item.symVal
+            variants.add EnumVariantSummary(name: item.symVal, payloadArity: 0)
+        elif item.kind == vkNode and item.head.kind == vkSymbol:
+          if item.head.symVal notin seen:
+            seen.incl item.head.symVal
+            variants.add EnumVariantSummary(
+              name: item.head.symVal,
+              payloadArity: (if hasBacking: 0 else: item.body.len))
+      let identity = (if sourceName.len > 0: sourceName else: "<memory>") &
+        "::" & (namespacePath & @[name]).join("/")
+      target.entries[name] = CompileInterfaceEntry(
+        category: cbcType,
+        enumIdentity: identity,
+        enumVariants: variants)
+  of "alias":
     let name = form.declaredName
     if name.len > 0 and not form.declarationIsPrivate:
       target.entries[name] = CompileInterfaceEntry(category: cbcType,
-        typeForm: (if form.head.isSymbol("alias"): form else: NIL))
+        typeForm: form)
   of "protocol":
     let name = form.declaredName
     if name.len > 0 and not form.declarationIsPrivate:
@@ -6232,6 +6274,8 @@ proc compileInterfacesEqual*(a, b: CompileNamespaceInterface): bool =
     let right = b.entries[name]
     if left.category != right.category or
         left.protocolMessages != right.protocolMessages or
+        left.enumIdentity != right.enumIdentity or
+        left.enumVariants != right.enumVariants or
         not ffiStructsEqual(left.ffiStruct, right.ffiStruct) or
         not nativeTypesEqual(left.nativeType, right.nativeType):
       return false
@@ -7417,6 +7461,7 @@ proc compileNs(c: var Compiler, node: Value) =
   nsCompiler.chunk.mirrorSlots = true
   nsCompiler.chunk.finalMacroContext = nsCompiler.visibleMacroBindings()
   discard c.reserveLocal(name)
+  c.localEnums[name] = LocalEnumInfo(isNamespace: true, namespace: nsInterface)
   for macroName in nsCompiler.ownMacroNames:
     let qualified = name & "/" & macroName
     c.macros[qualified] = nsCompiler.macros[macroName]
@@ -8494,6 +8539,265 @@ proc compileLeadingSelfCall(c: var Compiler, node: Value, optional = false,
     compileSend(c, node, newSym("self"), sendCalleeName(node.body[0]), 1,
                 messageExpr = resolved, optional = optional, tail = tail)
 
+type
+  ResolvedEnumInfo = object
+    found: bool
+    identity: string
+    displayName: string
+    variants: seq[EnumVariantSummary]
+
+  EnumMatchCoverage = object
+    referenced: OrderedTable[string, tuple[displayName: string,
+                                           variants: seq[EnumVariantSummary]]]
+    covered: Table[string, HashSet[string]]
+    hasNonEnumOther: bool
+
+proc builtinEnumSummary(segments: openArray[string]): ResolvedEnumInfo =
+  if segments.len == 1:
+    case segments[0]
+    of "TaskOutcome":
+      return ResolvedEnumInfo(
+        found: true, identity: "builtin:TaskOutcome", displayName: "TaskOutcome",
+        variants: @[
+          EnumVariantSummary(name: "ok", payloadArity: 1),
+          EnumVariantSummary(name: "error", payloadArity: 1),
+          EnumVariantSummary(name: "fault", payloadArity: 1),
+          EnumVariantSummary(name: "cancelled", payloadArity: 0)])
+    of "TryRecv":
+      return ResolvedEnumInfo(
+        found: true, identity: "builtin:TryRecv", displayName: "TryRecv",
+        variants: @[
+          EnumVariantSummary(name: "empty", payloadArity: 0),
+          EnumVariantSummary(name: "value", payloadArity: 1)])
+    of "TryNext":
+      return ResolvedEnumInfo(
+        found: true, identity: "builtin:TryNext", displayName: "TryNext",
+        variants: @[
+          EnumVariantSummary(name: "exhausted", payloadArity: 0),
+          EnumVariantSummary(name: "value", payloadArity: 1),
+          EnumVariantSummary(name: "error", payloadArity: 1)])
+    else:
+      discard
+  elif (segments.len == 2 and segments[0] == "$log" and segments[1] == "LogLevel") or
+       (segments.len == 3 and segments[0] == "$" and segments[1] == "log" and
+        segments[2] == "LogLevel"):
+    return ResolvedEnumInfo(
+      found: true, identity: "builtin:$log/LogLevel", displayName: "$log/LogLevel",
+      variants: @[
+        EnumVariantSummary(name: "error", payloadArity: 0),
+        EnumVariantSummary(name: "warn", payloadArity: 0),
+        EnumVariantSummary(name: "info", payloadArity: 0),
+        EnumVariantSummary(name: "debug", payloadArity: 0),
+        EnumVariantSummary(name: "trace", payloadArity: 0),
+        EnumVariantSummary(name: "off", payloadArity: 0)])
+  elif (segments.len == 2 and segments[0] == "$event" and segments[1] == "ErrorPolicy") or
+       (segments.len == 3 and segments[0] == "$" and segments[1] == "event" and
+        segments[2] == "ErrorPolicy"):
+    return ResolvedEnumInfo(
+      found: true, identity: "builtin:$event/ErrorPolicy",
+      displayName: "$event/ErrorPolicy",
+      variants: @[
+        EnumVariantSummary(name: "raise_after", payloadArity: 0),
+        EnumVariantSummary(name: "collect", payloadArity: 0)])
+
+proc resolveEnumForPattern(c: Compiler, segments: seq[string]): ResolvedEnumInfo =
+  if segments.len == 0:
+    return
+  let display = segments.join("/")
+  if segments.len == 1:
+    let name = segments[0]
+    if c.localEnums.hasKey(name):
+      let info = c.localEnums[name]
+      if info.variants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: info.identity,
+                                displayName: display, variants: info.variants)
+      return # shadowed by a local non-enum binding
+    let own = c.ownInterfaceEntry(name)
+    if own.found:
+      if own.entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: own.entry.enumIdentity,
+                                displayName: display,
+                                variants: own.entry.enumVariants)
+      return # declared as a non-enum in own scope
+    if c.importedCompileEntries.hasKey(name):
+      let entry = c.importedCompileEntries[name]
+      if entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: entry.enumIdentity,
+                                displayName: display,
+                                variants: entry.enumVariants)
+      return
+    return builtinEnumSummary(segments)
+  let rootName = segments[0]
+  let tailSegs = segments[1 .. ^1]
+  if c.localEnums.hasKey(rootName):
+    let info = c.localEnums[rootName]
+    if not info.isNamespace:
+      return # shadowed by a local non-namespace binding
+    if info.namespace != nil:
+      let resolved = compileInterfaceEntryAt(info.namespace, tailSegs)
+      if resolved.found and resolved.entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: resolved.entry.enumIdentity,
+                                displayName: display,
+                                variants: resolved.entry.enumVariants)
+  for iface in c.localCompileInterfaces:
+    let resolved = compileInterfaceEntryAt(iface, segments)
+    if resolved.found:
+      if resolved.entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: resolved.entry.enumIdentity,
+                                displayName: display,
+                                variants: resolved.entry.enumVariants)
+      return
+  if c.ownCompileInterface != nil:
+    let resolved = compileInterfaceEntryAt(c.ownCompileInterface, segments)
+    if resolved.found:
+      if resolved.entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: resolved.entry.enumIdentity,
+                                displayName: display,
+                                variants: resolved.entry.enumVariants)
+      return
+  if c.aliasInterfaces.hasKey(rootName):
+    let resolved = compileInterfaceEntryAt(c.aliasInterfaces[rootName].namespace,
+                                           tailSegs)
+    if resolved.found and resolved.entry.enumVariants.len > 0:
+      return ResolvedEnumInfo(found: true, identity: resolved.entry.enumIdentity,
+                              displayName: display,
+                              variants: resolved.entry.enumVariants)
+    return
+  if c.importedCompileEntries.hasKey(rootName):
+    let entry = c.importedCompileEntries[rootName]
+    if entry.category == cbcNamespace and entry.namespace != nil:
+      let resolved = compileInterfaceEntryAt(entry.namespace, tailSegs)
+      if resolved.found and resolved.entry.enumVariants.len > 0:
+        return ResolvedEnumInfo(found: true, identity: resolved.entry.enumIdentity,
+                                displayName: display,
+                                variants: resolved.entry.enumVariants)
+    return
+  builtinEnumSummary(segments)
+
+proc isIrrefutableMatchPattern(pat: Value): bool =
+  case pat.kind
+  of vkSymbol:
+    true
+  of vkNode:
+    if pat.props.len != 0 or pat.head.kind != vkSymbol:
+      return false
+    case pat.head.symVal
+    of "&":
+      if pat.body.len == 0: return false
+      for sub in pat.body:
+        if not isIrrefutableMatchPattern(sub): return false
+      true
+    of "|":
+      for sub in pat.body:
+        if isIrrefutableMatchPattern(sub): return true
+      false
+    of "@":
+      pat.body.len == 2 and pat.body[0].kind == vkMap and
+        pat.body[0].mapEntries.len == 0 and
+        isIrrefutableMatchPattern(pat.body[1])
+    else:
+      false
+  else:
+    false
+
+proc sequenceCoversArityUnconditionally(items: seq[Value], arity: int): bool =
+  var restCount = 0
+  for item in items:
+    if item.kind == vkSymbol and item.symVal.endsWith("..."):
+      inc restCount
+      if restCount > 1: return false
+    elif not isIrrefutableMatchPattern(item):
+      return false
+  if restCount == 0: items.len == arity
+  else: (items.len - 1) <= arity
+
+proc findEnumVariant(variants: seq[EnumVariantSummary],
+                     name: string): tuple[found: bool, arity: int] =
+  for v in variants:
+    if v.name == name:
+      return (true, v.payloadArity)
+
+proc analyzeEnumMatchPattern(c: Compiler, pat: Value,
+                             coverage: var EnumMatchCoverage) =
+  case pat.kind
+  of vkNil:
+    # Matching `nil` alongside a complete enum covers `Enum?` without poisoning
+    # enum coverage; `nil` alone still has `referenced.len == 0` so is not exhaustive.
+    discard
+  of vkNode:
+    if pat.head.isSymbol("path"):
+      let segs = pathSymbolSegments(pat)
+      if segs.len >= 2:
+        let info = c.resolveEnumForPattern(segs[0 .. ^2])
+        if info.found:
+          let v = findEnumVariant(info.variants, segs[^1])
+          if v.found:
+            if not coverage.referenced.hasKey(info.identity):
+              coverage.referenced[info.identity] = (info.displayName, info.variants)
+            if v.arity == 0:
+              coverage.covered.mgetOrPut(info.identity, initHashSet[string]()).incl segs[^1]
+            return
+      coverage.hasNonEnumOther = true
+      return
+    if pat.head.kind == vkSymbol and pat.props.len == 0:
+      case pat.head.symVal
+      of "|":
+        if pat.body.len == 0:
+          coverage.hasNonEnumOther = true
+          return
+        for sub in pat.body:
+          c.analyzeEnumMatchPattern(sub, coverage)
+        return
+      of "&":
+        var refutableSubs: seq[Value]
+        for sub in pat.body:
+          if not isIrrefutableMatchPattern(sub):
+            refutableSubs.add sub
+        if refutableSubs.len == 1:
+          c.analyzeEnumMatchPattern(refutableSubs[0], coverage)
+          return
+        coverage.hasNonEnumOther = true
+        return
+      of "@":
+        if pat.body.len == 2 and pat.body[0].kind == vkMap and
+            pat.body[0].mapEntries.len == 0:
+          c.analyzeEnumMatchPattern(pat.body[1], coverage)
+          return
+        coverage.hasNonEnumOther = true
+        return
+      else:
+        discard
+    if pat.head.kind == vkNode and pat.head.head.isSymbol("path") and
+        pat.props.len == 0:
+      let segs = pathSymbolSegments(pat.head)
+      if segs.len >= 2:
+        let info = c.resolveEnumForPattern(segs[0 .. ^2])
+        if info.found:
+          let v = findEnumVariant(info.variants, segs[^1])
+          if v.found:
+            if not coverage.referenced.hasKey(info.identity):
+              coverage.referenced[info.identity] = (info.displayName, info.variants)
+            if sequenceCoversArityUnconditionally(pat.body, v.arity):
+              coverage.covered.mgetOrPut(info.identity, initHashSet[string]()).incl segs[^1]
+            return
+    coverage.hasNonEnumOther = true
+  else:
+    coverage.hasNonEnumOther = true
+
+proc enumMissingVariantDetail(coverage: EnumMatchCoverage): string =
+  if coverage.referenced.len == 0 or coverage.hasNonEnumOther:
+    return ""
+  var parts: seq[string]
+  for id, info in coverage.referenced:
+    let covered = coverage.covered.getOrDefault(id)
+    var missing: seq[string]
+    for v in info.variants:
+      if v.name notin covered:
+        missing.add info.displayName & "/" & v.name
+    if missing.len > 0:
+      parts.add missing.join(", ")
+  parts.join(", ")
+
 proc compileMatch(c: var Compiler, node: Value, tail = false) =
   var requireExhaustive = true
   for key, value in node.props:
@@ -8514,10 +8818,13 @@ proc compileMatch(c: var Compiler, node: Value, tail = false) =
   c.compileHeader(clauses.value)
   let mp = MatchProto(clauses: @[], elseBody: nil, tailResult: tail)
   var hasCatchAll = false
+  var enumCoverage: EnumMatchCoverage
   for arm in clauses.arms:
     let pattern = arm.header
-    if pattern.kind == vkSymbol:
+    if isIrrefutableMatchPattern(pattern):
       hasCatchAll = true
+    else:
+      c.analyzeEnumMatchPattern(pattern, enumCoverage)
     let armBody = c.compileSubBody(arm.body, pattern, scoped = true,
                                    inheritControl = true, tail = tail)
     mp.clauses.add MatchClause(pattern: pattern, body: armBody,
@@ -8526,7 +8833,25 @@ proc compileMatch(c: var Compiler, node: Value, tail = false) =
     mp.elseBody = c.compileSubBody(clauses.elseBody, scoped = true,
                                    inheritControl = true, tail = tail)
     mp.elseBorrowsScope = canBorrow(mp.elseBody)
-  if requireExhaustive and mp.elseBody == nil and not hasCatchAll:
+  var enumExhaustive = false
+  if mp.elseBody == nil and not hasCatchAll and
+      enumCoverage.referenced.len > 0 and not enumCoverage.hasNonEnumOther:
+    enumExhaustive = true
+    for id, info in enumCoverage.referenced:
+      let covered = enumCoverage.covered.getOrDefault(id)
+      for v in info.variants:
+        if v.name notin covered:
+          enumExhaustive = false
+          break
+      if not enumExhaustive:
+        break
+  mp.exhaustive = mp.elseBody != nil or hasCatchAll or enumExhaustive
+  if requireExhaustive and not mp.exhaustive:
+    let missing = enumMissingVariantDetail(enumCoverage)
+    if missing.len > 0:
+      raise newException(GeneError,
+        "match is not exhaustive; missing " & missing &
+        "; add them, else, a binding arm, or ^!exhaustive")
     raise newException(GeneError,
       "match is not exhaustive; add else, a binding arm, or ^!exhaustive")
   discard c.emit(opMatch, c.chunk.addMatch(mp))
@@ -9815,6 +10140,16 @@ proc compileEnum(c: var Compiler, node: Value) =
                                            messages: messages,
                                            inlineImpls: inlineImpls)))
   c.emitDefineBinding(name, immutable = true)
+  var summaries = newSeqOfCap[EnumVariantSummary](variants.len)
+  for v in variants:
+    summaries.add EnumVariantSummary(name: v.name, payloadArity: v.payloadTypes.len)
+  let ownEntry = c.ownInterfaceEntry(name)
+  let enumIdentity =
+    if ownEntry.found and ownEntry.entry.enumIdentity.len > 0 and not c.inFunction:
+      ownEntry.entry.enumIdentity
+    else:
+      "local:" & $c.nextGensym() & ":" & name
+  c.localEnums[name] = LocalEnumInfo(identity: enumIdentity, variants: summaries)
 
 proc collectWebModuleLocs(c: Compiler, value: Value,
                           into: var seq[tuple[bits: uint64, loc: SourceLoc]],

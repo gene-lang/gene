@@ -2467,6 +2467,13 @@ proc normalizeWebPattern(analysis: WebAnalysis, pattern: Value): Value =
       entries[key] = analysis.normalizeWebPattern(item)
     newMap(entries, pattern.mapImmutable)
   of vkNode:
+    if pattern.head.isSym("path") and pattern.body.len == 2 and
+        pattern.body[0].kind == vkSymbol and pattern.body[1].kind == vkSymbol and
+        analysis.enumDecls.hasKey(pattern.body[0].symVal):
+      let declaration = analysis.enumDecls[pattern.body[0].symVal]
+      if declaration.identityName != declaration.sourceName:
+        return newNode(newSym("path"), body = @[
+          newSym(declaration.identityName), pattern.body[1]])
     var head = analysis.normalizeWebPattern(pattern.head)
     if head.kind == vkNode and head.head.isSym("path") and
         head.body.len == 2 and head.body[0].kind == vkSymbol and
@@ -2482,6 +2489,158 @@ proc normalizeWebPattern(analysis: WebAnalysis, pattern: Value): Value =
     for item in pattern.body: body.add analysis.normalizeWebPattern(item)
     newNode(head, props, body)
   else: pattern
+
+type
+  WebEnumMatchCoverage = object
+    referenced: OrderedTable[string, WebEnumDecl]
+    covered: Table[string, HashSet[string]]
+    sawNil: bool
+    hasNonEnumOther: bool
+
+proc isIrrefutableWebPattern(pattern: Value): bool =
+  case pattern.kind
+  of vkSymbol:
+    true
+  of vkNode:
+    if pattern.props.len != 0 or pattern.head.kind != vkSymbol:
+      return false
+    case pattern.head.symVal
+    of "&":
+      if pattern.body.len == 0: return false
+      for sub in pattern.body:
+        if not isIrrefutableWebPattern(sub): return false
+      true
+    of "|":
+      for sub in pattern.body:
+        if isIrrefutableWebPattern(sub): return true
+      false
+    else:
+      false
+  else:
+    false
+
+proc findWebEnumVariant(declaration: WebEnumDecl,
+                        name: string): tuple[found: bool, arity: int] =
+  for variant in declaration.variants:
+    if variant.sourceName == name:
+      return (true, variant.payload.len)
+
+proc webPayloadCoversArity(items: seq[Value], arity: int): bool =
+  if items.len != arity: return false
+  for item in items:
+    if item.kind == vkSymbol and item.symVal.endsWith("..."):
+      return false
+    if not isIrrefutableWebPattern(item):
+      return false
+  true
+
+proc analyzeWebEnumMatchPattern(analysis: WebAnalysis, pattern: Value,
+                                bindings: Table[string, WebBinding],
+                                coverage: var WebEnumMatchCoverage) =
+  case pattern.kind
+  of vkNil:
+    coverage.sawNil = true
+  of vkNode:
+    if pattern.head.isSym("path") and pattern.body.len == 2 and
+        pattern.body[0].kind == vkSymbol and pattern.body[1].kind == vkSymbol:
+      let enumName = pattern.body[0].symVal
+      let variantName = pattern.body[1].symVal
+      if not bindings.hasKey(enumName) and analysis.enumDecls.hasKey(enumName):
+        let decl = analysis.enumDecls[enumName]
+        let v = findWebEnumVariant(decl, variantName)
+        if v.found:
+          if not coverage.referenced.hasKey(decl.identityName):
+            coverage.referenced[decl.identityName] = decl
+          if v.arity == 0:
+            coverage.covered.mgetOrPut(decl.identityName, initHashSet[string]()).incl variantName
+          return
+      coverage.hasNonEnumOther = true
+      return
+    if pattern.head.kind == vkSymbol and pattern.props.len == 0:
+      case pattern.head.symVal
+      of "|":
+        if pattern.body.len == 0:
+          coverage.hasNonEnumOther = true
+          return
+        for sub in pattern.body:
+          analysis.analyzeWebEnumMatchPattern(sub, bindings, coverage)
+        return
+      of "&":
+        var refutableSubs: seq[Value]
+        for sub in pattern.body:
+          if not isIrrefutableWebPattern(sub):
+            refutableSubs.add sub
+        if refutableSubs.len == 1:
+          analysis.analyzeWebEnumMatchPattern(refutableSubs[0], bindings, coverage)
+          return
+        coverage.hasNonEnumOther = true
+        return
+      else:
+        discard
+    if pattern.head.kind == vkNode and pattern.head.head.isSym("path") and
+        pattern.head.body.len == 2 and pattern.head.body[0].kind == vkSymbol and
+        pattern.head.body[1].kind == vkSymbol and pattern.props.len == 0:
+      let enumName = pattern.head.body[0].symVal
+      let variantName = pattern.head.body[1].symVal
+      if not bindings.hasKey(enumName) and analysis.enumDecls.hasKey(enumName):
+        let decl = analysis.enumDecls[enumName]
+        let v = findWebEnumVariant(decl, variantName)
+        if v.found:
+          if not coverage.referenced.hasKey(decl.identityName):
+            coverage.referenced[decl.identityName] = decl
+          if webPayloadCoversArity(pattern.body, v.arity):
+            coverage.covered.mgetOrPut(decl.identityName, initHashSet[string]()).incl variantName
+          return
+    coverage.hasNonEnumOther = true
+  else:
+    coverage.hasNonEnumOther = true
+
+proc webEnumExhaustiveness(analysis: WebAnalysis, matchedType: WebType,
+                           coverage: WebEnumMatchCoverage):
+    tuple[exhaustive: bool, missing: string] =
+  let members =
+    if matchedType != nil and matchedType.kind == wtkUnion: matchedType.members
+    elif matchedType != nil: @[matchedType]
+    else: @[]
+  var closedEnumDomain = members.len > 0
+  var expectedEnums: seq[WebEnumDecl]
+  var expectNil = false
+  var seenEnumIds = initHashSet[string]()
+  for member in members:
+    if member.kind == wtkNil:
+      expectNil = true
+    elif member.kind == wtkNominal and analysis.enumDecls.hasKey(member.name):
+      let decl = analysis.enumDecls[member.name]
+      if decl.identityName notin seenEnumIds:
+        seenEnumIds.incl decl.identityName
+        expectedEnums.add decl
+    else:
+      closedEnumDomain = false
+      break
+  if closedEnumDomain and expectedEnums.len > 0:
+    var missing: seq[string]
+    for decl in expectedEnums:
+      let covered = coverage.covered.getOrDefault(decl.identityName)
+      for v in decl.variants:
+        if v.sourceName notin covered:
+          missing.add decl.sourceName & "/" & v.sourceName
+    if expectNil and not coverage.sawNil:
+      missing.add "nil"
+    if missing.len == 0:
+      return (true, "")
+    return (false, missing.join(", "))
+  if matchedType != nil and matchedType.kind == wtkAny and
+      coverage.referenced.len > 0 and not coverage.hasNonEnumOther:
+    var missing: seq[string]
+    for id, decl in coverage.referenced:
+      let covered = coverage.covered.getOrDefault(id)
+      for v in decl.variants:
+        if v.sourceName notin covered:
+          missing.add decl.sourceName & "/" & v.sourceName
+    if missing.len == 0:
+      return (true, "")
+    return (false, missing.join(", "))
+  (false, "")
 
 proc analyzeDatum(analysis: WebAnalysis, value: Value,
                   loc: SourceLoc): WebExpr =
@@ -4837,11 +4996,14 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
     result = WebExpr(kind: wekMatch, loc: loc, children: @[matched])
     var resultType: WebType = nil
     var hasCatchAll = false
+    var enumCoverage: WebEnumMatchCoverage
     for arm in clauses.arms:
       var armBindings = copyBindings(bindings)
       analysis.enterBindingScope()
-      if arm.header.kind == vkSymbol:
+      if isIrrefutableWebPattern(arm.header):
         hasCatchAll = true
+      else:
+        analysis.analyzeWebEnumMatchPattern(arm.header, bindings, enumCoverage)
       result.patterns.add analysis.normalizeWebPattern(arm.header)
       result.keys.add "when"
       bindPattern(analysis, arm.header, matched.typ, armBindings)
@@ -4861,8 +5023,14 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       resultType = if resultType == nil: analyzed.typ
                    else: unionType(resultType, analyzed.typ)
     if requireExhaustive and not clauses.hasElse and not hasCatchAll:
-      raise webError(loc,
-        "web match is not exhaustive; add else, a binding arm, or ^!exhaustive")
+      let check = analysis.webEnumExhaustiveness(matched.typ, enumCoverage)
+      if not check.exhaustive:
+        if check.missing.len > 0:
+          raise webError(loc,
+            "web match is not exhaustive; missing " & check.missing &
+            "; add them, else, a binding arm, or ^!exhaustive")
+        raise webError(loc,
+          "web match is not exhaustive; add else, a binding arm, or ^!exhaustive")
     result.typ = if resultType == nil: webType(wtkNever) else: resultType
     return
   if name == "return":
@@ -8273,10 +8441,10 @@ proc emitValidators(emitter: var WebEmitter, module: WebModule, boundOnly = fals
         ", (item" & (if emitter.typescript: ": unknown" else: "") & ") => " &
         validatorName(typ.item) & "(item, `${where} item`));")
     of wtkNominal:
-      var isEnum = false
+      var enumDecl: WebEnumDecl
       var protocol: WebProtocolDecl
       for declaration in module.visibleEnums:
-        if declaration.sourceName == typ.name: isEnum = true
+        if declaration.sourceName == typ.name: enumDecl = declaration
       for declaration in module.visibleProtocols:
         if declaration.sourceName == typ.name: protocol = declaration
       if typ.name == "Error":
@@ -8301,13 +8469,13 @@ proc emitValidators(emitter: var WebEmitter, module: WebModule, boundOnly = fals
           else: "value[" & messageDecl.symbolName & "]"
           emitter.line("if (typeof " & access & " !== \"function\") $gene_type_error(where, " &
             jsString(typ.name) & ", value);")
-      elif isEnum:
+      elif enumDecl != nil:
         let tagged = if emitter.typescript:
                        "(value as any).$gene_tag"
                      else: "value.$gene_tag"
         emitter.line("if (value === null || typeof value !== \"object\" || typeof " &
           tagged & " !== \"string\" || !" & tagged & ".startsWith(" &
-          jsString(typ.name & "/") & ")) $gene_type_error(where, " &
+          jsString(enumDecl.identityName & "/") & ")) $gene_type_error(where, " &
           jsString(typ.name) & ", value);")
       else:
         emitter.line("if (!(value instanceof " & mangleWebName(typ.name) & ")) $gene_type_error(where, " & jsString(typ.name) & ", value);")
