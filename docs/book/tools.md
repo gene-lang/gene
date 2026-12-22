@@ -230,8 +230,10 @@ message, or assigns an outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is
-compiled again for those. A function that loops or calls itself is compiled at
-its first call, any other after 40 calls. When a result does not fit 64 bits, a
+compiled again for those. A function is compiled once its calls, its calls to itself,
+and the iterations of its loops add up to 500, which takes the interpreter about
+as long as the compile does. A loop that is already running switches to compiled
+code there and then, without waiting for the next call. When a result does not fit 64 bits, a
 divisor is zero, or recursion gets very deep, the interpreter runs that call
 again from its arguments. A function that keeps doing so goes back to being
 interpreted.

@@ -39,6 +39,7 @@ type
     irLabel        ## `target` is the label's number
     irMov          ## dst = a (either class; an immediate is an Int)
     irFConst       ## dst = the float64 whose bits are a.imm
+    irInput        ## dst = word a.imm of the entry's arguments, of dst's class
     irIntToFloat
     irAdd, irSub, irMul      ## bail when the result leaves int64
     irDiv, irRem             ## truncating; bail on a zero divisor
@@ -71,7 +72,7 @@ type
     labels*: int
 
 const
-  irDefs* = {irMov, irFConst, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
+  irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
     irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irCall}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}

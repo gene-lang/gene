@@ -448,9 +448,11 @@ type
     ## never copied to another prototype, whose bytecode may differ.
     code*: JitSlot
     id*: uint64              ## identity for guards; 0 until one is needed
-    phase*: JitPhase
-    tries*: uint8
-    heat*: uint16
+    phase*: JitPhase         ## of whole calls
+    loopPhase*: JitPhase     ## of entering a loop that is already running
+    tries*, loopTries*: uint8
+    heat*: int32             ## calls, self calls and loop iterations so far
+    loopCode*: JitSlot       ## entered at a loop header instead of a call
 
   FunctionProto* {.acyclic.} = ref object of FunctionCode
     name*: string

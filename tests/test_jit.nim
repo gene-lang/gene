@@ -1,6 +1,14 @@
 import gene/[types, compiler, vm, printer, gir, jit]
 import std/[os, random, strutils, unittest]
 
+template withHotWork(work: int, body: untyped) =
+  ## Compile after `work` calls and iterations. A low number moves the point
+  ## where a running loop is taken over to its first iterations.
+  let savedWork = jitHotWork
+  jitHotWork = int32(work)
+  try: body
+  finally: jitHotWork = savedWork
+
 proc outcome(source: string, enabled: bool): string =
   ## What `source` evaluates to, or the message it fails with, with the JIT on
   ## or off.
@@ -21,14 +29,20 @@ proc phases(source: string): seq[JitPhase] =
   except GeneError: discard
   for fn in chunk.functions: result.add fn.jit.phase
 
+proc phasesAt(work: int, source: string): seq[JitPhase] =
+  withHotWork(work): result = phases(source)
+
 proc agrees(source: string): bool =
-  let compiled = outcome(source, true)
   let interpreted = outcome(source, false)
-  result = compiled == interpreted
-  if not result:
-    checkpoint source
-    checkpoint "jit:         " & compiled
-    checkpoint "interpreter: " & interpreted
+  result = true
+  for work in [1, 2, 3, 7, 40]:
+    var compiled: string
+    withHotWork(work): compiled = outcome(source, true)
+    if compiled != interpreted:
+      checkpoint source
+      checkpoint "jit after " & $work & ": " & compiled
+      checkpoint "interpreter:  " & interpreted
+      return false
 
 # --- Random programs ---------------------------------------------------------
 
@@ -234,9 +248,44 @@ const programs = [
   "(fn f [a] (repeat i in 1 nil) (let n (- (* a 1e300) (* a 1e300))) [(< n n)]) (f 1e300)",
   "(fn lt [a b] (repeat i in 1 nil) (if (< (- (* a a) (* a a)) b) 1 else 2)) (fn ge [a b] (repeat i in 1 nil) (if (>= (- (* a a) (* a a)) b) 1 else 2)) (fn ne [a] (repeat i in 1 nil) (!= (- (* a a) (* a a)) 0.0)) [(lt 1e200 1.0) (ge 1e200 1.0) (ne 1e200)]"]
 
+const loopPrograms = [
+  # An effect before the loop happens once, whether the loop is taken over or
+  # then leaves compiled code again.
+  "(let log []) (fn f [n] (log .push n) (var r 1) (repeat i in n (set r (* r 3))) r) [(f 20) (f 60) (f 20) (f 90) log]",
+  "(let log []) (fn f [n] (var t 0) (repeat i in n (set t (+ t i))) (log .push t) t) [(f 50) (f 60) log]",
+  # A loop with an effect, then one without, and the reverse.
+  "(fn f [n] (let xs []) (repeat i in n (xs .push i)) (var t 0) (repeat i in n (set t (+ t i))) t) [(f 50) (f 60)]",
+  "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) (let xs []) (repeat i in n (xs .push t)) ($size xs)) [(f 50) (f 60)]",
+  # A closure made before the loop reads its locals live.
+  "(fn f [n] (var t 0) (let read (fn [] t)) (repeat i in n (set t (+ t i))) [t (read)]) [(f 50) (f 60)]",
+  "(let kept []) (fn f [n] (var t 0) (kept .push (fn [] t)) (repeat i in n (set t (+ t i))) t) [(f 50) (f 60) ((kept .get 0)) ((kept .get 1))]",
+  # Taken over inside the inner of two loops, and between them.
+  "(fn f [n] (var t 0) (repeat i in n (set t (+ t 1)) (repeat j in 3 (set t (+ (* t 2) j)) (set t (// t 1000003))) (set t (- t i))) t) [(f 5) (f 50)]",
+  "(fn f [n] (var t 0) (repeat i in n (repeat j in i (if (== j 5) (break)) (if (== (// j 2) 0) (continue)) (set t (+ t j))) (if (> t 100) (return (- 0 t)))) t) [(f 4) (f 50)]",
+  # A local that is not a scalar, unread by the loop; one read after it.
+  "(fn f [n s] (var t 0) (repeat i in n (set t (+ t i))) t) [(f 50 \"a\") (f 50 [1])]",
+  "(fn f [n s] (var t 0) (repeat i in n (set t (+ t i))) (if (> t 0) s else t)) [(f 50 \"a\") (f 0 [1])]",
+  # Declared types bind across the takeover.
+  "(fn f [n] : Int (var t : Int 0) (repeat i in n (set t (+ t (if (< i 30) 1 else 0.5)))) t) (f 50)",
+  "(fn f [n : Int] : Float (var t : Float 0.0) (repeat i in n (set t (+ t i))) t) [(f 50) (f 5)]",
+  "(fn f [n : Int] : Nil (var t 0) (repeat i in n (set t (+ t i))) t) (f 50)",
+  # An error in the loop keeps its message; one before it is not repeated.
+  "(let log []) (fn f [n] (log .push 1) (var t 0) (repeat i in n (set t (+ t (/ 100 (- 20 i))))) t) [(try (f 50) catch Throwable \"failed\") log]",
+  # A loop in a block with a scope of its own.
+  "(fn f [n] (if (> n 1) (var t 0) (repeat i in n (set t (+ t i))) t else 0)) [(f 50) (f 1)]",
+  # The loop sits in a call: operands of the caller stay where they are.
+  "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) (fn g [n] (+ (* 2 (f n)) (- (f n) (f 3)))) [(g 50) (g 60)]",
+  "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) (let xs []) (repeat i in 60 (xs .push (f i))) xs",
+  # Self calls count as work.
+  "(fn f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) [(f 15) (f 20)]",
+  "(fn f [n] (if (== n 0) 1 else (* n (f (- n 1))))) [(f 15) (f 30)]"]
+
 suite "JIT":
   test "known programs give the interpreter's results and errors":
     for source in programs: check agrees(source)
+
+  test "taking over a running loop changes nothing":
+    for source in loopPrograms: check agrees(source)
 
   test "random programs give the interpreter's results":
     let count = when defined(geneJitFuzz): 20000 else: 400
@@ -247,7 +296,7 @@ suite "JIT":
         checkpoint "seed " & $seed
         fail()
         break
-      if jitSupported and jpReady in phases(source): inc compiled
+      if jitSupported and jpReady in phasesAt(1, source): inc compiled
       let results = outcome(source, true)
       check not results.startsWith("error")
       failed += results.count("failed")
@@ -270,31 +319,58 @@ suite "JIT":
     for i in 0 ..< 28: source.add "(set s (+ (* s 1.25) (- a" & $i & " b" & $i & ")))\n"
     source.add "s)\n[(f 1 0.5) (f 9 1.75)]"
     check agrees(source)
-    when jitSupported: check phases(source)[0] == jpReady
+    when jitSupported: check phasesAt(1, source)[0] == jpReady
 
   when jitSupported:
     test "what is compiled, and what is not":
       const loop = "(repeat i in n nil)"
-      check phases("(fn f [n : Int] : Int " & loop & " n) (f 3)") == @[jpReady]
-      check phases("(fn f [n] " & loop & " n) (f 3)") == @[jpReady]
-      # No loop and no recursion: only once it is hot.
-      check phases("(fn f [a] (+ (* a a) 1.5)) (f 3)") == @[jpCold]
-      check phases("(fn f [a] (+ (* a a) 1.5)) (repeat i in 100 (f i))") == @[jpReady]
+      check phasesAt(1, "(fn f [n : Int] : Int " & loop & " n) (f 3)") == @[jpReady]
+      check phasesAt(1, "(fn f [n] " & loop & " n) (f 3)") == @[jpReady]
+      check phasesAt(1, "(fn f [a] (+ (* a a) 1.5)) (f 3)") == @[jpReady]
       # Side effects and values with an identity are the interpreter's.
-      check phases("(fn f [n] ($println \"\") " & loop & " n) (f 0)") == @[jpNever]
-      check phases("(fn f [n] " & loop & " [n]) (f 3)") == @[jpNever]
-      check phases("(var k 0) (fn f [n] " & loop & " (set k n)) (f 3)") == @[jpNever]
+      check phasesAt(1, "(fn f [n] ($println \"\") " & loop & " n) (f 0)") == @[jpNever]
+      check phasesAt(1, "(fn f [n] " & loop & " [n]) (f 3)") == @[jpNever]
+      check phasesAt(1, "(var k 0) (fn f [n] " & loop & " (set k n)) (f 3)") == @[jpNever]
+
+    test "a function called a few times is not compiled":
+      const add = "(fn f [a] (+ (* a a) 1.5)) (repeat i in "
+      check phases(add & "3 (f i))") == @[jpCold]
+      check phases(add & "400 (f i))") == @[jpCold]
+      check phases(add & "600 (f i))") == @[jpReady]
+      const small = "(fn f [n] (var t 0) (repeat i in n (set t (+ t i))) t) "
+      check phases(small & "(f 10) (f 10)") == @[jpCold]
+      # Iterations add up over calls.
+      check phases(small & "(repeat i in 80 (f 10))") == @[jpReady]
+      check phases("(fn f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) (f 5)") ==
+        @[jpCold]
+      check phases("(fn f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) (f 20)") ==
+        @[jpReady]
+
+    test "a long loop is taken over in its first call":
+      proc loopTaken(source: string): bool =
+        let chunk = compileSource(source)
+        discard run(chunk, newGlobalScope())
+        chunk.functions[0].jit.loopCode != nil
+      const sum = "(var t 0) (repeat i in n (set t (+ t i))) t)"
+      check loopTaken("(fn f [n] " & sum & " (f 1000)")
+      check not loopTaken("(fn f [n] " & sum & " (f 100)")
+      check loopTaken("(let log []) (fn f [n] (log .push n) " & sum & " (f 1000)")
+      # The interpreter's own loop, which `fastLoop` does not run.
+      check loopTaken("(fn f [n] (var t 0) (repeat i in n (if (== i 5) (continue)) " &
+        "(set t (+ t i))) t) (f 1000)")
+      # A closure over the locals keeps the loop interpreted.
+      check not loopTaken("(fn f [n] (var t 0) (let g (fn [] t)) (repeat i in n " &
+        "(set t (+ t i))) (g)) (f 1000)")
 
     test "a function that keeps leaving compiled code is dropped":
-      check phases("(fn f [n] (var r 1) (repeat i in n (set r (* r 3))) r) " &
-        "(repeat i in 100 (f 90))") == @[jpNever]
-      check phases("(fn f [n] (var r 1) (repeat i in n (set r (* r 3))) r) " &
-        "(f 90) (repeat i in 100 (f 9))") == @[jpReady]
+      const power = "(fn f [n] (var r 1) (repeat i in n (set r (* r 3))) r) "
+      check phasesAt(1, power & "(repeat i in 100 (f 90))") == @[jpNever]
+      check phasesAt(1, power & "(f 90) (repeat i in 100 (f 9))") == @[jpReady]
 
     test "a function whose arguments change kind is compiled again":
       let chunk = compileSource(
-        "(fn f [a] (repeat i in 1 nil) (+ a a)) (f 1) (repeat i in 100 (f 1.5))")
-      discard run(chunk, newGlobalScope())
+        "(fn f [a] (+ a a)) (f 1) (repeat i in 100 (f 1.5))")
+      withHotWork(1): discard run(chunk, newGlobalScope())
       check chunk.functions[0].jit.phase == jpReady
       check JitCode(chunk.functions[0].jit.code).params == @[jkFloat]
 

@@ -13,7 +13,7 @@
 import ./[gir, types]
 import ./jit/[arm64, codemem, frontend, ir]
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
-  frontend.JitResolver, frontend.kindOf, frontend.wantsEagerCompile,
+  frontend.JitResolver, frontend.JitStart, frontend.kindOf, frontend.wantsEagerCompile,
   arm64.JitContext
 
 const jitSupported* =
@@ -25,7 +25,8 @@ type
     ## One compiled function, for one combination of parameter kinds.
     entry*: JitEntry
     memory: CodeBlock
-    params*: seq[JitKind]
+    params*: seq[JitKind]    ## of a loop entry: every local, by slot
+    start*: int              ## the loop header it enters at, or 0
     ret*: JitKind
     deps*: seq[JitGuard]
     credit*: int             ## bails left before the code is dropped
@@ -46,14 +47,15 @@ type
 const JitCredit* = 8
 
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
-                 resolve: JitResolver): JitOutcome =
+                 resolve: JitResolver, start = JitStart()): JitOutcome =
   when jitSupported:
     try:
-      let unit = buildUnit(proto, params, resolve)
+      let unit = buildUnit(proto, params, resolve, start)
       let words = generate(unit.functions)
       if words.len == 0:
         return JitOutcome(why: "too large", permanent: true)
-      let code = JitCode(params: params, ret: unit.functions[0].ret,
+      let code = JitCode(params: (if start.slots.len > 0: start.slots else: params),
+                         start: start.ip, ret: unit.functions[0].ret,
                          memory: newCodeBlock(words), credit: JitCredit)
       if code.memory.base == nil:
         return JitOutcome(why: "no executable memory", permanent: true)

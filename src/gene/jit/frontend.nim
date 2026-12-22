@@ -10,6 +10,10 @@
 ##    A callee is inferred with the kinds it is passed, once per combination.
 ## 3. `translate` emits `ir`, with every operand's kind known.
 ##
+## A unit can also start at a loop header, for a loop that is already running:
+## its inputs are the function's locals at that moment, and it runs to the
+## function's return.
+##
 ## What the compiled code assumes about the world outside it, the functions it
 ## calls and the outer variables it read as constants, is returned as `JitDep`s
 ## for the caller to check on each entry.
@@ -43,12 +47,19 @@ type
     functions*: seq[IrFunction]
     deps*: seq[JitDep]
 
+  JitStart* = object
+    ## Where compiled code takes over a running activation.
+    ip*: int                 ## a loop header; the operand stack is empty there
+    slots*: seq[JitKind]     ## by local: jkNone where undefined, jkMixed where
+                             ## the value is not a scalar
+
   OpKind = enum
     skNop, skConst, skLoad, skDefine, skRedefine, skSet, skPop, skBin, skNot
     skJump, skBrFalse, skAnd, skOr, skLoadOuter
     skCallStack              ## the callee is below its arguments
     skCallOuter, skCallSelf
     skRet, skCheck, skDeclare, skLoopEnter, skLoopExit
+    skReject                 ## `why`, if control gets here
     skForget                 ## slots a ..< a + b start a new block undefined
 
   Op = object
@@ -58,6 +69,7 @@ type
     tail: bool
     value: Value
     bin: NativeFastKind
+    why: string
 
   StackKind = object
     kind: JitKind
@@ -72,6 +84,7 @@ type
     ## One function for one combination of parameter kinds.
     proto: int
     params: seq[JitKind]
+    start: int               ## op index; above 0 for a loop header
     ops: seq[Op]
     isTarget: seq[bool]
     states: seq[State]
@@ -83,6 +96,7 @@ type
   Decoded = object
     ops: seq[Op]
     slots: int               ## the function's own, then those of its blocks
+    at: seq[int]             ## the function's bytecode index -> op index
 
   Decoder = object
     proto: FunctionProto
@@ -107,6 +121,17 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
+  passableOps = {opLoadStdlibPath, opLoadName, opLoadNativeFast,
+    opLoadLocalField, opCallName0, opCallName1, opCallNameN, opCallLocal0,
+    opCallLocal1, opCallLocalN, opMakeList, opMakeMap, opMakeSelector,
+    opApplySelector, opApplySelectorTop, opGetPath, opSetPath, opSetStaticPath,
+    opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
+    opPlaceSendReceiver, opNew, opForInlineBegin, opForInlineNext,
+    opJumpIfPresentOrPop, opJumpIfAbsent}
+    ## Instructions the JIT does not compile but that may lie on a path the
+    ## compiled code never takes, such as before the loop it starts at. None can
+    ## give anything else hold of the activation's scope: a closure made before
+    ## the loop would go on reading locals that now change in registers.
 
 proc reject(why: string, permanent = true) {.noreturn.} =
   var error = newException(JitReject, why)
@@ -168,6 +193,9 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
     emitOp Op(kind: op, a: up - frames.len, b: slot, argc: args, tail: isTail)
   for i, inst in chunk.instructions:
     d.at[blockId][i] = d.done.ops.len
+    if inst.op in passableOps:
+      emitOp Op(kind: skReject, why: "uses " & $inst.op)
+      continue
     while loops.len > 0 and loops[^1].blockId == blockId and i >= loops[^1].stop:
       discard loops.pop
     case inst.op
@@ -277,7 +305,9 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       outward(skCallOuter, inst.depth, inst.intArg,
               ord(inst.op == opCallOuterLocal1), inst.tail)
     of opCall0, opCall1, opCall2, opCall:
-      if inst.names.len != 0: reject "a call with named arguments"
+      if inst.names.len != 0:
+        emitOp Op(kind: skReject, why: "a call with named arguments")
+        continue
       emitOp Op(kind: skCallStack, tail: inst.tail,
                 argc: (case inst.op
                        of opCall0: 0
@@ -316,27 +346,25 @@ proc decode(proto: FunctionProto): Decoded =
     if op.kind in {skLoad, skDefine, skRedefine, skSet} and
         (op.a < 0 or op.a >= d.done.slots):
       reject "a slot out of range"
+  d.done.at = d.at[0]
   d.done
 
-proc wantsEagerCompile(chunk: Chunk, name: string): bool =
+proc wantsEagerCompile(chunk: Chunk, inBlock: bool): bool =
   if chunk == nil: return false
   for inst in chunk.instructions:
     case inst.op
-    of opLoopEnter, opRecur1, opRecur1LocalIntSubConst, opRecur1LocalIntSubImm,
-       opRecur1LocalIntSubConstSameScope, opRecur1LocalIntSubImmSameScope:
-      return true
-    of opLoadOuterLocal, opCallParentLocal0, opCallParentLocal1,
-       opCallOuterLocal0, opCallOuterLocal1:
-      if name.len > 0 and inst.name == name: return true
+    of opLoopEnter:
+      if inBlock: return true
     of opBlockScope:
-      if chunk.subchunks[inst.intArg].wantsEagerCompile(name): return true
+      if chunk.subchunks[inst.intArg].wantsEagerCompile(true): return true
     else: discard
   false
 
 proc wantsEagerCompile*(proto: FunctionProto): bool =
-  ## A function that loops or calls itself can spend any amount of time in one
-  ## call, and compiled code is entered only at a call.
-  proto.chunk.wantsEagerCompile(proto.name)
+  ## Whether to compile at the first call. A running loop can be taken over
+  ## only when it is the function's own, not one inside a lexical block with a
+  ## scope of its own; a function with such a loop has to be ready before it.
+  proto.chunk.wantsEagerCompile(false)
 
 # --- Inference ---------------------------------------------------------------
 
@@ -380,9 +408,11 @@ proc protoIndex(b: var Builder, proto: FunctionProto): int =
   b.decoded.add decode(proto)
   b.protos.high
 
-proc instanceFor(b: var Builder, proto: int, params: seq[JitKind]): int =
+proc instanceFor(b: var Builder, proto: int, params: seq[JitKind],
+                 start = JitStart()): int =
   for i in 0 ..< b.instances.len:
-    if b.instances[i].proto == proto and b.instances[i].params == params:
+    if start.slots.len == 0 and b.instances[i].start == 0 and
+        b.instances[i].proto == proto and b.instances[i].params == params:
       return i
   if b.instances.len >= MaxInstances: reject "too many functions in one unit"
   let source = b.protos[proto]
@@ -405,12 +435,25 @@ proc instanceFor(b: var Builder, proto: int, params: seq[JitKind]): int =
         annotationKind(source.paramTypes[i])
       else: jkNone
     if annotation == jkMixed: reject "a parameter type the JIT does not know"
+    made.declared[slot] = annotation
+    if start.slots.len > 0: continue
     if annotation != jkNone and params[i] != annotation:
       reject("an argument that does not match its annotation", false)
     made.slotKinds[slot] = params[i]
-    made.declared[slot] = annotation
     defined = defined or (1'u64 shl slot)
-  made.states[0] = State(reached: true, surely: defined, maybe: defined)
+  if start.slots.len > 0:
+    made.start = b.decoded[proto].at[start.ip]
+    made.isTarget[made.start] = true
+    for slot, kind in start.slots:
+      made.slotKinds[slot] = kind
+      if kind != jkNone: defined = defined or (1'u64 shl slot)
+    # The declarations before the loop have run and still bind their locals.
+    for op in made.ops:
+      if op.kind == skDeclare:
+        let wanted = annotationKind(op.value)
+        if wanted == jkMixed: reject "a local's type the JIT does not know"
+        if wanted != jkNone: made.declared[op.a] = wanted
+  made.states[made.start] = State(reached: true, surely: defined, maybe: defined)
   if source.hasReturnType:
     # `: Nil` discards the body's value.
     made.retDeclared =
@@ -513,6 +556,7 @@ proc inferOnce(b: var Builder, index: int) =
         push kind
     case op.kind
     of skNop: discard
+    of skReject: reject op.why
     of skForget:
       for slot in op.a ..< op.a + op.b:
         st.surely = st.surely and not (1'u64 shl slot)
@@ -757,6 +801,7 @@ proc translate(b: var Builder, index: int): IrFunction =
   var t = Translator(ir: IrFunction(name: source.name, ret: fn.ret))
   for kind in fn.slotKinds: t.locals.add t.newReg(classOf(kind))
   for i, slot in source.positionalSlots:
+    if fn.start > 0: break
     if classOf(fn.params[i]) != t.ir.classes[t.locals[slot]]:
       reject("a parameter assigned another kind", false)
     t.ir.params.add t.locals[slot]
@@ -774,6 +819,13 @@ proc translate(b: var Builder, index: int): IrFunction =
         made.opnd = reg(t.temp(at, classOf(entry.kind)))
       t.stack.add made
   var live = true
+  if fn.start > 0:
+    for slot, kind in fn.params:           # the locals, by slot
+      if kind in {jkNone, jkMixed}: continue
+      if classOf(kind) != t.ir.classes[t.locals[slot]]: continue  # never read
+      t.emit IrInst(op: irInput, dst: t.locals[slot], a: imm(slot))
+    t.emit IrInst(op: irJmp, target: t.labels[fn.start])
+    live = false
   for i, op in fn.ops:
     if not fn.states[i].reached:
       live = false
@@ -784,6 +836,7 @@ proc translate(b: var Builder, index: int): IrFunction =
       enter i
     live = true
     case op.kind
+    of skReject: reject op.why
     of skNop, skLoopEnter, skCheck, skDeclare, skForget: discard
     of skConst:
       case kindOf(op.value)
@@ -795,7 +848,7 @@ proc translate(b: var Builder, index: int): IrFunction =
       let kind = fn.slotKinds[op.a]
       if kind == jkNone: reject("a local of no known kind", false)
       t.push(kind, reg(t.locals[op.a]))
-    of skDefine, skRedefine, skSet: 
+    of skDefine, skRedefine, skSet:
       if fn.slotKinds[op.a] != jkMixed: t.store op.a
     of skPop: discard t.stack.pop
     of skBin: t.binary op.bin
@@ -886,14 +939,19 @@ proc translate(b: var Builder, index: int): IrFunction =
   t.ir
 
 proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
-                resolve: JitResolver): JitUnit =
+                resolve: JitResolver, start = JitStart()): JitUnit =
   ## `proto`, and every function it reaches, for arguments of these kinds; the
-  ## first function is the entry. Raises `JitReject`.
+  ## first function is the entry. With `start.slots`, that entry is the loop
+  ## header `start.ip` and `params` is ignored. Raises `JitReject`.
   var b = Builder(resolve: resolve)
-  for kind in params:
-    if kind in {jkNone, jkMixed, jkFunc}:
-      reject("an argument that is not a scalar", false)
-  discard b.instanceFor(b.protoIndex(proto), params)
+  if start.slots.len > 0:
+    if start.slots.len != proto.localNames.len: reject "locals out of step"
+    discard b.instanceFor(b.protoIndex(proto), start.slots, start)
+  else:
+    for kind in params:
+      if kind in {jkNone, jkMixed, jkFunc}:
+        reject("an argument that is not a scalar", false)
+    discard b.instanceFor(b.protoIndex(proto), params)
   b.changed = true
   while b.changed:
     b.changed = false

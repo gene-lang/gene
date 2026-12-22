@@ -12,6 +12,7 @@ type
   JitContext* = object
     savedSp*: pointer        ## written by the entry, read by a bail
     stackLimit*: pointer
+    inputs*: pointer         ## the arguments, written by the entry
 
   JitEntry* = proc (args: ptr UncheckedArray[uint64],
                     context: ptr JitContext): int64 {.cdecl, gcsafe, raises: [].}
@@ -36,6 +37,7 @@ const
   SP = 31
   ZR = 31
   EntryFrame = 176
+  FunctionAlign = 16         ## instructions, a 64-byte line
 
 let registers = RegFile(
   callerSaved: [rcInt: @[9, 10, 11, 12, 13, 14, 15],
@@ -325,6 +327,9 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     s.slotBase = 16 + savedCount * 8
     s.frame = (s.slotBase + s.alloc.slots * 8 + 15) div 16 * 16
     if s.frame >= 4096: return false
+  # Where a function starts against the fetch blocks is worth up to 40% to a
+  # small recursive one.
+  while a.code.len mod FunctionAlign != 0: a.put 0xD503201F'u32    # nop
   a.bindLabel(entries[index])
   a.prologue(s)
   a.bindLabel(s.bodyLabel)
@@ -360,6 +365,16 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       let d = s.destination(inst.dst, FScratch0)
       a.fmovFromInt(d, a.intIn(s, inst.a, Scratch0))
       a.finish(s, inst.dst, d)
+    of irInput:
+      a.ldr(Scratch1, ContextReg, 16)
+      if s.fn.classes[inst.dst] == rcFloat:
+        let d = s.destination(inst.dst, FScratch0)
+        a.fldr(d, Scratch1, int(inst.a.imm) * 8)
+        a.finish(s, inst.dst, d)
+      else:
+        let d = s.destination(inst.dst, Scratch0)
+        a.ldr(d, Scratch1, int(inst.a.imm) * 8)
+        a.finish(s, inst.dst, d)
     of irIntToFloat:
       let d = s.destination(inst.dst, FScratch0)
       a.rrr(0x9E620000'u32, d, a.intIn(s, inst.a, Scratch0), 0)   # scvtf
@@ -442,6 +457,7 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
   a.str(0, SP, 160)
   a.movReg(ContextReg, 1)
   a.str(FP, ContextReg, 0)
+  a.str(0, ContextReg, 16)
   a.ldr(LimitReg, ContextReg, 8)
   a.movReg(Scratch0, 0)
   var ints, floats = 0

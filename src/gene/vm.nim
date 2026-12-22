@@ -19743,10 +19743,14 @@ when defined(macosx):
     importc: "pthread_get_stacksize_np", header: "<pthread.h>".}
 
 const
-  JitHotCalls = 40           ## calls before a function that cannot loop compiles
   JitMissLimit = 32          ## refused entries in a row before compiling again
   JitMaxTries = 4
   JitMaxArgs = 8
+
+var jitHotWork* = 500'i32
+    ## Calls, self calls and loop iterations before a function compiles. The
+    ## interpreter takes 20 to 50 ns for the least of these, so by then it has
+    ## spent about what the compile costs. Tests lower it.
 
 var jitStackLimit {.threadvar.}: pointer
 
@@ -19792,10 +19796,8 @@ proc jitCalleeProto(value: Value, scope: Scope): FunctionProto =
   result = FunctionProto(code)
   if result.boundExecutionPolicy != nil: result = nil
 
-proc jitCompile(proto: FunctionProto, scope: Scope, stack: seq[Value],
-                argsStart: int) {.noinline.} =
-  var kinds: seq[JitKind]
-  for i in 0 ..< proto.params.len: kinds.add kindOf(stack[argsStart + i])
+proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
+                start = JitStart()): JitOutcome {.noinline.} =
   let resolve: JitResolver = proc (depth, slot: int): JitRef =
     let held = jitOuterSlot(scope, depth, slot)
     if held == nil: return
@@ -19803,24 +19805,23 @@ proc jitCompile(proto: FunctionProto, scope: Scope, stack: seq[Value],
     if callee != nil: return JitRef(kind: jrkFunction, proto: callee)
     if kindOf(held[]) != jkMixed: return JitRef(kind: jrkValue, value: held[])
   let started = if jitReport: getMonoTime() else: MonoTime()
-  let made = compileJit(proto, kinds, resolve)
-  inc proto.jit.tries
+  result = compileJit(proto, kinds, resolve, start)
   proto.jit.heat = 0
-  if made.code != nil:
-    proto.jit.code = made.code
-    proto.jit.phase = jpReady
-  elif made.permanent or proto.jit.tries >= JitMaxTries:
-    proto.jit.phase = jpNever
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
-    let name = if proto.name.len > 0: proto.name else: "(fn)"
-    let at = " (" & proto.sourceLoc.sourceName & ":" & $proto.sourceLoc.line & ")"
-    if made.code != nil:
-      stderr.writeLine "jit: compiled " & name & at & " for " & $kinds & " -> " &
-        $made.code.ret & ", " & $made.functions & " function(s), " &
-        $made.bytes & " bytes, " & $took & " us"
+    let loc =
+      if start.slots.len > 0: instructionLocAt(proto.chunk, start.ip)
+      else: proto.sourceLoc
+    let name = (if start.slots.len > 0: "a running loop of " else: "") &
+      (if proto.name.len > 0: proto.name else: "(fn)") &
+      " (" & loc.sourceName & ":" & $loc.line & ")"
+    if result.code != nil:
+      stderr.writeLine "jit: compiled " & name & " for " &
+        $result.code.params & " -> " & $result.code.ret & ", " &
+        $result.functions & " function(s), " & $result.bytes & " bytes, " &
+        $took & " us"
     else:
-      stderr.writeLine "jit: " & name & at & " stays interpreted: " & made.why
+      stderr.writeLine "jit: " & name & " stays interpreted: " & result.why
 
 proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
   for guard in code.deps:
@@ -19847,6 +19848,29 @@ proc interpreterObserved(): bool {.inline.} =
     if coverageAnyOn(): return true
   collectTailCallStats or reportTailFallbacks
 
+proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
+  ## `value` as compiled code holds a `kind`, or false when it is not one.
+  case kind
+  of jkInt:
+    result = value.isSmallInt
+    if result: word = cast[uint64](value.smallIntVal)
+  of jkFloat:
+    result = value.kind == vkFloat
+    if result: word = cast[uint64](value.floatVal)
+  of jkBool:
+    result = value.kind == vkBool
+    if result: word = uint64(ord(value.boolVal))
+  else:
+    result = value.kind == vkNil
+    word = 0
+
+proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
+  case kind
+  of jkInt: newInt(cast[int64](word))
+  of jkFloat: newFloat(cast[float64](word))
+  of jkBool: newBool(word != 0)
+  else: NIL
+
 proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
                 argsStart: int, value: var Value): bool {.noinline.} =
   ## Run a call of `proto`, defined in `scope`, as compiled code, compiling it
@@ -19859,34 +19883,31 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   let shared = proto.chunk == nil or proto.chunk.spawnPublished
   if proto.jit.phase == jpCold:
     if shared: return false
-    if proto.jit.heat == 0 and proto.wantsEagerCompile:
-      proto.jit.heat = JitHotCalls
-    else:
-      inc proto.jit.heat
-    if proto.jit.heat < JitHotCalls: return false
-    jitCompile(proto, scope, stack, argsStart)
-    if proto.jit.phase != jpReady: return false
+    inc proto.jit.heat
+    if proto.jit.heat < jitHotWork and
+        not (proto.jit.heat == 1 and proto.wantsEagerCompile):
+      return false
+    var kinds: seq[JitKind]
+    for i in 0 ..< proto.params.len: kinds.add kindOf(stack[argsStart + i])
+    let made = jitCompile(proto, scope, kinds)
+    inc proto.jit.tries
+    if made.code == nil:
+      if made.permanent or proto.jit.tries >= JitMaxTries:
+        proto.jit.phase = jpNever
+        # Its loop may be compiled even though its beginning cannot be.
+        if proto.jit.loopCode != nil: proto.jit.heat = jitHotWork
+      return false
+    proto.jit.code = made.code
+    proto.jit.phase = jpReady
   let code {.cursor.} = cast[JitCode](proto.jit.code)
   let count = code.params.len
   if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
   var words {.noinit.}: array[JitMaxArgs, uint64]
   var accepted = true
   for i in 0 ..< count:
-    let arg {.cursor.} = stack[argsStart + i]
-    case code.params[i]
-    of jkInt:
-      if not arg.isSmallInt: accepted = false
-      else: words[i] = cast[uint64](arg.smallIntVal)
-    of jkFloat:
-      if arg.kind != vkFloat: accepted = false
-      else: words[i] = cast[uint64](arg.floatVal)
-    of jkBool:
-      if arg.kind != vkBool: accepted = false
-      else: words[i] = uint64(ord(arg.boolVal))
-    else:
-      if arg.kind != vkNil: accepted = false
-      else: words[i] = 0
-    if not accepted: break
+    if not jitUnbox(stack[argsStart + i], code.params[i], words[i]):
+      accepted = false
+      break
   if not accepted or not code.jitGuardsHold(scope):
     if not shared:
       inc code.misses
@@ -19907,13 +19928,70 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
       proto.jit.code = nil
     return false
   if not shared: code.misses = 0
-  value =
-    case code.ret
-    of jkInt: newInt(cast[int64](words[0]))
-    of jkFloat: newFloat(cast[float64](words[0]))
-    of jkBool: newBool(words[0] != 0)
-    else: NIL
+  value = jitBox(words[0], code.ret)
   true
+
+proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope, header: int,
+                value: var Value): bool {.noinline.} =
+  ## Finish the activation of `proto` that has just reached the loop header
+  ## `header`, with nothing on its operand stack, as compiled code, and give the
+  ## function's result. False means nothing has changed and the interpreter
+  ## goes on from the header. The caller has checked that no budget runs.
+  proto.jit.heat = 0                        # what a failure waits for again
+  if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
+      chunk.spawnPublished or scope.slotMirror or scope.parent == nil or
+      scope.strictErrorLease != nil or proto.boundExecutionPolicy != nil or
+      not proto.needsCallScope:
+    return false
+  let count = proto.localNames.len
+  if count == 0 or count > 64 or count > scope.slots.len: return false
+  template kindAt(slot: int): JitKind =
+    (if scope.slotDefined(slot): kindOf(scope.slots[slot]) else: jkNone)
+  var code {.cursor.} = cast[JitCode](proto.jit.loopCode)
+  var usable = code != nil and code.start == header
+  if usable:
+    for slot in 0 ..< count:
+      if kindAt(slot) != code.params[slot]:
+        usable = false
+        break
+    usable = usable and code.jitGuardsHold(scope.parent)
+  if not usable:
+    if proto.jit.loopTries >= JitMaxTries:
+      proto.jit.loopPhase = jpNever
+      proto.jit.loopCode = nil
+      return false
+    inc proto.jit.loopTries
+    var start = JitStart(ip: header)
+    for slot in 0 ..< count: start.slots.add kindAt(slot)
+    let made = jitCompile(proto, scope.parent, @[], start)
+    if made.code == nil:
+      return false
+    proto.jit.loopCode = made.code
+    code = made.code
+  var words {.noinit.}: array[64, uint64]
+  for slot in 0 ..< count:
+    words[slot] = 0
+    if code.params[slot] notin {jkNone, jkMixed}:
+      discard jitUnbox(scope.slots[slot], code.params[slot], words[slot])
+  var context = JitContext(stackLimit: currentJitStackLimit())
+  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
+                addr context) != 0:
+    dec code.credit
+    if code.credit <= 0:
+      proto.jit.loopPhase = jpNever
+      proto.jit.loopCode = nil
+    return false
+  # The next call should be compiled from its start.
+  proto.jit.heat = jitHotWork
+  value = jitBox(words[0], code.ret)
+  true
+
+proc jitLoopFuel(chunk: Chunk): int {.inline.} =
+  ## How many iterations a loop of `chunk` may run before the JIT should look
+  ## at it.
+  let owner {.cursor.} = chunk.owner
+  if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever: high(int)
+  else: max(1, int(jitHotWork - owner.jit.heat))
 
 when defined(geneFastLoopTests):
   var smallIntClosureAttempts*: int
@@ -19977,6 +20055,7 @@ proc trySmallIntClosure(proto: FunctionProto, lexical: Scope, arg: Value): Value
 
 type FastRun = object
   ip, sp: int
+  fuel: int        ## back edges left; 0 when it stopped at the loop head for that
 
 type FastResumeState = object
   active: bool
@@ -20669,9 +20748,11 @@ proc fastLoopNodeMessage(chunk: Chunk, ip: int, scope: Scope, receiver: Value,
       result = NIL
 
 proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
-                      startIp, startSp, loopHead: int, mirrored: static bool,
+                      startIp, startSp, loopHead, startFuel: int,
+                      mirrored: static bool,
                       calls: static bool, trusted: static bool,
-                      partial: static bool): FastRun {.noinline.} =
+                      partial: static bool,
+                      counted: static bool = false): FastRun {.noinline.} =
   ## Runs the instructions from `startIp` for as long as each is one of a few
   ## simple ones whose fast path applies, exactly as `runLoop`'s handler for it
   ## would, and stops at the first other one, leaving it for `runLoop`. It never
@@ -20688,6 +20769,8 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     inc fastLoopRuns
   var ip = startIp
   var sp = startSp
+  when counted:
+    var fuel = startFuel
   when defined(geneVmCoverage):
     let covLoop =
       if coverageLoopsOn() and loopHead >= 1:
@@ -21451,8 +21534,15 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       inc ip
     of opJump:
       let target = inst[].intArg
+      when counted:
+        # The loop's own back edge: a body run in place only jumps forward.
+        let backward = target <= ip
       ip = target
       covIteration(target)
+      when counted:
+        if backward:
+          dec fuel
+          if fuel == 0: break
     of opJumpIfFalse:
       if sp == 0:
         covMiss(erUnderflow)
@@ -21774,12 +21864,12 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
       # Entered at the opLoopEnter just before `startIp`. Later entries then
       # take runLoop from the start, as loops with a call always did.
       loopChunk.fastLoopJumps[loopHead - 1] = 2
-  FastRun(ip: ip, sp: sp)
+  FastRun(ip: ip, sp: sp, fuel: (when counted: fuel else: startFuel))
 {.pop.}
 
 proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
               startIp, startSp, loopHead: int,
-              resumed = false): FastRun {.noinline.} =
+              resumed = false, fuel = high(int)): FastRun {.noinline.} =
   # Mirroring stays fixed for the whole activation. Specialize once here so
   # every scalar store in a function loop can skip the mirror-mode branch.
   let mode =
@@ -21797,41 +21887,50 @@ proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
             (if mode in {7'u8, 8'u8}: 7 elif mode == 3: 3 elif trusted: 4
              else: 1))
   let partial = mode == 7'u8 or mode == 8'u8
-  if partial:
+  if fuel != high(int):
+    # The first iterations of a loop the JIT may take over. They have variants
+    # of their own, so that no other loop pays for the count.
+    if mode == 3:
+      fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
+        false, true, false, false, counted = true)
+    else:
+      fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
+        false, false, false, false, counted = true)
+  elif partial:
     if scope.slotMirror:
       if mode == 8:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           true, true, false, true)
       else:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           true, false, false, true)
     else:
       if mode == 8:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           false, true, false, true)
       else:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           false, false, false, true)
   else:
     if scope.slotMirror:
       if mode == 3:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           true, true, false, false)
       elif trusted:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           true, false, true, false)
       else:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           true, false, false, false)
     else:
       if mode == 3:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           false, true, false, false)
       elif trusted:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           false, false, true, false)
       else:
-        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead,
+        fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
           false, false, false, false)
 
 proc resumeFastRegionSlow(state: var FastResumeState, chunk: Chunk,
@@ -23483,6 +23582,34 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
         resumeFastRegion()
         continue
 
+  template tryJitSelfCall(argAt: int) =
+    ## Run the self call whose argument is on top of the stack, at `argAt`, as
+    ## compiled code; else fall through with the argument still there.
+    let owner {.cursor.} = chunk.owner
+    if jitEnabled and owner.jit.phase != jpNever and instructionBudget <= 0 and
+        evalBudget == nil and scope.strictErrorLease == nil and
+        owner.boundExecutionPolicy == nil and scope.parent != nil:
+      var compiled: Value
+      if tryJitCall(owner, scope.parent, stack, argAt, compiled):
+        strunc(argAt)
+        spush compiled
+        continue
+
+  template tryLoopTakeover(header, height: int) =
+    ## Return from this frame with what compiled code makes of the rest of it,
+    ## from a loop header reached with `height` operands; else fall through.
+    if curFrameKind == fkNormal and frames.len == returnDepth and
+        height == curStackBase and curOwnedScope == nil and
+        curEnsureBody == nil and curPendingError == nil and
+        curPendingCancel == nil and curPendingReturn == nil:
+      var taken: Value
+      if tryJitLoop(chunk.owner, chunk, scope, header, taken):
+        sp = height
+        frameReturn(taken)
+        continue
+    else:
+      chunk.owner.jit.heat = 0
+
   template tryBorrowedSend(receiverBits: uint64) =
     ## The fused opSend at ip, its argument loads and its plain call, for a
     ## receiver read from a slot by the opSendLocal or opSendOuterLocal before
@@ -25086,6 +25213,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           if sp < 1:
             raise newException(GeneError, "VM stack underflow in recur call")
           let argsStart = sp - 1
+          tryJitSelfCall(argsStart)
           var arg = stack[argsStart]
           strunc(argsStart)
           enterRecur1Frame(arg, inst[].flag)
@@ -25119,6 +25247,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               arg = applyCall(callee, args, NamedArgs(), scope)
               argKnownBareInt = false
           ip += 2
+          if jitEnabled and chunk.owner.jit.phase != jpNever:
+            spush arg
+            tryJitSelfCall(sp - 1)
+            strunc(sp - 1)
           if inst[].op in {opRecur1LocalIntSubConstSameScope,
                            opRecur1LocalIntSubImmSameScope}:
             if curFrameKind == fkNormal and not validateImplRequirements and
@@ -26662,7 +26794,16 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             let partial = loopMode == 7'u8 or loopMode == 8'u8
             fastResume.active = false
             if not partial or fastLoopResumeEnabled:
-              let ran = fastLoop(chunk, scope, stack, ip, sp, loopHead)
+              let fuel =
+                if partial or scope.slotMirror: high(int)
+                else: jitLoopFuel(chunk)
+              var ran = fastLoop(chunk, scope, stack, ip, sp, loopHead,
+                                 fuel = fuel)
+              if fuel != high(int):
+                chunk.owner.jit.heat += int32(fuel - ran.fuel)
+                if ran.fuel == 0:
+                  tryLoopTakeover(loopHead, ran.sp)
+                  ran = fastLoop(chunk, scope, stack, ran.ip, ran.sp, loopHead)
               ip = ran.ip
               sp = ran.sp
               if partial and ip >= loopHead and ip < loopEnd:
@@ -26985,7 +27126,17 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           let top = sp - 1
           stack[top] = if stack[top].isTruthy: FALSE else: TRUE
         of opJump:
+          let backward = inst[].intArg < ip
           ip = inst[].intArg
+          if backward and jitEnabled:
+            let owner {.cursor.} = chunk.owner
+            if owner != nil and owner.jit.loopPhase != jpNever:
+              if owner.jit.heat < jitHotWork:
+                inc owner.jit.heat
+              elif evalBudget == nil and
+                  instructionBudget <= 0 and ip > 0 and
+                  chunk.instructions[ip - 1].op == opLoopEnter:
+                tryLoopTakeover(ip, sp)
           when defined(geneVmCoverage):
             coverageInterpretedBackEdge(chunk, ip)
         of opRuntimePipelineStage:
