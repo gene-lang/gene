@@ -19804,6 +19804,8 @@ when defined(geneFastLoopTests):
     ## Mirrored slot writes completed within `fastLoop`.
   var fastLoopInlineCalls*: int
     ## Scopeless leaf calls `fastLoop` ran without a frame.
+  var fastLoopPathStores*: int
+    ## `set` path writes completed within `fastLoop`.
   var fastLoopTypedStores*: int
     ## Matching stores to a typed scalar slot completed within `fastLoop`.
   var fastLoopIterations*: int
@@ -20053,7 +20055,7 @@ const fastLoopOps = {opPushConst, opLoadLocal, opLoadLocalFast, opPop, opNot,
   opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1, opCall0, opCall1,
   opCall2, opCall, opLoadOuterLocal, opLoadLocalField, opMakeSelector,
   opApplySelectorTop, opSetOuterLocal, opSendLocal, opSendOuterLocal,
-  opResolveMessage, opSend}
+  opResolveMessage, opSend, opSetPath, opSetStaticPath, opGetPath}
   ## The instructions `fastLoop` runs. The calls run only a callee that
   ## `trySmallIntClosure` evaluates, or a scopeless leaf `inlineLeafOps` covers
   ## (see their handler below).
@@ -20063,8 +20065,56 @@ const inlineLeafOps = {opPushConst, opPop, opNot, opLoadArg, opStoreArg,
   opNativeFast2, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
   opIntLe2, opIntGe2, opNativeFastConst, opIntAddConst, opIntSubConst,
   opIntMulConst, opIntLtConst, opIntGtConst, opIntLeConst, opIntGeConst,
-  opReturn, opReturnBareInt, opReturnIntAdd2}
+  opReturn, opReturnBareInt, opReturnIntAdd2, opApplySelectorTop, opSetPath}
   ## What a scopeless body may hold for `fastLoop` to run its call in place.
+
+const inlineLeafAfterStoreOps = {opPushConst, opPop, opLoadArg, opJump, opReturn}
+  ## What may follow an opSetPath in such a body. A miss drops the call and
+  ## runs it again from the start, so once the body has written a field,
+  ## nothing after the write may miss.
+
+proc inlineLeafFieldRead(body: Chunk, at: int): bool {.inline.} =
+  ## `opLoadArg`, a one-key path constant and its selector apply: `self/n`.
+  at >= 0 and at + 2 < body.instructions.len and
+    body.instructions[at].op == opLoadArg and
+    body.instructions[at + 1].op == opPushConst and
+    body.instructions[at + 2].op == opApplySelectorTop and
+    not body.instructions[at + 2].flag and
+    body.instructions[at + 1].intArg >= 0 and
+    body.instructions[at + 1].intArg < body.constants.len and
+    body.constants[body.instructions[at + 1].intArg].plainPathKeyBits != 0'u64
+
+proc tryPlainFieldStore(target, key, value: Value): bool {.noinline.} =
+  ## The store `setMutableChild` would make of an unmanaged value under an
+  ## interned Str key, when no gate can refuse, adapt or redirect it: a mutable
+  ## Map, or a mutable Node whose declared field takes the value as it is.
+  ## False, with nothing written and nothing raised, for any other.
+  if value.isManaged or not key.isInternedStr:
+    return false
+  if target.isNodeValue:
+    if target.nodeImmutable:
+      return false
+    let typ {.cursor.} = target.borrowedNodeHead
+    if typ.kind == vkType:
+      if typ.isEnumType or typ.isNativeWrapperType:
+        return false
+      let fields = addr typ.borrowedTypeFields
+      var accepted = false
+      for i in 0 ..< fields[].len:
+        if fields[][i].nameKey.bits == key.bits:
+          accepted = fields[][i].typeExpr.isNil or
+            bareScalarSatisfied(fields[][i].typeExpr, value)
+          break
+      if not accepted:
+        return false
+    target.setNodePropByKey(key, value)
+    return true
+  if target.isPropMap:
+    if target.mapImmutable:
+      return false
+    target.putMapEntryByKey(key, value)
+    return true
+  false
 
 proc scanInlineLeaf(proto: FunctionProto): bool {.noinline.} =
   ## Whether `proto`'s scopeless body is made only of `inlineLeafOps`, with
@@ -20080,11 +20130,18 @@ proc scanInlineLeaf(proto: FunctionProto): bool {.noinline.} =
     body.instructions[body.instructions.high].op in
       {opReturn, opReturnBareInt, opReturnIntAdd2}
   if ok:
+    var stored = false
     for i, inst in body.instructions:
-      if inst.op notin inlineLeafOps:
+      if inst.op notin inlineLeafOps or
+          (stored and inst.op notin inlineLeafAfterStoreOps):
         ok = false
         break
       case inst.op
+      of opSetPath:
+        ok = inst.intArg == 1
+        stored = true
+      of opApplySelectorTop:
+        ok = inlineLeafFieldRead(body, i - 2)
       of opPushConst:
         ok = inst.intArg >= 0 and inst.intArg < body.constants.len
       of opLoadArg:
@@ -20143,7 +20200,8 @@ proc fastLoopVerified*(chunk: Chunk, first, last: int): bool {.noinline.} =
   let count = chunk.instructions.len
   let constants = chunk.constants.len
   if first < 0 or first >= last or last >= count or
-      chunk.instructions[last].op in fastLoopOps:
+      chunk.instructions[last].op in fastLoopOps or
+      chunk.instructions[last].op == opCallNameN:
     return false
   template inLoop(target: int): bool = target >= first and target <= last
   for i in first ..< last:
@@ -20193,6 +20251,10 @@ const fastLoopPartialMinRun = 16
   ## A partial segment needs a long enough fast sequence to pay for handing it
   ## to the interpreter; the 8-14 instruction short loops measured no better
   ## than running entirely in runLoop, while a long arithmetic body gained 27%.
+
+proc sumCallAt(inst: ptr Instruction): bool {.inline.} =
+  ## `(+ a b c ...)`: with other than two operands `+` is a call by name.
+  inst[].op == opCallNameN and inst[].depth > 2 and inst[].name == "+"
 
 proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
   if chunk.fastLoopJumps.len != chunk.instructions.len:
@@ -20245,7 +20307,7 @@ proc scanFastLoopBody(chunk: Chunk, first, last, at: int): bool {.noinline.} =
         fastRun = 0
         inc i
         continue
-      if op notin fastLoopOps:
+      if op notin fastLoopOps and not sumCallAt(addr chunk.instructions[i]):
         only = false
         if firstBad < 0: firstBad = i
         if op in fastLoopRegionUnsafeOps: nested = true
@@ -20311,6 +20373,108 @@ proc fastLoopBody(chunk: Chunk, first, last, at: int): bool {.inline.} =
       chunk.fastLoopJumps[at] != 0 and chunk.fastLoopJumps[at] != 2
 
 {.push boundChecks: off, overflowChecks: off.}
+# The procs below are out of line on purpose: expanded in `fastLoopForScope`
+# they changed its register allocation, and loops that use none of them were
+# 7% slower.
+proc fastLoopPathStore(chunk: Chunk, inst: ptr Instruction,
+                       stack: var seq[Value], sp: int): int {.noinline.} =
+  ## The new stack height after `(set p/x v)` (opSetPath) or
+  ## `(set data/child/0/field v)` (opSetStaticPath), for a store
+  ## `tryPlainFieldStore` makes; -1, with nothing changed, for any other. The
+  ## value it takes is unmanaged and is also the result.
+  if sp < 2 or stack[sp - 1].isManaged:
+    return -1
+  var base = sp - 2
+  if inst[].op == opSetStaticPath:
+    if inst[].intArg < 0 or inst[].intArg >= chunk.constants.len:
+      return -1
+    let parts = addr chunk.constants[inst[].intArg].body
+    if parts[].len == 0:
+      return -1
+    let target = tryPlainPath(stack[base],
+      parts[].toOpenArray(0, parts[].high - 1), true)
+    if target.isMissing or
+        not tryPlainFieldStore(target, parts[][parts[].high], stack[sp - 1]):
+      return -1
+  else:
+    let segments = inst[].intArg
+    base = sp - segments - 2
+    if segments < 1 or base < 0:
+      return -1
+    if segments == 1:
+      if not tryPlainFieldStore(stack[base], stack[base + 1], stack[sp - 1]):
+        return -1
+    else:
+      let target = tryPlainPath(stack[base],
+        stack.toOpenArray(base + 1, base + segments - 1))
+      if target.isMissing or
+          not tryPlainFieldStore(target, stack[sp - 2], stack[sp - 1]):
+        return -1
+  when defined(geneFastLoopTests): inc fastLoopPathStores
+  stack[base] = move stack[sp - 1]
+  for i in countdown(sp - 2, base + 1):
+    discard move stack[i]
+  base + 1
+
+proc fastLoopPathRead(chunk: Chunk, inst: ptr Instruction, scope: Scope,
+                      top: var Value): bool {.noinline.} =
+  ## opGetPath over stored children only (`data/child/0/field`).
+  if inst[].intArg < 0 or inst[].intArg >= chunk.constants.len or
+      (scope.moduleRefs != nil and scope.moduleRefs.pendingStructural != 0):
+    return false
+  let found = tryPlainPath(top, chunk.constants[inst[].intArg].body, true)
+  if found.isMissing:
+    return false
+  top = found
+  true
+
+proc fastLoopSum(chunk: Chunk, ip: int, scope: Scope, stack: var seq[Value],
+                 sp: int): bool {.noinline.} =
+  ## Run `sumCallAt` over small Ints whose total is one, leaving it in the
+  ## first operand's place; false, with nothing changed, for anything else. The
+  ## name is looked up as runLoop does, so a program's own `+` is not taken.
+  let count = chunk.instructions[ip].depth
+  if sp < count:
+    return false
+  var total = 0'i64
+  for i in sp - count ..< sp:
+    if not stack[i].isSmallInt:
+      return false
+    total = total +% stack[i].smallIntVal
+    if not fitsSmallInt(total):
+      return false
+  when dispatchCacheEnabled:
+    try:
+      let callee = scope.lookupThroughModuleRoot("+", chunk, ip)
+      if callee.kind != vkNativeFn or callee.nativeFastKind != nfkAdd:
+        return false
+    except GeneError:
+      return false                      # runLoop raises it
+    stack[sp - count] = smallIntOf(total)
+    true                                # the other operands own nothing
+  else:
+    false
+
+proc fastLoopNodeMessage(chunk: Chunk, ip: int, scope: Scope, receiver: Value,
+                         name: string): Value {.noinline.} =
+  ## The Gene function a send to an instance reaches: a message of its own
+  ## type, resolved and cached as runLoop's handler does. NIL for anything
+  ## that handler has more to do for.
+  result = NIL
+  when dispatchCacheEnabled:
+    let head {.cursor.} = receiver.borrowedNodeHead
+    if receiver.nodeConstructing or head.kind != vkType or
+        head.typeContractPending or name == "has_key?":
+      return
+    let epoch = scope.scopeDispatchEpoch()
+    result = dispatchCacheLookup(chunk, ip, head, 0'u64, epoch)
+    if result.kind == vkNil:
+      result = typeDirectMessage(head, name)
+      if result.kind != vkNil:
+        dispatchCacheFill(chunk, ip, head, 0'u64, epoch, result)
+    if result.kind != vkFunction or result.isSyntaxFn:
+      result = NIL
+
 proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
                       startIp, startSp, loopHead: int, mirrored: static bool,
                       calls: static bool, trusted: static bool,
@@ -20385,6 +20549,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     var inlineArgc = 0
     var inlineDrop = 0   # 1 when the callee sits on the stack below the arguments
     var inlineCallIp = 0
+    var inlineReads = false  # the body reads fields (`scopelessReadsFields`)
   else:
     # A loop with no call keeps the code it always had: one chunk, fixed.
     let chunk = loopChunk
@@ -20631,15 +20796,20 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           covMiss(erCallResult)
         var inlineOk = proto.nativeOp == ncoNone and
           proto.scopelessChunk != nil and argc == proto.params.len and
-          not proto.scopelessReadsFields and not proto.scopelessInDefining and
+          not proto.scopelessInDefining and
+          proto.scopelessFieldReadsOk(calleeScope, scope) and
           scanInlineLeaf(proto)
         if inlineOk and proto.scopelessNeedsIntArgs:
           # Typed parameters: the same kind sweep runLoop makes, stricter, so
           # anything it would send to the classic convention goes there.
-          inlineOk = (proto.fastBindUnaryInt or proto.fastBindPositionalInt) and
-            proto.returnKnownBareInt
-          for i in 0 ..< argc:
-            if not stack[sp - argc + i].isSmallInt: inlineOk = false
+          if proto.fastBindUnaryInt or proto.fastBindPositionalInt:
+            inlineOk = proto.returnKnownBareInt
+            for i in 0 ..< argc:
+              if not stack[sp - argc + i].isSmallInt: inlineOk = false
+          else:
+            inlineOk = proto.fastBindPositionalScalars and
+              (not proto.hasReturnType or proto.returnBoundaryRedundant) and
+              scopelessScalarArgsOk(proto, stack, sp - argc, argc)
         if not inlineOk:
           if callsRun == 0: demote = true
           covMiss(erCallEligibility)
@@ -20648,6 +20818,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         inlineArgc = argc
         inlineDrop = onStack
         inlineCallIp = ip
+        inlineReads = proto.scopelessReadsFields
         chunk = proto.scopelessChunk
         count = chunk.instructions.len
         constantCount = chunk.constants.len
@@ -20657,6 +20828,28 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         if inlineDepth == 0 or inst[].intArg < 0 or
             inlineBase + inst[].intArg >= sp:
           covMiss(erShape)
+        if inlineReads and chunk.instructions[ip + 1].op == opPushConst and
+            chunk.instructions[ip + 2].op == opApplySelectorTop:
+          # In range: a body ends in a return, which neither of these is, and
+          # `scanInlineLeaf` checked the shape. `self/n`, read without pushing the node or the path. A callable or
+          # a stream has storage rules that the frame's return applies.
+          let keyBits = plainPathKeyBits(
+            chunk.constants[chunk.instructions[ip + 1].intArg])
+          let target {.cursor.} = stack[inlineBase + inst[].intArg]
+          var bits = MISSING.bits
+          if target.isPropMap:
+            bits = target.mapEntries.valueBitsByKeyBits(keyBits, NIL.bits)
+          elif target.isNodeValue:
+            bits = target.props.valueBitsByKeyBits(keyBits, MISSING.bits)
+          if bits == MISSING.bits:
+            covMiss(erFieldRead)
+          let field {.cursor.} = cast[ptr Value](addr bits)[]
+          if field.isManaged and field.kind in
+              {vkFunction, vkProtocolMessage, vkCallableView, vkStream}:
+            covMiss(erFieldRead)
+          push ownedValueFromBits(bits)
+          ip += 3
+          continue
         push stack[inlineBase + inst[].intArg]
         inc ip
         continue
@@ -20770,6 +20963,19 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         covMiss(erUnsupportedOp)
       let receiver {.cursor.} = stack[sp - 1]
       var callee = NIL
+      when dispatchCacheEnabled and calls:
+        if receiver.kind == vkNode:
+          # The call instruction then decides whether the body can run here.
+          callee = fastLoopNodeMessage(chunk, ip, scope, receiver, inst[].name)
+          if callee.kind == vkNil:
+            if callsRun == 0: demote = true
+            covMiss(erUnsupportedOp)
+          dec sp
+          var nodeReceiver = move stack[sp]
+          push callee
+          push nodeReceiver
+          inc ip
+          continue
       when dispatchCacheEnabled:
         var recvType = NIL
         case receiver.kind
@@ -21002,6 +21208,25 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         dec sp
         discard move stack[sp]
       ip += 2
+    of opSetPath, opSetStaticPath:
+      let height = fastLoopPathStore(chunk, inst, stack, sp)
+      if height < 0:
+        covMiss(erUnsupportedOp)
+      sp = height
+      inc ip
+    of opGetPath:
+      if sp < 1:
+        covMiss(erUnderflow)
+      if not fastLoopPathRead(chunk, inst, scope, stack[sp - 1]):
+        covMiss(erFieldRead)
+      inc ip
+    of opCallNameN:
+      if not sumCallAt(inst) or not fastLoopSum(chunk, ip, scope, stack, sp):
+        covMiss(erUnsupportedOp)
+      for _ in 1 ..< inst[].depth:
+        dec sp
+        discard move stack[sp]
+      inc ip
     of opApplySelectorTop:
       # Reached only by a jump into the middle of a fused read. runLoop runs
       # the selector normally from here.

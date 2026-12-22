@@ -516,7 +516,101 @@ const inlineForPrograms = [
      (f [[1] [2 3] [4] [5 6 7] [8]])""",
 ]
 
+const storeAndMessagePrograms = [
+  # Plain stores: typed, untyped and Map targets, nested and dynamic paths.
+  """(type P ^props {^x Int ^y Any})
+(fn f [n] (let p (P ^x 0 ^y 0)) (let m {^a 0 ^in [{^v 0}]}) (let k "dyn")
+  (repeat i in n (set p/x i) (set p/y (* i 2)) (set m/a i)
+    (set m/in/0/v i) (set m/%k i))
+  [p/x p/y m/a m/in/0/v m/dyn])
+(f 20)""",
+  # A value the field refuses part-way, after earlier stores took.
+  """(type P ^props {^x Int})
+(let p (P ^x 0))
+(fn f [vs] (for v in vs (set p/x v)))
+(let got (try (f [1 2 true 4]) catch e "refused"))
+[got p/x]""",
+  # Undeclared field, immutable Map, missing parent.
+  """(type P ^props {^x Int})
+(fn f [n] (let p (P ^x 0)) (repeat i in n (set p/zz i))) (f 3)""",
+  """(fn f [n] (let m {^a {^b 1}}) (repeat i in n (set m/c/b i))) (f 3)""",
+  # Managed values and a big Int leave the loop and still arrive.
+  """(fn f [vs] (let m {^a 0}) (let seen []) 
+  (for v in vs (set m/a v) (seen .push m/a)) seen)
+(f [1 "s" 2.5 [1] nil 4611686018427387904 7])""",
+  # Messages: a store, a read, arguments, and a typed parameter.
+  """(type C ^props {^n Int}
+  (message inc [d] (set self/n (+ self/n d)))
+  (message add [d : Int] (set self/n (+ self/n d)))
+  (message value [] self/n))
+(fn f [n] (let c (C ^n 0)) (var t 0)
+  (repeat i in n (c .inc i) (c .add 1) (set t (+ t (c .value))))
+  [c/n t])
+(f 50)""",
+  # The message's own miss, after calls that wrote: never applied twice.
+  """(type C ^props {^n Any}
+  (message inc [d] (set self/n (+ self/n d))))
+(fn f [ds] (let c (C ^n 0)) (for d in ds (c .inc d)) c/n)
+[(f [1 2 0.5 3]) (f [1 4611686018427387903 1]) (f [140737488355327 1 1])]""",
+  # Two stores in one body, a store then arithmetic, a store in a branch.
+  """(type C ^props {^a Int ^b Int}
+  (message both [d] (set self/a (+ self/a d)) (set self/b (+ self/b self/a)))
+  (message then [d] (set self/a (+ self/a d)) (+ self/a d))
+  (message pick [d] (if (> d 2) (set self/a d) else (set self/b d))))
+(fn f [n] (let c (C ^a 0 ^b 0)) (var t 0)
+  (repeat i in n (c .both i) (set t (+ t (c .then i))) (c .pick i))
+  [c/a c/b t])
+(f 12)""",
+  # One site, two types and an inherited message.
+  """(type A ^props {^n Int} (message bump [d] (set self/n (+ self/n d))))
+(type B ^is A)
+(type D ^props {^n Int} (message bump [d] (set self/n (- self/n d))))
+(fn f [xs k] (repeat i in k (for x in xs (x .bump 1))))
+(let a (A ^n 0)) (let b (B ^n 0)) (let d (D ^n 0))
+(f [a b d] 10) [a/n b/n d/n]""",
+  # A missing message, and a body that fails after stores by earlier calls.
+  """(type C ^props {^n Int}) (fn f [n] (let c (C ^n 0)) (repeat i in n (c .nope i))) (f 3)""",
+  """(type C ^props {^n Int} (message put_it [v] (set self/n v)))
+(let c (C ^n 0))
+(fn f [vs] (for v in vs (c .put_it v)))
+(let got (try (f [1 2 "x" 9]) catch e "refused")) [got c/n]""",
+  # Field-reading accessors, including a field that holds a function.
+  """(fn items_of [s] s/items) (fn call_of [s] s/run)
+(fn f [n s] (var t 0) (let m {})
+  (repeat i in n (m .put "last" (items_of s)) (set t (+ t ((call_of s) i))))
+  [t m/last])
+(f 5 {^items [1 2] ^run (fn [x] (+ x 1))})""",
+  # Nested reads through Lists and Maps, present and absent.
+  """(fn f [n d] (var t 0) (repeat i in n (set t (+ t d/child/0/field))) t)
+(f 5 {^child [{^field 7}]})""",
+  """(fn f [n d] (var t []) (repeat i in n (t .push d/child/3/field)) t)
+(f 3 {^child [{^field 7}]})""",
+  # `+` of several operands: small, mixed, overflowing, and rebound.
+  """(fn f [vs] (var t 0) (for v in vs (set t (+ t v 1 2))) t)
+[(f [1 2 3]) (f [1 2.5]) (f [140737488355326 1]) (f [4611686018427387903 5])]""",
+  """(fn f [vs] (var t 0) (for v in vs (set t (+ t v 1))) t) (f [1 "a"])""",
+  """(fn f [n + ] (var t 0) (repeat i in n (set t (+ t i 1))) t)
+(f 4 (fn [a b c] (- (- a b) c)))"""]
+
 suite "fastLoop":
+  test "stores, messages and path reads match runLoop":
+    for source in storeAndMessagePrograms:
+      checkpoint source
+      check fastLoopOutcome(source, true) == fastLoopOutcome(source, false)
+
+  when defined(geneFastLoopTests):
+    test "field stores and small messages complete in fastLoop":
+      fastLoopPathStores = 0
+      check fastLoopOutcome("""(type P ^props {^x Int ^y Any})
+(fn f [n] (let p (P ^x 0 ^y 0)) (let m {^a 0 ^in [{^v 0}]})
+  (repeat i in n (set p/x i) (set p/y (+ i p/x 1)) (set m/a i) (set m/in/0/v i))
+  [p/x p/y m/a m/in/0/v])
+(f 20)""", true) == "[19 39 19 19]"
+      check fastLoopPathStores >= 80
+      fastLoopInlineCalls = 0
+      check fastLoopOutcome(storeAndMessagePrograms[5], true) == "[1275 22100]"
+      check fastLoopInlineCalls >= 150
+
   test "selected closures use the current capture and preserve arithmetic exits":
     let saved = smallIntClosuresEnabled
     try:
