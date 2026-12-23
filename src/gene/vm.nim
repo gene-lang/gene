@@ -19754,6 +19754,19 @@ when defined(macosx):
   proc stackSize(thread: pointer): csize_t {.
     importc: "pthread_get_stacksize_np", header: "<pthread.h>".}
 
+elif defined(linux):
+  # The bounds of the calling thread's stack; glibc and musl both have it.
+  type PthreadAttr {.importc: "pthread_attr_t", header: "<pthread.h>".} = object
+  {.passC: "-D_GNU_SOURCE".}
+  proc pthreadSelf(): culong {.importc: "pthread_self", header: "<pthread.h>".}
+  proc getAttr(thread: culong, attr: ptr PthreadAttr): cint {.
+    importc: "pthread_getattr_np", header: "<pthread.h>".}
+  proc getStack(attr: ptr PthreadAttr, base: ptr pointer,
+                size: ptr csize_t): cint {.
+    importc: "pthread_attr_getstack", header: "<pthread.h>".}
+  proc destroyAttr(attr: ptr PthreadAttr): cint {.
+    importc: "pthread_attr_destroy", header: "<pthread.h>".}
+
 const
   JitMinBody = 3             ## instructions; entering costs more than fewer save
   JitMissLimit = 32          ## refused entries in a row before compiling again
@@ -19782,6 +19795,15 @@ proc currentJitStackLimit(): pointer =
     when defined(macosx):
       top = cast[uint](stackTop(pthreadSelf()))
       size = uint(stackSize(pthreadSelf()))
+    elif defined(linux):
+      var attr: PthreadAttr
+      if getAttr(pthreadSelf(), addr attr) == 0:
+        var base: pointer
+        var bytes: csize_t
+        if getStack(addr attr, addr base, addr bytes) == 0:
+          size = uint(bytes)
+          top = cast[uint](base) + size
+        discard destroyAttr(addr attr)
     # Keep a quarter, at most a megabyte, for whatever the bail runs next.
     # Where the bounds are unknown, assume no more than 256 KB is left.
     jitStackLimit =
@@ -19879,12 +19901,34 @@ proc jitBuiltinCheck(scope: Scope): JitBuiltinCheck =
   result = proc (chunk: Chunk, site: int, name: string): bool =
     jitIsBuiltin(chunk, site, name, scope)
 
+proc jitMessages(scope: Scope): JitMessages =
+  result = proc (receiver: Value, name: string): JitRef =
+    # A message of the instance's own type, as `fastLoopNodeMessage` finds it.
+    # A type that can be freed is left out: its address may come to name
+    # another.
+    let head = receiver.head
+    if receiver.nodeConstructing or head.kind != vkType or
+        head.typeContractPending or head.typeIsTransient or name == "has_key?":
+      return
+    let found = typeDirectMessage(head, name)
+    if found.kind != vkFunction: return
+    var up = 0
+    let callee = jitCalleeProto(found, scope, up)
+    if callee != nil:
+      result = JitRef(kind: jrkFunction, found: true, proto: callee, up: up,
+                      value: head)
+
+proc jitEpoch(scope: Scope): uint64 {.inline.} =
+  when dispatchCacheEnabled: scope.scopeDispatchEpoch()
+  else: 0
+
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
                 start = JitStart(),
                 samples: seq[uint64] = @[]): JitOutcome {.noinline.} =
   let started = if jitReport: getMonoTime() else: MonoTime()
   result = compileJit(proto, kinds, jitResolver(scope),
-                      jitBuiltinCheck(scope), start, samples)
+                      jitBuiltinCheck(scope), jitMessages(scope), start, samples)
+  if result.code != nil: result.code.epoch = scope.jitEpoch
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -19903,6 +19947,8 @@ proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
       stderr.writeLine "jit: " & name & " stays interpreted: " & result.why
 
 proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
+  # The types it knows, and what their messages are, hold for one epoch.
+  if code.sends and code.epoch != scope.jitEpoch: return false
   for guard in code.deps:
     if guard.chunk != nil:
       if not jitIsBuiltin(guard.chunk, guard.slot, guard.name, scope):
@@ -20228,7 +20274,9 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
                 else: nil
     let made = compileJitRegion(chunk, site + 1, inst[].intArg, owner,
                                 inst[].flag and owner != nil,
-                                jitResolver(scope), jitBuiltinCheck(scope))
+                                jitResolver(scope), jitBuiltinCheck(scope),
+                                jitMessages(scope))
+    if made.code != nil: made.code.epoch = scope.jitEpoch
     if jitReport:
       let name = (if inst[].flag: "a ^^jit body (" else: "a $jit body (") & loc.sourceName & ":" & $loc.line & ")"
       if made.code != nil:

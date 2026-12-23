@@ -12044,7 +12044,7 @@ type HeapLayout* = object
   ## Where compiled code finds what it reads, in bytes from the start of a
   ## heap object, and the tags of the values it tests.
   valid*: bool             ## a List, a Map and an instance read back right
-  listItems*, mapEntries*, nodeProps*: int
+  listItems*, mapEntries*, nodeProps*, nodeHead*, nodeConstructing*: int
   tagShift*: int
   intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
 
@@ -12071,6 +12071,8 @@ proc heapLayout*(): HeapLayout =
   result.listItems = cast[int](addr l.items) - payload(list)
   result.mapEntries = cast[int](addr m.entries.data) - payload(map)
   result.nodeProps = cast[int](addr n.props.data) - payload(node)
+  result.nodeHead = cast[int](addr n.head) - payload(node)
+  result.nodeConstructing = cast[int](addr n.constructing) - payload(node)
   proc word(address: int): uint64 = cast[ptr uint64](address)[]
   let items = int(word(payload(list) + result.listItems + 8))
   result.valid = word(payload(list) + result.listItems) == 2 and

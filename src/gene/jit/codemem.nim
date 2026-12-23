@@ -32,12 +32,12 @@ proc `=destroy`*(code: CodeBlock) =
 
 proc `=copy`*(dst: var CodeBlock, src: CodeBlock) {.error.}
 
-proc newCodeBlock*(code: openArray[uint32]): CodeBlock =
+proc newCodeBlock*(code: openArray[uint8]): CodeBlock =
   ## `code`, ready to run. `base` is nil when the system does not allow it.
   when codeMemorySupported:
     if code.len == 0: return
     let page = int(sysconf(SC_PAGESIZE))
-    let bytes = code.len * sizeof(uint32)
+    let bytes = code.len
     let size = (bytes + page - 1) div page * page
     when defined(macosx):
       let base = mmap(nil, size, PROT_READ or PROT_WRITE or PROT_EXEC,

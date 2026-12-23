@@ -7,18 +7,21 @@
 ## that meets a case it cannot do exactly gives up and the interpreter runs the
 ## call again.
 ##
-## `jit/frontend` decides and infers, `jit/regalloc` and `jit/arm64` generate.
+## `jit/frontend` decides and infers, `jit/regalloc` and a backend,
+## `jit/arm64` or `jit/x64`, generate.
 ## This module ties them together; `vm` decides when to call it.
 
 import ./[gir, types]
-import ./jit/[arm64, codemem, frontend, ir]
+import ./jit/[abi, codemem, frontend, ir]
+when defined(arm64): import ./jit/arm64
+elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
-  frontend.JitBuiltinCheck, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
-  arm64.JitContext, ir.heapKinds
+  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
+  abi.JitContext, ir.heapKinds
 
 const jitSupported* =
-  defined(arm64) and codeMemorySupported and not defined(geneNoJit)
+  (defined(arm64) or defined(amd64)) and codeMemorySupported and not defined(geneNoJit)
   ## Whether this build has a backend for its machine.
 
 type
@@ -34,6 +37,8 @@ type
     deps*: seq[JitGuard]
     reads*: bool             ## compiled for the values some object held
     checksArgs*: bool        ## see `JitUnit`
+    sends*: bool
+    epoch*: uint64           ## when it sends: the dispatch epoch it is good for
     credit*: int             ## bails left before the code is dropped
     misses*: int             ## entries refused in a row, by kind or by guard
 
@@ -61,10 +66,10 @@ const
 
 when jitSupported:
   proc assemble(unit: JitUnit, code: JitCode): JitOutcome =
-    let words = generate(unit.functions)
-    if words.len == 0:
+    let bytes = generate(unit.functions)
+    if bytes.len == 0:
       return JitOutcome(why: "too large", permanent: true)
-    code.memory = newCodeBlock(words)
+    code.memory = newCodeBlock(bytes)
     if code.memory.base == nil:
       return JitOutcome(why: "no executable memory", permanent: true)
     code.entry = cast[JitEntry](code.memory.base)
@@ -72,6 +77,7 @@ when jitSupported:
     code.variables = unit.variables
     code.reads = unit.reads
     code.checksArgs = unit.checksArgs
+    code.sends = unit.sends
     code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:
       if dep.chunk != nil:
@@ -81,7 +87,7 @@ when jitSupported:
         isFunction: dep.refers.kind == jrkFunction, up: dep.refers.up,
         bits: (if dep.refers.kind == jrkFunction: dep.refers.proto.ensureJitId
                else: dep.refers.value.bits))
-    JitOutcome(code: code, bytes: words.len * 4, functions: unit.functions.len)
+    JitOutcome(code: code, bytes: bytes.len, functions: unit.functions.len)
 
 template attempt(body: untyped): JitOutcome =
   when jitSupported:
@@ -93,17 +99,19 @@ template attempt(body: untyped): JitOutcome =
 
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
                  resolve: JitResolver, isBuiltin: JitBuiltinCheck,
-                 start = JitStart(), samples: seq[uint64] = @[]): JitOutcome =
+                 messages: JitMessages, start = JitStart(), samples: seq[uint64] = @[]): JitOutcome =
   attempt:
-    assemble(buildUnit(proto, params, resolve, isBuiltin, start, samples),
+    assemble(buildUnit(proto, params, resolve, isBuiltin, messages, start, samples),
              JitCode(params: (if start.slots.len > 0: start.slots else: params),
                      start: start.ip, ranges: start.ranges))
 
 proc compileJitRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
                        whole: bool, resolve: JitResolver,
-                       isBuiltin: JitBuiltinCheck): JitOutcome =
+                       isBuiltin: JitBuiltinCheck,
+                       messages: JitMessages): JitOutcome =
   ## The instructions `first ..< stop` of `chunk`, a `$jit` body or, when
   ## `whole`, all of `owner`'s.
   attempt:
-    assemble(buildRegion(chunk, first, stop, owner, whole, resolve, isBuiltin),
+    assemble(buildRegion(chunk, first, stop, owner, whole, resolve, isBuiltin,
+                         messages),
              JitCode())

@@ -54,6 +54,10 @@ type
     ## Whether the instruction at `site` gets the builtin it seems to: the
     ## operator `name`, `$range` when that is empty, or `$size` for "$size".
 
+  JitMessages* = proc (receiver: Value, name: string): JitRef
+    ## The function a send of `name` to an instance reaches, if compiled code
+    ## can call it, and in `value` the instance's type.
+
   JitRange* = object
     ## A range a loop is running over; its stop and next value are inputs. Or a
     ## List, itself an input with the next index.
@@ -90,6 +94,7 @@ type
     deps*: seq[JitDep]
     variables*: seq[JitVariable]  ## of a region; word 1 on, in order
     reads*: bool             ## compiled for the values some object held
+    sends*: bool             ## calls messages found by a type
     checksArgs*: bool        ## the caller must check them against the
                              ## parameter types
 
@@ -115,6 +120,7 @@ type
     skRead                   ## through `keys`, one after another
     skSelect                 ## the same with `argc` keys from the stack
     skSizeFn                 ## `$size`
+    skSend                   ## receiver -> function, receiver
     skForList                ## List -> List, next index
     skPresent                ## keep the top and go to `a`, or pop a nil
     skFold                   ## an arithmetic builtin called by name
@@ -197,7 +203,8 @@ type
     isBuiltin: JitBuiltinCheck
     owner: FunctionProto     ## of the chunk a region is in, or nil
     whole: bool              ## the region is all of that function's body
-    reads: bool
+    reads, sends: bool
+    messages: JitMessages
     variables: seq[JitVariable]
     changed: bool
 
@@ -207,15 +214,14 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
-  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkRange, jkKey}
-  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkKey, jkMixed, jkNone}
+  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey}
+  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkKey, jkMixed, jkNone}
     ## Operands that are in no register.
   passableOps = {opLoadName, opLoadNativeFast,
     opCallName0, opCallName1, opCallNameN, opCallLocal0,
     opCallLocal1, opCallLocalN, opMakeList, opMakeMap,
     opApplySelector, opApplySelectorTop, opSetPath, opSetStaticPath,
-    opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
-    opPlaceSendReceiver, opNew, opForEach, opJumpIfAbsent}
+    opResolveMessage, opSend, opPlaceSendReceiver, opNew, opForEach, opJumpIfAbsent}
     ## Instructions the JIT does not compile but that may lie on a path the
     ## compiled code never takes, such as before the loop it starts at. None can
     ## give anything else hold of the activation's scope: a closure made before
@@ -464,6 +470,9 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
     if inst.op == opGetPath and not inst.flag and plainKeys(chunk, i).len > 0:
       emitOp Op(kind: skRead, keys: plainKeys(chunk, i))
       continue
+    if inst.op in {opSend, opResolveMessage} and inst.intArg == 0:
+      emitOp Op(kind: skSend, why: inst.name)
+      continue
     if inst.op in passableOps + {opGetPath, opMakeSelector}:
       emitOp Op(kind: skReject, why: chunk.activity(i))
       continue
@@ -473,7 +482,7 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
     of opNoop, opLoopLeave, opJitRegion: emitOp Op(kind: skNop)
     of opPushConst: emitOp Op(kind: skConst, value: constant(inst.intArg))
     of opLoadLocal, opLoadLocalFast, opCompareLocalsJumpIfFalse,
-       opLoadLocalField:
+       opLoadLocalField, opSendLocal:
       # The fused comparison runs as its first load; the rest follow in place.
       if around(0): emitOp d.loadAround(0, inst.intArg, inst.name)
       else: emitOp Op(kind: skLoad, a: local(inst.intArg))
@@ -582,7 +591,7 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
         binary ord(nfkSub)
       emitOp Op(kind: skCallSelf, argc: 1, tail: inst.tail and not d.region)
       if inst.op != opRecur1: jump(skJump, i + 3)
-    of opLoadOuterLocal:
+    of opLoadOuterLocal, opSendOuterLocal:
       if around(inst.depth):
         emitOp d.loadAround(inst.depth - (frames.len - 1), inst.intArg, inst.name)
       elif held(inst.depth):
@@ -759,7 +768,7 @@ proc truthOf(kind: JitKind): Truth =
   of jkBool: tkTested
   of jkNil: tkFalse
   of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode: tkTrue
-  of jkRangeFn, jkSizeFn, jkRange, jkKey, jkMixed:
+  of jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey, jkMixed:
     reject("a test of a value of more than one kind", false)
 
 proc isComparison(kind: NativeFastKind): bool =
@@ -1190,6 +1199,27 @@ proc inferOnce(b: var Builder, index: int) =
         # When the sample has nothing there the code bails: nothing follows.
         if current.kind == jkNone: falls = false
         else: st.stack.add current
+    of skSend:
+      let receiver = pop()
+      case receiver.kind
+      of jkNone: falls = false
+      of jkNode:
+        b.reads = true
+        b.sends = true
+        if receiver.sample == 0: reject("sends ." & op.why, false)
+        let found = b.messages(ownedValueFromBits(receiver.sample), op.why)
+        if found.kind != jrkFunction:
+          reject("sends ." & op.why & ", which the JIT cannot call", false)
+        st.stack.add StackKind(kind: jkFunc,
+                               proto: b.protoIndex(found.proto, found.up))
+        st.stack.add receiver
+      of jkList, jkMap:
+        # Messages of the built-in types never change.
+        if op.why == "size" and receiver.kind == jkList: push jkSizeFn
+        elif op.why == "get": push jkGetFn
+        else: reject("sends ." & op.why & " to " & inWords(receiver.kind), false)
+        st.stack.add receiver
+      else: reject("sends ." & op.why & " to " & inWords(receiver.kind), false)
     of skSizeFn:
       b.needBuiltin(op.chunk, op.a, "$size")
       push jkSizeFn
@@ -1223,6 +1253,8 @@ proc inferOnce(b: var Builder, index: int) =
       if kind in opaqueKinds: reject("its value is a function or a Str", false)
       if kind == jkMixed: reject("its value is of more than one kind", false)
       if join(fn.ret, kind): b.changed = true
+      # A function's body can end in several places.
+      if fn.ret == jkMixed: reject("its value is of more than one kind", false)
       b.handBack(index, st)
       falls = false
     of skLoadOuter: st.stack.add b.outerKind(op, b.ups[fn.proto])
@@ -1245,6 +1277,16 @@ proc inferOnce(b: var Builder, index: int) =
         b.reads = true
         push jkInt
         flow(i + 1, st)
+        continue
+      if callee.kind == jkGetFn:
+        if args.len != 2: reject "sends .get with a default"
+        if args[1].kind == jkNone: continue
+        if args[1].kind notin {jkInt, jkKey}:
+          reject("sends .get with something other than a name or an Int", false)
+        let found = b.readKind(args[0], args[1]).kind
+        if found.kind != jkNone:
+          st.stack.add found
+          flow(i + 1, st)
         continue
       if callee.kind == jkRangeFn:
         reject "has a `for` loop whose body returns, or does something else that " &
@@ -1662,6 +1704,14 @@ proc translate(b: var Builder, index: int): IrFunction =
         else: t.push(kindOf(found.value), imm(cast[int64](found.value.bits)))
     of skCallOuter, skCallSelf, skCallStack:
       let first = t.stack.len - op.argc
+      if op.kind == skCallStack and t.stack[first - 1].kind == jkGetFn:
+        let known = fn.states[i].stack
+        let key = t.stack.pop
+        let list = t.stack.pop
+        discard t.stack.pop
+        t.readPath(b, known[first], list.opnd, [known[first + 1]], [key.opnd])
+        live = t.ir.code[^1].op != irBail
+        continue
       if op.kind == skCallStack and t.stack[first - 1].kind == jkSizeFn:
         let list = t.stack.pop
         discard t.stack.pop
@@ -1707,6 +1757,19 @@ proc translate(b: var Builder, index: int): IrFunction =
       t.readPath(b, known[t.stack.len], base.opnd, keys, indexes)
       live = t.ir.code[^1].op != irBail
     of skSizeFn: t.stack.add Operand(kind: jkSizeFn)
+    of skSend:
+      let receiver = t.stack.pop
+      let known = fn.states[i].stack[^1]
+      if known.kind == jkNode:
+        let instance = ownedValueFromBits(known.sample)
+        let found = b.messages(instance, op.why)
+        t.emit IrInst(op: irCheckType, dst: -1, a: receiver.opnd,
+                      key: found.value.bits)
+        t.stack.add Operand(kind: jkFunc,
+                            proto: b.protoIndex(found.proto, found.up))
+      else:
+        t.stack.add Operand(kind: (if op.why == "size": jkSizeFn else: jkGetFn))
+      t.stack.add receiver
     of skForList: t.push(jkInt, imm(0))
     of skPresent:
       if t.stack[^1].kind == jkNil: discard t.stack.pop
@@ -1802,17 +1865,19 @@ proc finish(b: var Builder): JitUnit =
   result.deps = b.deps
   result.variables = b.variables
   result.reads = b.reads
+  result.sends = b.sends
   result.checksArgs = b.instances[0].unchecked
 
 proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
                 resolve: JitResolver, isBuiltin: JitBuiltinCheck,
-                start = JitStart(), samples: seq[uint64] = @[]): JitUnit =
+                messages: JitMessages, start = JitStart(),
+                samples: seq[uint64] = @[]): JitUnit =
   ## `proto`, and every function it reaches, for arguments of these kinds; the
   ## first function is the entry. With `start.slots`, that entry is the loop
   ## header `start.ip` and `params` is ignored. Raises `JitReject`.
   atChunk = nil
   defer: atChunk = nil
-  var b = Builder(resolve: resolve, isBuiltin: isBuiltin)
+  var b = Builder(resolve: resolve, isBuiltin: isBuiltin, messages: messages)
   if start.slots.len > 0:
     if start.slots.len != proto.localNames.len: reject "locals out of step"
     discard b.instanceFor(b.protoIndex(proto, 0), start.slots, start)
@@ -1829,14 +1894,14 @@ proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
 
 proc buildRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
                   whole: bool, resolve: JitResolver,
-                  isBuiltin: JitBuiltinCheck): JitUnit =
+                  isBuiltin: JitBuiltinCheck, messages: JitMessages): JitUnit =
   ## The instructions `first ..< stop` of `chunk`, which leave one value, and
   ## every function they reach. `owner` is the function `chunk` is the body of,
   ## if it is one, and `whole` says that the instructions are all of it. Raises `JitReject`.
   atChunk = nil
   defer: atChunk = nil
-  var b = Builder(resolve: resolve, isBuiltin: isBuiltin, owner: owner,
-                  whole: whole)
+  var b = Builder(resolve: resolve, isBuiltin: isBuiltin, messages: messages,
+                  owner: owner, whole: whole)
   let decoded = decodeRegion(chunk, first, stop, (if whole: owner else: nil),
                              resolve, b.variables)
   b.addRegion(decoded)

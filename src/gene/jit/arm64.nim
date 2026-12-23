@@ -7,19 +7,9 @@
 ## stack pointer the entry saved and returns 1, dropping every frame between.
 
 import ../types
-import ./[ir, regalloc]
+import ./[abi, ir, regalloc]
 
 type
-  JitContext* = object
-    savedSp*: pointer        ## written by the entry, read by a bail
-    stackLimit*: pointer
-    inputs*: pointer         ## the arguments, written by the entry
-
-  JitEntry* = proc (args: ptr UncheckedArray[uint64],
-                    context: ptr JitContext): int64 {.cdecl, gcsafe, raises: [].}
-    ## Reads one word per parameter and writes the result word over the first.
-    ## Returns 0, or 1 when the code bailed and `args` still holds the arguments.
-
   Asm = object
     code: seq[uint32]
     fixups: seq[tuple[at, label: int]]
@@ -396,6 +386,16 @@ proc readItem(a: var Asm, s: FnState, inst: IrInst) =
   a.put 0xF8607800'u32 or 3'u32 shl 16 or 2'u32 shl 5 or uint32(d) # ldr d,[x2,x3,lsl 3]
   a.finish(s, inst.dst, d)
 
+proc checkType(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(5, 0, layout.nodeHead)
+  a.loadImm(4, cast[int64](inst.key))
+  a.rrr(0xEB00001F'u32, 0, 5, 4)
+  a.jumpIf(ccNe, s.bailLabel)
+  # An instance still under construction takes no messages.
+  a.put 0x39400000'u32 or uint32(layout.nodeConstructing) shl 10 or 5'u32 # ldrb
+  a.jumpZero(5, s.bailLabel, zero = false)
+
 proc unbox(a: var Asm, s: FnState, inst: IrInst) =
   let n = a.intIn(s, inst.a, Scratch0)
   case inst.op
@@ -516,6 +516,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.finish(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
     of irField, irNoField: a.readField(s, inst)
+    of irCheckType: a.checkType(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
       a.unbox(s, inst)
     of irBail: a.jump(s.bailLabel)
@@ -628,7 +629,7 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
   a.loadImm(0, 1)
   a.jump(leave)
 
-proc generate*(functions: openArray[IrFunction]): seq[uint32] =
+proc generate*(functions: openArray[IrFunction]): seq[uint8] =
   ## Position-independent code whose first instruction is the entry to
   ## `functions[0]`. Empty when a function is too large to encode.
   var a: Asm
@@ -639,4 +640,5 @@ proc generate*(functions: openArray[IrFunction]): seq[uint32] =
   for i in 0 ..< functions.len:
     if not a.emitFunction(functions, i, entries, bail): return @[]
   if not a.resolve: return @[]
-  a.code
+  result.setLen a.code.len * 4
+  copyMem(addr result[0], addr a.code[0], result.len)

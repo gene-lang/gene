@@ -217,18 +217,19 @@ named logger, never configure routes.
 
 ## The JIT
 
-On 64-bit Arm macOS and Linux, `gene` compiles hot numeric functions to machine
-code while the program runs. Nothing in the source asks for it, and a compiled
-function gives the same results and errors as an interpreted one. Other
-platforms interpret everything.
+On macOS and Linux, on 64-bit Arm and x86-64 processors, `gene` compiles hot
+functions to machine code while the program runs. Nothing in the source asks for
+it, and a compiled function gives the same results and errors as an interpreted
+one. Other platforms interpret everything.
 
 A function is compiled when its only effect is its result: arithmetic,
 comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
 `$range`, `break`, `continue`, local variables, and calls to other such
 functions. It works on `Int`, `Float`, `Bool`, and `nil`, and it can read them
 out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
-One that makes or changes a List, a Map, or an instance, uses a string, sends a
-message, or assigns an outer variable stays interpreted.
+It can send messages to instances whose bodies are of the same kind. A function
+that makes or changes a List, a Map, or an instance, uses a string, or assigns an
+outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is

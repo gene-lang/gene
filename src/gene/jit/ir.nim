@@ -25,7 +25,7 @@ type
     ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
     ## loop, never results.
     jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode,
-    jkFunc, jkRangeFn, jkSizeFn, jkRange, jkKey, jkMixed
+    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1), nil (0) and heap values (their bits)
@@ -56,6 +56,7 @@ type
     irItem         ## dst = item b of the List a; bails out of range
     irField        ## dst = entry `key` of a, a Map or an instance; bails if absent
     irNoField      ## bails if a has an entry `key`
+    irCheckType    ## bails unless a, an instance, is of the type `key`
     irUnboxInt, irUnboxFloat, irUnboxBool
     irUnboxNil     ## only checks a
     irUnboxHeap    ## dst = a, of the kind `heap`

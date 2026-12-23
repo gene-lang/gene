@@ -94,8 +94,10 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
     inc g.fresh
     case kind
     of kInt:
-      case g.r.rand(8)
+      case g.r.rand(10)
       of 0: return "d/p/x"
+      of 9: return "(d/p .sum " & sub(kInt) & ")"
+      of 10: return "(+ (d/ints .get 0) (d/ints .size))"
       of 1: return "d/ints/" & $g.r.rand(-2 .. 2)
       of 2: return "($size d/ints)"
       of 3: return "($size d/grid/0)"
@@ -105,7 +107,7 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       of 7: return "(do (var sum" & n & " 0) (for item" & n & " in d/ints (set sum" & n & " (+ sum" & n & " item" & n & "))) (// sum" & n & " 1000003))"
       else: return "(do (var sum" & n & " 0) (for line" & n & " in d/grid (for item" & n & " in line" & n & " (if (> item" & n & " 5) (break)) (set sum" & n & " (+ sum" & n & " item" & n & ")))) sum" & n & ")"
     of kFloat:
-      return g.r.sample(["d/p/y", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)"])
+      return g.r.sample(["d/p/y", "(d/p .scaled)", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)"])
     of kBool:
       return g.r.sample(["d/flags/0", "(! d/flags/-1)", "(== d/p nil)",
         "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)"])
@@ -212,7 +214,7 @@ proc function(g: var Gen, name: string, wide: bool): string =
   var params: seq[Kind]
   let typed = g.r.rand(1) == 0
   var header = ""
-  for i in 0 ..< g.r.rand(1 .. 4):
+  for i in 0 ..< (if g.r.rand(4) == 0: g.r.rand(5 .. 7) else: g.r.rand(1 .. 4)):
     let kind = g.r.sample([kInt, kInt, kFloat, kBool])
     params.add kind
     header.add " p" & $i
@@ -249,7 +251,8 @@ proc program(seed: int): string =
   var g = Gen(r: initRand(seed), marks: seed mod 2 == 0,
               data: seed mod 3 == 0)
   if g.data:
-    result.add "(type P ^props {^x Int ^y Float}) (type Q ^props {^x Int ^y Float ^z Int})\n"
+    result.add "(type P ^props {^x Int ^y Float} (message sum [k] (+ (* self/x k) 1)) (message scaled [] (* self/y self/x))) " &
+      "(type Q ^props {^x Int ^y Float ^z Int} (message sum [k] (- self/x k)) (message scaled [] self/y))\n"
   let count = g.r.rand(1 .. 3)
   for i in 0 ..< count: result.add g.function("f" & $i, g.r.rand(5) == 0)
   let target = g.helpers[^1]
@@ -279,6 +282,18 @@ const programs = [
   "(fn f [a b] (repeat i in 1 nil) (/ a b)) (f 1 0)",
   "(fn f [a b] (repeat i in 1 nil) (/ a b)) (f 1.0 0.0)",
   "(fn f [a b] (repeat i in 1 nil) (// a b)) (f 1 0)",
+  # More arguments than a machine has registers for, through calls, tail calls
+  # and recursion, with some of them in memory on both sides.
+  "(fn f [a b c d e g h i] (if (== a 0) (+ (* b 2) (* c 3) (* d 5) (* e 7) (* g 11) (* h 13) (* i 17)) else (f (- a 1) i b c d e g h))) [(f 0 1 2 3 4 5 6 7) (f 9 1 2 3 4 5 6 7) (f 100000 1 2 3 4 5 6 7)]",
+  "(fn f [a b c d e g h i] (if (< a 1.0) (+ (* b 2.0) (* c 3.0) (* d 5.0) (* e 7.0) (* g 11.0) (* h 13.0) (* i 17.0)) else (f (- a 1.0) i b c d e g h))) [(f 0.0 1.5 2.5 3.5 4.5 5.5 6.5 7.5) (f 9.0 1.5 2.5 3.5 4.5 5.5 6.5 7.5)]",
+  "(fn g [a b c d e f h i] (- (+ (* a 2) (* b 3) (* c 5) (* d 7)) (+ (* e 11) (* f 13) (* h 17) (* i 19)))) (fn f [n] (var t 0) (repeat i in n (set t (// (+ t (g i t (+ i 1) (- t 1) (* i 2) (+ t i) 7 (g t i 1 2 3 4 5 6))) 1000003))) t) [(f 3) (f 60)]",
+  "(fn g [a b c d e f h] (+ a (* b 2.0) c (* d 3.0) e (* f 4.0) h)) (fn r [n] (if (< n 2) 1 else (+ (r (- n 1)) (r (- n 2)) (g n 0.5 n 1.5 n 2.5 n)))) (r 12)",
+  # A divisor of -1 found at run time, and the one quotient past 64 bits.
+  "(fn f [a b] (repeat i in 1 nil) [(/ a b)]) (fn q [a b] (repeat i in 1 nil) (/ a b)) (fn m [a b] (repeat i in 1 nil) (// a b)) [(q 7 -1) (m 7 -1) (q -140737488355328 -1) (m -7 3) (m 7 -3) (q 0 -5) (m 0 -1)]",
+  "(fn q [n k] (var a -1) (repeat i in n (set a (* a 2))) (+ (/ a k) 0)) (fn m [n k] (var a -1) (repeat i in n (set a (* a 2))) (// a k)) [(q 63 -1) (m 63 -1) (q 62 -1) (q 63 1) (m 63 1) (m 63 3)]",
+  # NaN on either side of every comparison, tested and as a value.
+  "(fn nan [] (- (* 1e300 1e300) (* 1e300 1e300))) (fn f [x] (let n (- (* x x) (* x x))) (var t 0) (repeat i in 1 (if (< n x) (set t (+ t 1))) (if (> n x) (set t (+ t 2))) (if (<= n x) (set t (+ t 4))) (if (>= n x) (set t (+ t 8))) (if (== n x) (set t (+ t 16))) (if (!= n x) (set t (+ t 32))) (if (== n n) (set t (+ t 64))) (if (! (< x n)) (set t (+ t 128))) (if (! (>= n x)) (set t (+ t 256)))) t) [(f 1e200) (f 1.0)]",
+  "(fn f [x k] (let n (- (* x x) (* x x))) (repeat i in 1 nil) (if (== k 0) (< n x) else (if (== k 1) (>= n x) else (if (== k 2) (== n x) else (if (== k 3) (!= n x) else (<= x n)))))) [(f 1e200 0) (f 1e200 1) (f 1e200 2) (f 1e200 3) (f 1e200 4) (f 1.0 0) (f 1.0 1) (f 1.0 2) (f 1.0 3) (f 1.0 4)]",
   # Tail calls run in constant space; other recursion may leave for the heap.
   "(fn f [n acc] (if (== n 0) acc else (f (- n 1) (+ acc n)))) (f 1000000 0)",
   "(fn f [n] (if (== n 0) 0 else (+ 1 (f (- n 1))))) [(f 10) (f 300000) (f 10)]",
@@ -416,6 +431,8 @@ const markedPrograms = [
   "(fn ^^jit f [n ^k = 1] : Int (* n 1.5)) (f 3)",
   "(fn ^^jit f [n] : Float ^errors [] (if (> n 3) (return 1.0)) 2.0) [(f 1) (f 5)]",
   # Assigning a variable outside, which only the body's own compile can do.
+  "(fn ^^jit f [n ^k = 1] (if (> n 3) (return 1.5)) k) [(f 1) (f 9) (f 1 ^k 2)]",
+  "(fn ^^jit f [n ^k = 1] (if (> n 3) (return)) k) [(f 1) (f 9)]",
   "(var t 0) (fn ^^jit f [n] (set t (+ t n)) (if (> t 5) (return 0)) t) [(f 2) (f 3) (f 4) t]",
   # What does not compile runs as it did, tail calls and effects included.
   "(let log []) (fn ^^jit f [n] (log .push n) (if (== n 0) log else (f (- n 1)))) (f 5)",
@@ -426,6 +443,26 @@ const markedPrograms = [
   "(fn ^^jit f [n] ($jit (+ n 1))) [(f 1) (f 2)]",
   "(fn ^^jit f []) (f)",
   "(fn ^jit false f [n] n) (f 1)"]
+
+const sendPrograms = [
+  "(type P ^props {^x Int} (message norm [] (* self/x 2)) (message add [a b] (+ self/x a b)) (message both [o] (+ (self .norm) (o .add 1 2)))) (fn ^^jit f [ps] (var t 0) (for p in ps (set t (+ t (p .norm) (p .add t 1) (p .both p)))) t) [(f [(P ^x 1) (P ^x 2)]) (f [])]",
+  # Two types at one place, by turns, and a type that inherits.
+  "(type A ^props {^n Int} (message v [] self/n)) (type B : A) (type C ^props {^n Int} (message v [] (- self/n))) (fn ^^jit f [xs] (var t 0) (for x in xs (set t (+ (* t 3) (x .v)))) t) (let a (A ^n 1)) (let b (B ^n 2)) (let c (C ^n 3)) [(f [a a]) (f [a b c]) (f [c c]) (f [b b]) (f [a c]) (f [c a])]",
+  "(type T ^props {^l Any ^r Any ^v Int} (message sum [] (+ self/v (if self/l (self/l .sum) else 0) (if self/r (self/r .sum) else 0)))) (let leaf (T ^l nil ^r nil ^v 1)) (let t (T ^l (T ^l leaf ^r leaf ^v 2) ^r (T ^l leaf ^r leaf ^v 3) ^v 4)) (var out []) (repeat i in 600 (t .sum)) (out .push (t .sum)) (out .push (leaf .sum)) out",
+  "(type P ^props {^x Int} (message down [n] (if (== n 0) self/x else (self .down (- n 1))))) ((P ^x 7) .down 5000)",
+  # Not there, not callable, raising, writing.
+  "(type P ^props {^x Int}) (fn ^^jit f [p] (p .nope)) [(try (f (P ^x 1)) catch Throwable \"failed\")]",
+  "(type P ^props {^x Int} (message inc [] (set self/x (+ self/x 1)))) (fn ^^jit f [p] (p .inc) (p .inc)) (let p (P ^x 1)) [(f p) p/x]",
+  "(type P ^props {^x Int} (message div [n] (/ 10 n))) (fn ^^jit f [p n] (p .div n)) [(f (P ^x 1) 2) (try (f (P ^x 1) 0) catch Throwable \"failed\")]",
+  "(type P ^props {^x Int} (message twice [n : Int] : Int (* n 2))) (fn ^^jit f [p n] (p .twice n)) [(f (P ^x 1) 2) (try (f (P ^x 1) 2.5) catch Throwable \"failed\")]",
+  "(type P ^props {^x Int} (message opt [n = 5] (* n self/x))) (fn ^^jit f [p] (+ (p .opt) (p .opt 1))) (f (P ^x 3))",
+  # A type of the same name later on, and one made in a function.
+  "(fn make [k] (type L ^props {^x Int} (message v [] (* self/x 10))) (L ^x k)) (fn ^^jit f [o] (o .v)) (var out []) (repeat i in 30 (out .push (f (make i)))) out",
+  # A type defined after the code that sends was compiled.
+  "(type A ^props {^n Int} (message v [] self/n)) (fn ^^jit f [x] (x .v)) (let a (f (A ^n 1))) (type D ^props {^n Int} (message v [] (* self/n 100))) (protocol Q (message q [])) (impl Q for A (message q [] 5)) [a (f (D ^n 2)) (f (A ^n 3)) (f (D ^n 4))]",
+  # The built-in types' messages.
+  "(fn ^^jit f [xs i] (+ (xs .size) (?? (xs .get i) 100))) [(f [1 2 3] 0) (f [1 2 3] 2) (f [1 2 3] 3) (try (f [1 2 3] -1) catch Throwable \"failed\") (try (f [1 2 3] -9) catch Throwable \"failed\")]",
+  "(fn ^^jit f [m] (+ (m .get \"a\") (?? (m .get \"b\") 5))) [(f {^a 1}) (f {^b 2 ^a 3}) (try (f {^b 1}) catch Throwable \"failed\")]"]
 
 const readPrograms = [
   # Fields of instances and Maps, and items, by constant and computed keys.
@@ -482,6 +519,9 @@ suite "JIT":
 
   test "reads of Lists, Maps and instances agree":
     for source in readPrograms: check agrees(source)
+
+  test "message sends agree":
+    for source in sendPrograms: check agrees(source)
 
   test "a $jit body is what it would be without the mark":
     for source in regionPrograms:
