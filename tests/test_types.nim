@@ -1929,6 +1929,26 @@ suite "types — function boundaries":
     ck "(let a::b 4) a::b", "4"
     ck "(macro m [p:q] `%($to_str q)) (m A:b)", "\"b\""
 
+  test "a parameter that is not a name is rejected":
+    for (source, expected) in [
+        ("(fn f [[a b]] a)", "got [a b]; name the parameter and destructure it in the body: (let [a b] name)"),
+        ("(fn [x [a b]] a)", "got [a b]"),
+        ("(fn f [[a b] = [1 2]] a)", "got [a b]"),
+        ("(fn f [{^k v}] v)", "(let {^k v} name)"),
+        ("(fn f [(x : Int)] x)", "write 'x : Int' without parentheses"),
+        ("(fn f [3] 1)", "parameter must be a name, got 3"),
+        ("(fn f [nil] 1)", "parameter must be a name, got nil"),
+        ("(fn f! [[a b]] a)", "got [a b]"),
+        ("(type T (ctor [[a b]] nil))", "got [a b]"),
+        ("(type T (message m [[a b]] nil))", "got [a b]")]:
+      var message = ""
+      try: discard compileSource(source)
+      except GeneError as error: message = error.msg
+      checkpoint source & " => " & message
+      check expected in message
+    ck "(fn f [pair] (let [a b] pair) (+ a b)) (f [1 2])", "3"
+    ck "(macro m [[a b]] `(+ %a %b)) (m [1 2])", "3"
+
   test "named parameter annotations are checked":
     ck "(fn label [^name : Str] name) (label ^name \"Ada\")", "\"Ada\""
     ck "(try (fn label [^name : Str] name) (label ^name 3) " &

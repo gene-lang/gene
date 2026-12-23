@@ -2033,6 +2033,20 @@ proc rejectGluedAnnotation(items: openArray[Value], index: int) =
     if index + 1 < items.len: items[index + 1] else: NIL)
   if problem.len > 0: raise newException(GeneError, problem)
 
+proc rejectParameterPattern(form: Value) =
+  ## A fn, message, ctor, or fexpr parameter is a name; only macro parameters
+  ## and `let` take patterns.
+  let hint =
+    if form.kind in {vkList, vkMap}:
+      "; name the parameter and destructure it in the body: (let " &
+        form.print() & " name)"
+    elif form.isTypedPattern and form.body.len == 2:
+      "; write '" & form.head.symVal & " : " & form.body[1].print() &
+        "' without parentheses"
+    else: ""
+  raise newException(GeneError,
+    "parameter must be a name, got " & form.print() & hint)
+
 proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
   ## Extract positional and named parameter bindings from an `[a, ^name:local]`
   ## vector. `^name` appears as `^` followed by `name` (or `(msg name local)`
@@ -2048,7 +2062,7 @@ proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
     if s notin [":", "=", "^", "^^"]: rejectGluedAnnotation(items, i)
     case s
     of "":
-      inc i
+      rejectParameterPattern(items[i])
     of "^", "^^":
       if sawRest:
         raise newException(GeneError, "named parameter cannot follow a rest parameter")

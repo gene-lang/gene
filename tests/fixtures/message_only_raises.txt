@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 414	src/gene/compiler.nim
+# 415	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -336,6 +336,7 @@ src/gene/compiler.nim	parameter cannot follow a rest parameter
 src/gene/compiler.nim	parameter cannot follow a rest parameter
 src/gene/compiler.nim	parameter cannot follow a rest parameter
 src/gene/compiler.nim	parameter default requires a value
+src/gene/compiler.nim	parameter must be a name, got 
 src/gene/compiler.nim	parameter requires a name
 src/gene/compiler.nim	parameter requires a name
 src/gene/compiler.nim	path message segment requires a name
