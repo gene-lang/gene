@@ -16,7 +16,7 @@ type
     labels: seq[int]          ## label -> code index, or -1
 
 const
-  MaxRegArgs* = 8
+  MaxRegArgs = 8
   Scratch0 = 16
   Scratch1 = 17
   FScratch0 = 30

@@ -97,7 +97,6 @@ proc intervals(fn: IrFunction): seq[Interval] =
   template touch(r: VReg, at: int) =
     all[r].first = min(all[r].first, at)
     all[r].last = max(all[r].last, at)
-  for r in fn.params: touch(r, -1)
   for i, inst in fn.code:
     for r in inst.uses:
       touch(r, i)
@@ -111,6 +110,9 @@ proc intervals(fn: IrFunction): seq[Interval] =
       if liveIn[b].has(VReg(r)): touch(VReg(r), starts[b])
       # Live out of the block: also taken where the next one starts.
       if liveOut[b].has(VReg(r)): touch(VReg(r), stop)
+  # A parameter nothing touches gets no home: the backends drop it.
+  for r in fn.params:
+    if all[r].last >= 0: touch(r, -1)
   for i, inst in fn.code:
     if inst.op == irCall:
       for interval in all.mitems:

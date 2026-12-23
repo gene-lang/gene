@@ -15,7 +15,11 @@ type
 when codeMemorySupported:
   import std/posix
 
-  when defined(macosx):
+  const appleSilicon = defined(macosx) and defined(arm64)
+    ## Where a page may be writable and executable at once, and each thread
+    ## has one of the two at a time. On an Intel Mac that switch does nothing.
+
+  when appleSilicon:
     const MAP_JIT = cint(0x0800)
     proc jitWriteProtect(enabled: cint) {.
       importc: "pthread_jit_write_protect_np", header: "<pthread.h>".}
@@ -39,7 +43,7 @@ proc newCodeBlock*(code: openArray[uint8]): CodeBlock =
     let page = int(sysconf(SC_PAGESIZE))
     let bytes = code.len
     let size = (bytes + page - 1) div page * page
-    when defined(macosx):
+    when appleSilicon:
       let base = mmap(nil, size, PROT_READ or PROT_WRITE or PROT_EXEC,
                       MAP_PRIVATE or MAP_ANONYMOUS or MAP_JIT, -1, 0)
       if base == MAP_FAILED: return

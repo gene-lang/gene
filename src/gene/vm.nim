@@ -19804,6 +19804,8 @@ proc currentJitStackLimit(): pointer =
           size = uint(bytes)
           top = cast[uint](base) + size
         discard destroyAttr(addr attr)
+    # An unlimited stack is not one to fill.
+    size = min(size, 64 * 1024 * 1024)
     # Keep a quarter, at most a megabyte, for whatever the bail runs next.
     # Where the bounds are unknown, assume no more than 256 KB is left.
     jitStackLimit =
@@ -19874,7 +19876,18 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
     else:
       found.kind == vkNativeFn and found.nativeCallImpl == biRange
   else:
-    false
+    # The same lookups as the interpreter makes in this build, uncached.
+    try:
+      if name.len > 0 and name[0] != '$':
+        let held = scope.lookup(name)
+        return held.kind == vkNativeFn and held.nativeFastKind != nfkNone and
+          held.nativeFastKind == classifyNativeFastKind(name)
+      let found = applySelector(chunk.constants[chunk.instructions[site].intArg],
+        materializedModuleRefValue(scope, scope.lookup("gene")), scope)
+      found.kind == vkNativeFn and found.nativeCallImpl ==
+        (if name == "$size": biListSize else: biRange)
+    except GeneError:
+      false
 
 proc jitResolver(scope: Scope): JitResolver =
   result = proc (depth, slot: int): JitRef =
@@ -19906,6 +19919,8 @@ proc jitMessages(scope: Scope): JitMessages =
     # A message of the instance's own type, as `fastLoopNodeMessage` finds it.
     # A type that can be freed is left out: its address may come to name
     # another.
+    # Without the dispatch epoch nothing says how long an answer holds.
+    when not dispatchCacheEnabled: return
     let head = receiver.head
     if receiver.nodeConstructing or head.kind != vkType or
         head.typeContractPending or head.typeIsTransient or name == "has_key?":
@@ -20076,6 +20091,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   var context = JitContext(stackLimit: currentJitStackLimit())
   if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
                 addr context) != 0:
+    if not shared: proto.jit.gaveUp = true
     # Running the call twice is only worth it when it is rare.
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0 and not shared:
       if code.reads and proto.jit.tries < JitMaxTries:
@@ -20234,11 +20250,20 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   let shared = chunk.spawnPublished
   if inst[].depth >= chunk.jitRegions.len:
     if shared:
+      if inst[].flag and chunk.owner != nil and
+          chunk.owner.jit.phase == jpReady:
+        return false                     # compiled as a whole
       warnJitRegion(chunk, site,
         "it was shared with a worker before it was compiled")
       return false
     chunk.jitRegions.setLen(inst[].depth + 1)
   let region = addr chunk.jitRegions[inst[].depth]
+  if inst[].flag and not shared and chunk.owner != nil and
+      chunk.owner.jit.gaveUp:
+    # The call as a whole was compiled, and has just met something it could not
+    # do. Its body would meet the same.
+    chunk.owner.jit.gaveUp = false
+    return false
   if region[].never: return false
   proc kindNow(scope: Scope, known: JitVariable): JitKind {.inline.} =
     let held = jitOuterSlot(scope, known.depth, known.slot)
@@ -20340,7 +20365,9 @@ proc jitLoopFuel(chunk: Chunk): int {.inline.} =
   ## How many iterations a loop of `chunk` may run before the JIT should look
   ## at it.
   let owner {.cursor.} = chunk.owner
-  if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever: high(int)
+  # A loop in a block with a scope of its own cannot be entered (tryJitLoop).
+  if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever or
+      owner.chunk != chunk: high(int)
   else: max(1, int(jitHotWork - owner.jit.heat))
 
 when defined(geneFastLoopTests):
@@ -21544,8 +21571,11 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             covMiss(erShape)
         let selector {.cursor.} = chunk.constants[index]
         var value: Value
-        if not tryLoadStdlibMemberFast(chunk, ip, inst[].depth, selector,
-            scope, value):
+        when dispatchCacheEnabled:
+          if not tryLoadStdlibMemberFast(chunk, ip, inst[].depth, selector,
+              scope, value):
+            covMiss(erUnsupportedOp)
+        else:
           covMiss(erUnsupportedOp)
         push value
         inc ip
@@ -27496,7 +27526,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           ip = inst[].intArg
           if backward and jitEnabled:
             let owner {.cursor.} = chunk.owner
-            if owner != nil and owner.jit.loopPhase != jpNever:
+            if owner != nil and owner.jit.loopPhase != jpNever and
+                owner.chunk == chunk:
               if owner.jit.heat < jitHotWork:
                 inc owner.jit.heat
               elif evalBudget == nil and

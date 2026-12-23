@@ -97,6 +97,8 @@ type
     sends*: bool             ## calls messages found by a type
     checksArgs*: bool        ## the caller must check them against the
                              ## parameter types
+    keys*: seq[Value]        ## names the code compares against by address: it
+                             ## holds them, as the intern table does not
 
   JitStart* = object
     ## Where compiled code takes over a running activation.
@@ -152,6 +154,7 @@ type
     reached: bool
     stack: seq[StackKind]
     surely, maybe: uint64    ## slots defined on every, on some path to here
+    typed: uint64            ## slots whose type was declared on every path to here
 
   Instance = object
     ## One function for one combination of parameter kinds.
@@ -206,6 +209,7 @@ type
     reads, sends: bool
     messages: JitMessages
     variables: seq[JitVariable]
+    keys: seq[Value]
     changed: bool
 
 const
@@ -1037,6 +1041,9 @@ proc handBack(b: var Builder, index: int, st: State) =
         reject "defines " & spoken(known.name) & " on some paths only"
       known.output = jkNone
       continue
+    if known.declares.kind != vkNil and (st.typed and bit) == 0:
+      # The type would bind the variable even where that path was not taken.
+      reject "declares the type of " & spoken(known.name) & " on some paths only"
     let kind = fn.slotKinds[known.home]
     if kind == jkMixed:
       reject(spoken(known.name) & " holds values of more than one kind", false)
@@ -1082,7 +1089,9 @@ proc inferOnce(b: var Builder, index: int) =
               changed = true
         let surely = old.surely and st.surely
         let maybe = old.maybe or st.maybe
-        if surely != old.surely or maybe != old.maybe:
+        let typed = old.typed and st.typed
+        if surely != old.surely or maybe != old.maybe or typed != old.typed:
+          old.typed = typed
           old.surely = surely
           old.maybe = maybe
           changed = true
@@ -1096,6 +1105,9 @@ proc inferOnce(b: var Builder, index: int) =
     template pop(): StackKind =
       (if st.stack.len == 0: reject "an operand stack underflow"
        else: st.stack.pop)
+    template top(): StackKind =
+      (if st.stack.len == 0: reject "an operand stack underflow"
+       else: st.stack[^1])
     template push(k: JitKind) = st.stack.add StackKind(kind: k)
     if st.stack.len > MaxStack: reject "a deep operand stack"
     let bit = if op.kind in {skLoad, skDefine, skRedefine, skSet}:
@@ -1117,10 +1129,21 @@ proc inferOnce(b: var Builder, index: int) =
       for slot in op.a ..< op.a + op.b:
         st.surely = st.surely and not (1'u64 shl slot)
         st.maybe = st.maybe and not (1'u64 shl slot)
+        st.typed = st.typed and not (1'u64 shl slot)
     of skLoopEnter: fn.loopDepth[op.b] = st.stack.len
     of skConst:
       if op.value.kind == vkString and op.value.isInternedStr:
         st.stack.add keyKind(op.value)     # good for a name in a path
+      elif op.value.kind == vkString and i > 0 and
+          fn.ops[i - 1].kind == skSend and fn.ops[i - 1].why == "get" and
+          i + 1 < fn.ops.len and fn.ops[i + 1].kind == skCallStack and
+          fn.ops[i + 1].argc == 2:
+        # `(m .get "a")`: a Map has its names interned, so this one is found by
+        # address too, for as long as something holds it.
+        let key = internStrValue(op.value)
+        b.keys.add key
+        fn.ops[i].value = key
+        st.stack.add keyKind(key)
       else:
         let kind = kindOf(op.value)
         if kind == jkMixed: reject("uses " & inWords(op.value))
@@ -1172,7 +1195,7 @@ proc inferOnce(b: var Builder, index: int) =
       if truth in {tkTested, tkFalse}: flow(op.a, st)
       falls = truth in {tkTested, tkTrue}
     of skAnd, skOr:
-      let truth = truthOf(st.stack[^1].kind)
+      let truth = truthOf(top().kind)
       let keeps = if op.kind == skAnd: tkFalse else: tkTrue
       if truth in {tkTested, keeps}: flow(op.a, st)
       falls = truth != tkUnknown and truth != keeps
@@ -1224,14 +1247,14 @@ proc inferOnce(b: var Builder, index: int) =
       b.needBuiltin(op.chunk, op.a, "$size")
       push jkSizeFn
     of skForList:
-      let over = st.stack[^1].kind
+      let over = top().kind
       if over == jkNone: falls = false
       elif over != jkList:
         reject("loops over " & inWords(over) & "; only a List or a plain " &
                "$range will do", false)
       else: push jkInt
     of skPresent:
-      let kind = st.stack[^1].kind
+      let kind = top().kind
       if kind == jkMixed or kind in opaqueKinds:
         reject("?? on a value of more than one kind", false)
       if kind notin {jkNone, jkNil}: flow(op.a, st)
@@ -1336,6 +1359,7 @@ proc inferOnce(b: var Builder, index: int) =
       if wanted != jkNone and st.stack[^1].kind notin {jkNone, wanted}:
         reject("a value that does not match its declared type", false)
     of skDeclare:
+      st.typed = st.typed or (1'u64 shl op.a)
       let wanted = annotationKind(op.value)
       if wanted == jkMixed: reject "a local's type the JIT does not know"
       if wanted != jkNone:
@@ -1838,7 +1862,9 @@ proc translate(b: var Builder, index: int): IrFunction =
       t.settleAll
       t.emit IrInst(op: irJmp, target: t.labels[op.a])
       live = false
-  # The constants, ahead of everything. A self tail call re-enters above them.
+  # The constants, ahead of everything. A self tail call re-enters above them:
+  # the register allocator does not see that edge, so a constant's register may
+  # hold something else by the time of the call.
   var constants: seq[IrInst]
   for known in t.floats:
     constants.add IrInst(op: irFConst, dst: known.reg,
@@ -1866,6 +1892,7 @@ proc finish(b: var Builder): JitUnit =
   result.variables = b.variables
   result.reads = b.reads
   result.sends = b.sends
+  result.keys = b.keys
   result.checksArgs = b.instances[0].unchecked
 
 proc buildUnit*(proto: FunctionProto, params: seq[JitKind],

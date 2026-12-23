@@ -12061,9 +12061,12 @@ proc heapLayout*(): HeapLayout =
   let key = internStrValue(newStr("layout"))
   var props = initPropTable()
   props.putKey(key, newInt(7))
+  let key2 = internStrValue(newStr("layout2"))
+  props.putKey(key2, newInt(8))
   let list = newList(@[newInt(5), newInt(6)])
   let map = newMap(props)
-  let node = newNode(NIL, props = props)
+  let head = newInt(9)
+  let node = newNode(head, props = props)
   template payload(v: Value): int = cast[int](v.bits and PAYLOAD_MASK)
   let l = cast[ptr GeneList](payload(list))
   let m = cast[ptr GeneMap](payload(map))
@@ -12076,9 +12079,12 @@ proc heapLayout*(): HeapLayout =
   proc word(address: int): uint64 = cast[ptr uint64](address)[]
   let items = int(word(payload(list) + result.listItems + 8))
   result.valid = word(payload(list) + result.listItems) == 2 and
-    word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits
+    word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits and
+    word(payload(node) + result.nodeHead) == head.bits and
+    cast[ptr uint8](payload(node) + result.nodeConstructing)[] == 0
   for (base, offset) in [(payload(map), result.mapEntries),
                          (payload(node), result.nodeProps)]:
     let entries = int(word(base + offset + 8))
-    result.valid = result.valid and word(base + offset) == 1 and
-      word(entries + 8) == key.bits and word(entries + 16) == newInt(7).bits
+    result.valid = result.valid and word(base + offset) == 2 and
+      word(entries + 8) == key.bits and word(entries + 16) == newInt(7).bits and
+      word(entries + 24) == key2.bits and word(entries + 32) == newInt(8).bits

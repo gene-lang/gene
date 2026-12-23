@@ -523,6 +523,43 @@ suite "JIT":
   test "message sends agree":
     for source in sendPrograms: check agrees(source)
 
+  test "a Map's .get by a literal name compiles":
+    when jitSupported:
+      let source = "(fn ^^jit f [m] (+ (m .get \"a\") (?? (m .get \"b\") 5))) " &
+        "[(f {^a 1 ^b 2}) (f {^b 3 ^a 4})]"
+      check phasesAt(1, source) == @[jpReady]
+      check outcome(source, true) == "[3 7]"
+      # The code alone holds the name once no Map does.
+      check agrees("(fn ^^jit f [m] (?? (m .get \"only_here\") 5)) (var out []) " &
+        "(repeat i in 20 (out .push (f {^other 1})) " &
+        "(out .push (f ($json/parse \"{\\\"only_here\\\": 7}\")))) out")
+
+  test "a compiled ^^jit function that gives up once is not reported":
+    when jitSupported:
+      var warnings {.global.}: int
+      warnings = 0
+      resetJitWarnings()
+      jitWarningSink = proc (text: string) {.gcsafe, raises: [].} =
+        {.cast(gcsafe).}: inc warnings
+      defer: jitWarningSink = nil
+      let source = "(type P ^props {^x Int ^y Int?}) (fn ^^jit f [p] (?? p/y 42)) " &
+        "[(f (P ^x 1 ^y 10)) (f (P ^x 1)) (f (P ^x 1 ^y 11))]"
+      check outcome(source, true) == "[10 42 11]"
+      check warnings == 0
+
+  test "parameters nothing reads do not disturb the ones that are":
+    check agrees("(fn ^^jit f [a b c d] (- (* c 2) 1)) [(f 1 2 3 4) (f 1.5 2 3 nil)]")
+    check agrees("(fn ^^jit f [a b c d] (if (== b 0) d else (f 7 (- b 1) 9 (+ d b)))) (f 1 50 2 3)")
+    check agrees("(fn ^^jit f [a b c d e g h i] (if (== h 0) (+ i d) else (f 1.5 b 2 (+ d 1) 3 4 (- h 1) i))) (f 1.0 2 3 4 5 6 70 8)")
+
+  test "float constants survive a self tail call":
+    check agrees("(fn ^^jit f [n x] (if (== n 0) (+ x 2.5) else " &
+      "(do (var y (* x 0.5)) (var z (+ y 1.25)) (f (- n 1) (- (* z 1.75) (/ y 3.5)))))) (f 40 1.0)")
+
+  test "a loop in a scope of its own leaves the function's standing alone":
+    check agrees("(let log []) (fn f [n] (repeat k in 2 (var t 0) (let g (fn [] t)) " &
+      "(repeat i in n (set t (+ t i))) (log .push (g))) log) [(f 60) (f 3)]")
+
   test "a $jit body is what it would be without the mark":
     for source in regionPrograms:
       check agrees(source)

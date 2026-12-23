@@ -456,6 +456,8 @@ type
     phase*: JitPhase         ## of whole calls
     loopPhase*: JitPhase     ## of entering a loop that is already running
     tries*, loopTries*: uint8
+    gaveUp*: bool            ## the call now being made has just left compiled
+                             ## code, so a `^^jit` body is not tried again
     heat*: int32             ## calls, self calls and loop iterations so far
     loopCode*: JitSlot       ## entered at a loop header instead of a call
 

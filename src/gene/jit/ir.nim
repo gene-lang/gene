@@ -2,7 +2,7 @@
 ## virtual registers, with no knowledge of Gene bytecode or of a CPU.
 ##
 ## `frontend` builds it from bytecode, `regalloc` places the registers, and a
-## backend (`arm64`) turns it into machine code. A new CPU needs a new backend
+## backend (`arm64`, `x64`) turns it into machine code. A new CPU needs a new backend
 ## and nothing else.
 ##
 ## Every function here is free of side effects. An instruction that cannot give

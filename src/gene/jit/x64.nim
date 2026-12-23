@@ -10,7 +10,7 @@
 ## dropping every frame between.
 
 import ../types
-import ./[abi, ir, regalloc]
+import ./[ir, regalloc]
 
 type
   Asm = object
@@ -19,8 +19,8 @@ type
     labels: seq[int]                     ## label -> offset, or -1
 
   CC = enum                              ## the condition's encoding
-    ccO = 0, ccB = 2, ccAe = 3, ccE = 4, ccNe = 5, ccBe = 6, ccA = 7,
-    ccNs = 9, ccP = 10, ccNp = 11, ccL = 12, ccGe = 13, ccLe = 14, ccG = 15
+    ccO, ccNo, ccB, ccAe, ccE, ccNe, ccBe, ccA,
+    ccS, ccNs, ccP, ccNp, ccL, ccGe, ccLe, ccG
 
 const
   RAX = 0

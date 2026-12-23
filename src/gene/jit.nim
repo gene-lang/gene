@@ -1,8 +1,8 @@
-## A just-in-time compiler for scalar Gene functions.
+## A just-in-time compiler for Gene functions without side effects.
 ##
 ## It compiles a function whose whole effect is its result: arithmetic,
 ## comparisons, branches and loops over Int, Float, Bool and nil, and calls to
-## other such functions. Anything else stays interpreted, and a compiled
+## other such functions, and reads of Lists, Maps and instances. Anything else stays interpreted, and a compiled
 ## function gives exactly the interpreter's results and errors, because code
 ## that meets a case it cannot do exactly gives up and the interpreter runs the
 ## call again.
@@ -37,6 +37,7 @@ type
     deps*: seq[JitGuard]
     reads*: bool             ## compiled for the values some object held
     checksArgs*: bool        ## see `JitUnit`
+    keys: seq[Value]         ## see `JitUnit`
     sends*: bool
     epoch*: uint64           ## when it sends: the dispatch epoch it is good for
     credit*: int             ## bails left before the code is dropped
@@ -78,6 +79,7 @@ when jitSupported:
     code.reads = unit.reads
     code.checksArgs = unit.checksArgs
     code.sends = unit.sends
+    code.keys = unit.keys
     code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:
       if dep.chunk != nil:
