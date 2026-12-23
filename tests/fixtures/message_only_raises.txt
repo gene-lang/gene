@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 413	src/gene/compiler.nim
+# 414	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -89,6 +89,7 @@ src/gene/compiler.nim	<expr label & " requires a pattern, in, and an iterable")>
 src/gene/compiler.nim	<expr message)>
 src/gene/compiler.nim	<expr name & " is a special form, but a binding named " & name &>
 src/gene/compiler.nim	<expr node.head.symVal & " does not accept ^" & key)>
+src/gene/compiler.nim	<expr problem)>
 src/gene/compiler.nim	<expr rejected)>
 src/gene/compiler.nim	<expr what & " '" & s & "' may not end in '?'; optionality moved t>
 src/gene/compiler.nim	Path unquote requires one expression

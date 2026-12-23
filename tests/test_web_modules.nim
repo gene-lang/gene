@@ -966,6 +966,13 @@ suite "web module import syntax":
       checkpoint source
       checkWebExportRejection(source, "Thing", expected)
 
+suite "web glued annotations":
+  test "a colon glued to a binder name is rejected with the spaced spelling":
+    for source in ["(fn run [x:Int] : Int 1)", "(fn run [x: Int] : Int 1)",
+                   "(fn run [] : Int (let x:Int 1) x)"]:
+      checkpoint source
+      checkWebExportRejection(source, "run", "write 'x : Int'")
+
 suite "web module export boundaries":
   test "ordinary imports do not implicitly re-export any declaration kind":
     for name in ["Thing", "count", "make"]:

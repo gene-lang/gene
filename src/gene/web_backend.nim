@@ -1449,6 +1449,10 @@ proc parseParams(analysis: WebAnalysis, value: Value,
       if i >= items.len or items[i].isSym(":"):
         raise webError(loc, "named web parameter requires a name")
     let nameItem = items[i]
+    if not named:
+      let glued = gluedAnnotationProblem(nameItem,
+        if i + 1 < items.len: items[i + 1] else: NIL)
+      if glued.len > 0: raise webError(loc, glued)
     var argName = ""
     var local = ""
     var hasAlias = false
@@ -4782,6 +4786,10 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       return
     return analysis.analyzeSequence(value.body, bindings, expected, loc)
   if name in ["let", "var"]:
+    if value.body.len > 0:
+      let glued = gluedAnnotationProblem(value.body[0],
+        if value.body.len > 1: value.body[1] else: NIL)
+      if glued.len > 0: raise webError(loc, glued)
     if value.body.len notin [2, 4]:
       raise webError(loc, "web " & name &
         " expects a pattern, optional type annotation, and value")

@@ -25,6 +25,10 @@ carry a type annotation before the value:
 - `let` fixes the binding, not the value. A List bound with `let` can still
   change; `$freeze` makes a value immutable.
 
+> **Watch out:** put spaces around the `:` of an annotation. `(let x:Int 3)`
+> fails with `'x:Int' names a protocol message; write 'x : Int' for a type
+> annotation`, and so does a function parameter written `[x:Int]`.
+
 > **Watch out:** `set` on a `let` binding fails with
 > `cannot set 'name': let, const, and named declarations … are fixed
 > bindings`. Declare the name with `var` if it must change.

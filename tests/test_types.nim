@@ -1905,6 +1905,30 @@ suite "types — function boundaries":
     ck "(try (fn inc [x : Int] (+ x 1)) (inc \"bad\") " &
        "catch TypeFault $err/where)", "\"parameter 'x'\""
 
+  test "a colon glued to a binder name is rejected with the spaced spelling":
+    for (source, expected) in [
+        ("(fn f [x:Int] x)", "'x:Int' names a protocol message; write 'x : Int'"),
+        ("(fn f [a x:Int = 3] x)", "write 'x : Int'"),
+        ("(fn f [x: Int] x)", "'x:' is not a binding name; write 'x : Int'"),
+        ("(fn f [x:ns/T] x)", "write 'x : ns/T'"),
+        ("(fn f [xs...:Int] xs)", "write 'xs... : Int'"),
+        ("(type T (ctor [a:Int] nil))", "write 'a : Int'"),
+        ("(type T (message m [a:Int] nil))", "write 'a : Int'"),
+        ("(let x:Int 3)", "write 'x : Int'"),
+        ("(let x: Int 3)", "write 'x : Int'"),
+        ("(var x:Int? nil)", "write 'x : Int?'"),
+        ("(let x:ns/T 3)", "write 'x : ns/T'"),
+        ("(const x:Int 3)", "write 'x : Int'")]:
+      var message = ""
+      try: discard compileSource(source)
+      except GeneError as error: message = error.msg
+      checkpoint source & " => " & message
+      check expected in message
+    ck "(fn f [^name:local : Int] local) (f ^name 4)", "4"
+    ck "(fn f [x :Int] x) (f 4)", "4"
+    ck "(let a::b 4) a::b", "4"
+    ck "(macro m [p:q] `%($to_str q)) (m A:b)", "\"b\""
+
   test "named parameter annotations are checked":
     ck "(fn label [^name : Str] name) (label ^name \"Ada\")", "\"Ada\""
     ck "(try (fn label [^name : Str] name) (label ^name 3) " &

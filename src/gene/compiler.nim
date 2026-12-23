@@ -1996,6 +1996,43 @@ proc parseParamAdornment(c: Compiler, paramList: Value,
     else:
       break
 
+proc gluedNameText(form: Value): string =
+  ## The source spelling of a name, path, or qualified message; "" otherwise.
+  if form.kind == vkSymbol: return form.symVal
+  if form.kind != vkNode: return ""
+  let separator =
+    if form.head.isSymbol("path"): "/"
+    elif form.head.isSymbol("msg") and form.body.len == 2: ":"
+    else: return ""
+  for i, part in form.body:
+    let text = gluedNameText(part)
+    if text.len == 0: return ""
+    if i > 0: result.add separator
+    result.add text
+
+proc gluedAnnotationProblem*(form, following: Value): string =
+  ## A binder whose `:` is glued to its name, or "" when it has none. Without
+  ## spaces `x:Int` is the message `Int` of protocol `x`, and `x:` is a symbol,
+  ## so neither annotates the binder. `following` is the next form, or NIL.
+  let text = gluedNameText(form)
+  # `a::b` is one ordinary symbol.
+  if form.kind == vkSymbol and not text.endsWith(":"): return ""
+  let colon = text.find(':')
+  if colon <= 0: return ""
+  let name = text[0 ..< colon]
+  if '/' in name: return ""
+  if colon < text.high:
+    return "'" & text & "' names a protocol message; write '" & name & " : " &
+      text[colon + 1 .. ^1] & "' for a type annotation"
+  let typeText = gluedNameText(following)
+  "'" & text & "' is not a binding name; write '" & name & " : " &
+    (if typeText.len > 0: typeText else: "T") & "' for a type annotation"
+
+proc rejectGluedAnnotation(items: openArray[Value], index: int) =
+  let problem = gluedAnnotationProblem(items[index],
+    if index + 1 < items.len: items[index + 1] else: NIL)
+  if problem.len > 0: raise newException(GeneError, problem)
+
 proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
   ## Extract positional and named parameter bindings from an `[a, ^name:local]`
   ## vector. `^name` appears as `^` followed by `name` (or `(msg name local)`
@@ -2008,6 +2045,7 @@ proc paramSpecs(c: Compiler, paramList: Value): ParamSpecs =
   var sawOptionalPositional = false
   while i < items.len:
     let s = items[i].symbolText
+    if s notin [":", "=", "^", "^^"]: rejectGluedAnnotation(items, i)
     case s
     of "":
       inc i
@@ -5334,6 +5372,7 @@ proc compileVar(c: var Compiler, node: Value, immutable = false) =
   if body.len == 0:
     let form = if immutable: "let" else: "var"
     raise newException(GeneError, form & " requires a name or pattern")
+  rejectGluedAnnotation(body, 0)
   let typed = body.len >= 2 and body[1].isSymbol(":")
   if typed and body.len < 3:
     raise newException(GeneError, "var type annotation requires a type")
@@ -5508,6 +5547,7 @@ proc compileConst(c: var Compiler, node: Value) =
   let body = node.body
   if body.len == 0:
     raise newException(GeneError, "const requires a name and a constant value")
+  rejectGluedAnnotation(body, 0)
   if body[0].kind != vkSymbol:
     raise newException(GeneError,
       "const requires a plain name: a destructuring pattern takes its value " &
