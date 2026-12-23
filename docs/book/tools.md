@@ -224,19 +224,19 @@ platforms interpret everything.
 
 A function is compiled when its only effect is its result: arithmetic,
 comparisons, `if`, `&&`, `||`, `while`, `repeat`, `for` over a `$range`,
-`break`, `continue`, local variables, and calls to other such functions, over `Int`, `Float`, `Bool`, and
-`nil`. One that touches a list, a map, a string, or an instance, sends a
-message, or assigns an outer variable stays interpreted.
+`break`, `continue`, local variables, and calls to other such functions, over
+`Int`, `Float`, `Bool`, and `nil`. One that touches a list, a map, a string, or
+an instance, sends a message, or assigns an outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is
-compiled again for those. A function is compiled once its calls, its calls to itself,
-and the iterations of its loops add up to 500, which takes the interpreter about
-as long as the compile does. A loop that is already running switches to compiled
-code there and then, without waiting for the next call. When a result does not fit 64 bits, a
-divisor is zero, or recursion gets very deep, the interpreter runs that call
-again from its arguments. A function that keeps doing so goes back to being
-interpreted.
+compiled again for those. A function is compiled once its calls, its calls to
+itself, and the iterations of its loops add up to 500, which takes the
+interpreter about as long as the compile does. A loop that is already running
+switches to compiled code there and then, without waiting for the next call.
+When a result does not fit 64 bits, a divisor is zero, or recursion gets very
+deep, the interpreter runs that call again from its arguments. A function that
+keeps doing so goes back to being interpreted.
 
 `GENE_JIT_REPORT=1` prints a line to standard error for each function that is
 compiled, or that stays interpreted and why. `GENE_VM_JIT=0` turns the JIT off.
@@ -247,8 +247,39 @@ GENE_VM_JIT=0 gene run app.gene
 ```
 
 Code running under an execution budget is always interpreted, so that its
-limits are checked. So is everything while `--report_tail_fallbacks` or the loop
-coverage counters below are on, because they describe the interpreter.
+limits are checked. So is everything while `--report_tail_fallbacks` or the
+loop coverage counters below are on, because they describe the interpreter.
+
+## Compiling an expression
+
+`($jit e)` compiles one expression the first time it runs, without waiting for
+it to get hot as [the JIT](#the-jit) otherwise does. Its value is `e`'s, and
+variables it makes or assigns are as `e` leaves them, so the mark can be added
+or removed without changing a program. Use `do` for several expressions.
+
+```gene
+(let n 1000)
+(let total ($jit
+  (do
+    (var sum 0)
+    (for i in ($range 0 n) (set sum (+ sum (* i i))))
+    sum)))
+($assert (== total 332833500))
+```
+
+Unlike a function, a `$jit` body may assign variables around it. When it cannot
+be compiled, it runs interpreted, and a warning on standard error says why,
+once for each place in the source:
+
+```text
+Warning: this $jit body stays interpreted: uses $println (line 14)
+  at app.gene:12:3
+```
+
+Some reasons show only while the program runs, such as a variable that holds a
+string. There is no warning when everything is interpreted on request, by
+`GENE_VM_JIT=0` or under an execution budget. A platform without the JIT says
+so once.
 
 ## Loop coverage counters
 

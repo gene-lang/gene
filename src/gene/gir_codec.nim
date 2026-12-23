@@ -539,6 +539,7 @@ proc toJsonHook(chunk: Chunk,
   portable.owner = nil
   portable.dispatchCache = @[]
   portable.fastLoopJumps = @[]
+  portable.jitRegions = @[]
   portable.spawnPublished = false
   portable.spawnPublishedSuperBits = 0
   portable.plainLoopBody = 0
@@ -675,8 +676,14 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
             not call.definition.runtime or call.syntax.kind != vkNode)):
         raise newException(ValueError, "encoded GIR contains invalid runtime macro call")
     var stdlibSlots = 0
+    var jitRegions = 0
     for index, inst in chunk.instructions:
       case inst.op
+      of opJitRegion:
+        if inst.intArg <= index or inst.intArg > chunk.instructions.len or
+            inst.depth != jitRegions:
+          raise newException(ValueError, "encoded GIR contains an invalid $jit region")
+        inc jitRegions
       of opSetLocalPop, opCompareLocalsJumpIfFalse, opCompareConstJumpIfFalse,
          opLoadLocalField, opSend, opSendLocal, opSendOuterLocal:
         if not chunk.instructions.fusedSequenceFollows(index, inst.op):
@@ -751,6 +758,7 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
     chunk.owner = owner
     chunk.dispatchCache = @[]
     chunk.fastLoopJumps = @[]
+    chunk.jitRegions = @[]
     chunk.spawnPublished = false
     chunk.spawnPublishedSuperBits = 0
     chunk.plainLoopBody = 0
@@ -832,6 +840,7 @@ proc copyExecutionTemplate[T](source: T, copies: var Table[pointer, pointer]): T
   elif T is object or T is tuple:
     for name, original, copied in fieldPairs(source, result):
       when T is typeof(default(Chunk)[]) and name in ["owner", "dispatchCache", "fastLoopJumps",
+                                                  "jitRegions",
                                                   "spawnPublished",
                                                   "spawnPublishedSuperBits", "plainLoopBody"]:
         discard

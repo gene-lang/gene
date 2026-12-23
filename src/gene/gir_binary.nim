@@ -16,11 +16,11 @@ import std/[algorithm, sets, strutils, tables]
 import ./[gir, gir_codec, printer, reader, types]
 
 const
-  GirBinaryFormat* = 50
+  GirBinaryFormat* = 51
   girMagic = "GENEGIR\0"
   maxDepth = 2000
   maxMaskWords = 8
-  chunkSkipped = ",owner,dispatchCache,fastLoopJumps,spawnPublished," &
+  chunkSkipped = ",owner,dispatchCache,fastLoopJumps,jitRegions,spawnPublished," &
     "spawnPublishedSuperBits,plainLoopBody,borrowsScope,macroRuntimeLease,"
   functionSkipped = ",bindPlans,smallIntLeafEligible,jit,"
 

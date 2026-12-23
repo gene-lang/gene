@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 409	src/gene/compiler.nim
+# 410	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -41,6 +41,7 @@ src/gene/compiler.nim	! expects exactly one argument
 src/gene/compiler.nim	$err is only available inside a catch body
 src/gene/compiler.nim	$err_msg was removed; read the message with $err/.message
 src/gene/compiler.nim	$ex was renamed to $err
+src/gene/compiler.nim	$jit takes one expression; use (do ...) for several
 src/gene/compiler.nim	'
 src/gene/compiler.nim	'self' is the receiver and cannot be reassigned in a message body 
 src/gene/compiler.nim	'self' is the receiver and cannot be rebound in a message body 

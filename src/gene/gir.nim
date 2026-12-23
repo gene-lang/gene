@@ -202,6 +202,10 @@ type
     opStoreArg                # scopeless calls: stack[curStackBase + intArg] = top; the value stays
     opGetPath                 # target -> value; intArg: Path constant, flag: jump to depth on miss
     opSetStaticPath           # target, value -> stored; intArg: Path constant
+    # `($jit e)`: the instructions up to intArg compute e and leave its value.
+    # Runs them as machine code and goes on there, or falls into them. depth:
+    # which of its chunk's regions this is.
+    opJitRegion
 
   Instruction* = object
     ## Plain data, 32 bytes. Operand names live in a process-wide interned
@@ -453,6 +457,12 @@ type
     tries*, loopTries*: uint8
     heat*: int32             ## calls, self calls and loop iterations so far
     loopCode*: JitSlot       ## entered at a loop header instead of a call
+
+  JitRegionState* = object
+    ## A `$jit` body's standing. Runtime-only, like `JitState`.
+    codes*: seq[JitSlot]     ## one for each combination of kinds seen
+    tries*: int
+    never*: bool             ## interpreted for good
 
   FunctionProto* {.acyclic.} = ref object of FunctionCode
     name*: string
@@ -1028,6 +1038,7 @@ type
     fastLoopJumps*: seq[uint8] # runtime state, like dispatchCache: per
                                # opLoopEnter, 1 when its loop is all fastLoop
                                # instructions, 2 when not, 0 not yet looked at
+    jitRegions*: seq[JitRegionState] # runtime state: by opJitRegion's depth
     when defined(geneVmCoverage):
       coverageSites*: seq[int32] # runtime state: per instruction, its coverage
                                  # site id, 0 when none was created yet
@@ -1996,6 +2007,8 @@ proc formatInstruction(inst: Instruction): string =
     result.add " try=" & $inst.intArg
   of opTaskScope, opBlockScope:
     result.add " body=" & $inst.intArg
+  of opJitRegion:
+    result.add " end=" & $inst.intArg & " region=" & $inst.depth
   of opLoopEnter:
     result.add " break=" & $inst.intArg & " continue=" & $inst.depth
   of opSpawn:

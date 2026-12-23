@@ -22,6 +22,9 @@ const sources = [
    "(var n (quote (a ^k 1 b [c] #[1 2] #{^z 2})))" &
    "(class Point (field x) (field y) (method sum [] (+ x y)))" &
    "(var r (try (throw \"x\") catch e e))"),
+  ("jit.gene",
+   "(mod jit) (var n 9) (var x ($jit (do (var t 0) (repeat i in n (set t (+ t i))) t))) " &
+   "(fn f [q] ($jit (+ q 1)) ($jit (* q 2)))"),
   ("ffi.gene", "(mod ffi) (ffi/fn strlen ^library libc ^symbol \"strlen\" [s : C/Int] : C/Int)")
 ]
 

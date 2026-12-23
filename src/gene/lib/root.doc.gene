@@ -161,6 +161,13 @@
   @for "gene/thaw"
   nil)
 
+(fn jit [value]
+  ^errors []
+  @doc "Compiles its one argument expression to machine code the first time it runs, and returns the expression's value; when it cannot, it warns on standard error and the expression runs interpreted."
+  @see ["book/tools/compiling_an_expression"]
+  @for "gene/jit"
+  nil)
+
 (fn gensym [base : Str]
   ^errors []
   @doc "Returns a symbol made from a prefix that no caller code is using, for a name a macro's template binds; it works only while a macro body runs."

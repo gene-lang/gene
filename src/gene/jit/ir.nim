@@ -42,6 +42,7 @@ type
     irMov          ## dst = a (either class; an immediate is an Int)
     irFConst       ## dst = the float64 whose bits are a.imm
     irInput        ## dst = word a.imm of the entry's arguments, of dst's class
+    irOutput       ## word b.imm of the entry's arguments = a
     irIntToFloat
     irAdd, irSub, irMul      ## bail when the result leaves int64
     irDiv, irRem             ## truncating; bail on a zero divisor

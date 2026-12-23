@@ -14,7 +14,7 @@ import ./[gir, types]
 import ./jit/[arm64, codemem, frontend, ir]
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
-  frontend.JitRangeCheck, frontend.kindOf, frontend.wantsEagerCompile,
+  frontend.JitBuiltinCheck, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
   arm64.JitContext
 
 const jitSupported* =
@@ -29,6 +29,7 @@ type
     params*: seq[JitKind]    ## of a loop entry: every local, by slot
     start*: int              ## the loop header it enters at, or 0
     ranges*: seq[JitRange]   ## the ranges it takes over there
+    variables*: seq[JitVariable]  ## of a region: its words from 1 on
     ret*: JitKind
     deps*: seq[JitGuard]
     credit*: int             ## bails left before the code is dropped
@@ -38,42 +39,62 @@ type
     ## An outer slot the code was compiled against.
     depth*, slot*: int
     isFunction*: bool
-    chunk*: Chunk            ## set for `$range`, loaded at instruction `slot`
+    chunk*: Chunk            ## set for a builtin, used at instruction `slot`
+    name*: string            ## that operator, or empty for `$range`
+    up*: int                 ## where a function's defining scope is
     bits*: uint64            ## the scalar, or the function's `jitId`
 
   JitOutcome* = object
     code*: JitCode
     why*: string             ## the reason, when `code` is nil
+    loc*: SourceLoc          ## what the reason is about, when known
     permanent*: bool
     bytes*, functions*: int
 
 const JitCredit* = 8
 
-proc compileJit*(proto: FunctionProto, params: seq[JitKind],
-                 resolve: JitResolver, isRange: JitRangeCheck,
-                 start = JitStart()): JitOutcome =
+when jitSupported:
+  proc assemble(unit: JitUnit, code: JitCode): JitOutcome =
+    let words = generate(unit.functions)
+    if words.len == 0:
+      return JitOutcome(why: "too large", permanent: true)
+    code.memory = newCodeBlock(words)
+    if code.memory.base == nil:
+      return JitOutcome(why: "no executable memory", permanent: true)
+    code.entry = cast[JitEntry](code.memory.base)
+    code.ret = unit.functions[0].ret
+    code.variables = unit.variables
+    code.credit = JitCredit
+    for dep in unit.deps:
+      if dep.chunk != nil:
+        code.deps.add JitGuard(chunk: dep.chunk, slot: dep.slot, name: dep.name)
+        continue
+      code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,
+        isFunction: dep.refers.kind == jrkFunction, up: dep.refers.up,
+        bits: (if dep.refers.kind == jrkFunction: dep.refers.proto.ensureJitId
+               else: dep.refers.value.bits))
+    JitOutcome(code: code, bytes: words.len * 4, functions: unit.functions.len)
+
+template attempt(body: untyped): JitOutcome =
   when jitSupported:
-    try:
-      let unit = buildUnit(proto, params, resolve, isRange, start)
-      let words = generate(unit.functions)
-      if words.len == 0:
-        return JitOutcome(why: "too large", permanent: true)
-      let code = JitCode(params: (if start.slots.len > 0: start.slots else: params),
-                         start: start.ip, ranges: start.ranges, ret: unit.functions[0].ret,
-                         memory: newCodeBlock(words), credit: JitCredit)
-      if code.memory.base == nil:
-        return JitOutcome(why: "no executable memory", permanent: true)
-      code.entry = cast[JitEntry](code.memory.base)
-      for dep in unit.deps:
-        if dep.chunk != nil:
-          code.deps.add JitGuard(chunk: dep.chunk, slot: dep.slot)
-          continue
-        code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,
-          isFunction: dep.refers.kind == jrkFunction,
-          bits: (if dep.refers.kind == jrkFunction: dep.refers.proto.ensureJitId
-                 else: dep.refers.value.bits))
-      JitOutcome(code: code, bytes: words.len * 4, functions: unit.functions.len)
+    try: body
     except JitReject as error:
-      JitOutcome(why: error.msg, permanent: error.permanent)
+      JitOutcome(why: error.msg, permanent: error.permanent, loc: error.loc)
   else:
     JitOutcome(why: "no backend for this machine", permanent: true)
+
+proc compileJit*(proto: FunctionProto, params: seq[JitKind],
+                 resolve: JitResolver, isBuiltin: JitBuiltinCheck,
+                 start = JitStart()): JitOutcome =
+  attempt:
+    assemble(buildUnit(proto, params, resolve, isBuiltin, start),
+             JitCode(params: (if start.slots.len > 0: start.slots else: params),
+                     start: start.ip, ranges: start.ranges))
+
+proc compileJitRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
+                       resolve: JitResolver,
+                       isBuiltin: JitBuiltinCheck): JitOutcome =
+  ## The instructions `first ..< stop` of `chunk`, a `$jit` body.
+  attempt:
+    assemble(buildRegion(chunk, first, stop, owner, resolve, isBuiltin),
+             JitCode())

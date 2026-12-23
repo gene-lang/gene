@@ -86,6 +86,7 @@ type
     # fresh for each `fn`, so this never leaks into a nested one.
     inStatementFn: bool
     inFunction: bool
+    inJitForm: bool          # within `($jit e)`
     inGenerator: bool
     loopDepth: int
     repeatBindings: bool # shared-scope chunks reentered by an enclosing loop
@@ -1037,7 +1038,7 @@ proc childCompiler(c: Compiler): Compiler =
            sourceLocs: c.sourceLocs, currentLoc: c.currentLoc,
            unitSource: c.unitSource,
            selfAvailable: c.selfAvailable,
-           allowYield: c.allowYield, inFunction: c.inFunction,
+           allowYield: c.allowYield, inFunction: c.inFunction, inJitForm: c.inJitForm,
            generatorFnNames: c.generatorFnNames,
            inGenerator: c.inGenerator,
            ffiLibraryNames: c.ffiLibraryNames,
@@ -1393,7 +1394,8 @@ proc chunkNeedsCallScope(chunk: Chunk): bool =
        opMakeNamespace, opDefineNamespaceMember, opMakeType, opMakeEnum,
        opMakeProtocol, opMakeImpl, opImport, opImportImpl,
        opMatch, opMatchBind, opMatchBindReplace, opForEach, opTry,
-       opBlockScope, opTaskScope, opSupervisor, opSpawn, opAwait, opYield:
+       opBlockScope, opTaskScope, opSupervisor, opSpawn, opAwait, opYield,
+       opJitRegion:
       return true
     of opDefineRuntimeMacro, opInvokeRuntimeMacro, opExecuteRuntimeMacro, opRuntimePipelineStage:
       return true
@@ -9142,7 +9144,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
     false
 
 const inlineForOps = {
-  opNoop, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
+  opNoop, opJitRegion, opPushConst, opPop, opNot, opLoadName, opLoadLocal, opLoadLocalFast,
   opApplySelectorTop, opGetPath, opMakeSelector,
   opLoadOuterLocal, opDefineLocal, opRedefineLocal, opSetLocal, opSetName,
   opSetOuterLocal, opIntAdd2, opIntSub2, opIntMul2, opIntLt2, opIntGt2,
@@ -9285,7 +9287,10 @@ proc compileFor(c: var Compiler, node: Value, mapFamily = false) =
   # Generator continuations retain nested frames, including the iteration's
   # bindings and stream owner. Use the same iteration plan across a yield.
   c.compileHeader(body[2])
-  let inlinable = inlineForEnabled and c.useLocalSlots and c.inFunction and
+  # The JIT compiles only the inline form, so `$jit` asks for it at a module's
+  # top level too.
+  let inlinable = inlineForEnabled and c.useLocalSlots and
+    (c.inFunction or c.inJitForm) and
     inlineForName(body[0]) and body[0].symVal != "self"
   var bodyOk = inlinable
   if bodyOk:
@@ -10472,6 +10477,22 @@ proc compileModuleRefGet(c: var Compiler, node: Value, structural: bool) =
                    opRefGetStructural else: opRefGet,
                  name = name)
 
+proc compileJitForm(c: var Compiler, node: Value) =
+  ## `($jit e)` is `e`. The instruction ahead of its code lets the VM run that
+  ## code as machine code; it is not in tail position, since it ends here.
+  if node.props.len != 0 or node.body.len != 1 or node.body.hasValueSpread:
+    raise newException(GeneError,
+      "$jit takes one expression; use (do ...) for several")
+  var region = 0
+  for inst in c.chunk.instructions:
+    if inst.op == opJitRegion: inc region
+  let start = c.emit(opJitRegion, depth = region)
+  let outer = c.inJitForm
+  c.inJitForm = true
+  compileExpr(c, node.body[0])
+  c.inJitForm = outer
+  c.chunk.instructions[start].intArg = c.chunk.instructions.len
+
 proc isMacroResult(node: Value): bool =
   node.kind == vkNode and node.head.isSymbol("do") and
     node.props.hasKey("macro_result") and
@@ -10728,6 +10749,11 @@ proc compileNode(c: var Compiler, node: Value, allowModDecl: bool,
     return
   if h.isPath(["gene", "ref"]):
     compileModuleRefDefinition(c, node, readerForm = false)
+    return
+  if h.isPath(["gene", "jit"]) and
+      not (node.body.len > 1 and (node.body[0].isSymbol("~") or
+                                  node.body[0].isSymbol("?~"))):
+    compileJitForm(c, node)
     return
   if h.isPath(["gene", "deref"]):
     compileModuleRefGet(c, node, structural = false)

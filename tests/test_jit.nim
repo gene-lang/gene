@@ -1,4 +1,4 @@
-import gene/[types, compiler, vm, printer, gir, jit]
+import gene/[types, compiler, vm, printer, gir, gir_binary, jit]
 import std/[os, random, strutils, unittest]
 
 template withHotWork(work: int, body: untyped) =
@@ -34,6 +34,8 @@ proc phasesAt(work: int, source: string): seq[JitPhase] =
 
 proc agrees(source: string): bool =
   let interpreted = outcome(source, false)
+  jitWarningSink = proc (text: string) {.gcsafe, raises: [].} = discard
+  defer: jitWarningSink = nil
   result = true
   for work in [1, 2, 3, 7, 40]:
     var compiled: string
@@ -53,6 +55,7 @@ type
     vars: seq[tuple[name: string, kind: Kind, settable: bool]]
     helpers: seq[tuple[name: string, params: seq[Kind], ret: Kind]]
     fresh: int
+    marks: bool              ## wrap some statements in `$jit`
 
 const
   intEdges = ["0", "1", "-1", "2", "7", "4095", "4096", "-4096", "65536",
@@ -111,6 +114,11 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
 
 proc body(g: var Gen, depth: int, inLoop: bool): string =
   for _ in 0 .. g.r.rand(1 .. 3):
+    let started = result.len
+    defer:
+      if g.marks and result.len > started and g.r.rand(2) == 0:
+        result = result[0 ..< started] & "($jit " &
+          result[started .. ^1].strip & ")\n"
     case g.r.rand(7)
     of 0, 1:
       let kind = g.r.sample([kInt, kInt, kFloat, kBool])
@@ -204,7 +212,7 @@ proc function(g: var Gen, name: string, wide: bool): string =
   g.helpers.add (name, params, ret)
 
 proc program(seed: int): string =
-  var g = Gen(r: initRand(seed))
+  var g = Gen(r: initRand(seed), marks: seed mod 2 == 0)
   let count = g.r.rand(1 .. 3)
   for i in 0 ..< count: result.add g.function("f" & $i, g.r.rand(5) == 0)
   let target = g.helpers[^1]
@@ -304,12 +312,138 @@ const loopPrograms = [
   "(fn f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) [(f 15) (f 20)]",
   "(fn f [n] (if (== n 0) 1 else (* n (f (- n 1))))) [(f 15) (f 30)]"]
 
+const regionPrograms = [
+  # The value, the variables the body makes, and the ones it assigns.
+  "(var n 50) (var x ($jit (do (var t 0) (for i in ($range 0 n) (set t (+ t i))) t))) [x t n]",
+  "(var t 5) (let r ($jit (repeat i in 40 (set t (+ t i))))) [t r]",
+  "(var a 1) (var b 2.5) (var c true) ($jit (do (set a (+ a 1)) (set b (* b 2)) (set c (! c)))) [a b c]",
+  "(var t 0) (fn f [n] ($jit (set t (+ t n))) t) [(f 1) (f 2) (f 3) t]",
+  "(var t 0) (fn f [n] (if (> n 0) (var k 1) ($jit (do (set k (+ k n)) (set t (+ t k)))) k else 0)) [(f 1) (f 0) (f 5) t]",
+  # In a loop: the body's own variables start over, the outer ones do not.
+  "(let xs []) (var s 0) (repeat i in 6 (var k 0) ($jit (repeat j in i (set k (+ k j)) (set s (+ s 1)))) (xs .push k)) [xs s]",
+  "(fn f [n] (let xs []) (for i in ($range 0 n) (var k i) ($jit (if (> i 2) (set k (* k 10)))) (xs .push k)) xs) (f 6)",
+  # Calls: a function here, one further out, itself, and a pair.
+  "(fn fib [n] (if (< n 2) n else (+ (fib (- n 1)) (fib (- n 2))))) [($jit (fib 15)) ($jit (+ (fib 5) (fib 6) 1))]",
+  "(fn sq [x] (* x x)) (fn f [n] (var t 0) ($jit (repeat i in n (set t (+ t (sq i))))) t) [(f 5) (f 30)]",
+  "(fn f [n] ($jit (if (< n 2) n else (+ (f (- n 1)) (f (- n 2)))))) [(f 1) (f 15)]",
+  "(fn f [n] ($jit (if (< n 1) 0 else (f (- n 1))))) (f 5000)",
+  "(fn f [n] (fn g [x] (+ x 1)) ($jit (g n))) [(f 1) (f 2)]",
+  # A called function reads what the body assigns.
+  "(var k 1) (fn g [x] (+ x k)) [($jit (do (set k 5) (g 1))) k ($jit (g 1))]",
+  "(var g (fn [x] (+ x 1))) (fn f [n] ($jit (g n))) (let a (f 1)) (set g (fn [x] (* x 10))) [a (f 1) (f 2)]",
+  # Kinds that change, and values that are not scalars.
+  "(fn f [q] ($jit (+ q 1))) [(f 1) (f 1.5) (f 1) (f 100000000000000000000) (try (f \"a\") catch Throwable \"failed\") (f 2)]",
+  "(var x 1) ($jit (set x 2.5)) (let a x) ($jit (set x (+ x 1))) [a x]",
+  "(fn f [s] ($jit (if (== 1 1) s else 2))) [(f 1) (f \"a\") (f nil)]",
+  # Declared types, before and inside.
+  "(var x : Int 1) (let r (try ($jit (set x 2.5)) catch Throwable \"failed\")) [r x]",
+  "($jit (var y : Int 3)) (let r (try (set y 1.5) catch Throwable \"failed\")) [y r]",
+  # Paths that leave a variable alone, or make it only sometimes.
+  "(var x 1) (fn f [c] ($jit (if c (set x (+ x 1)) else 0))) [(f true) x (f false) x]",
+  "(fn f [c] ($jit (if c (var z 1) else (var z 2))) z) [(f true) (f false)]",
+  # Giving up: past 64 bits, division by zero, with nothing half done.
+  "(var r 1) (fn f [n] ($jit (repeat i in n (set r (* r 3)))) r) [(f 10) (f 60) (f 1)]",
+  "(var t 0) (fn f [d] ($jit (do (set t (+ t 1)) (/ 10 d)))) [(f 2) (try (f 0) catch Throwable \"failed\") t]",
+  # What is not compiled still runs, once.
+  "(let log []) (let x ($jit (do (log .push 1) 5))) [x log]",
+  "(fn f [n] ($jit (if (> n 3) (return 9))) 1) [(f 1) (f 5)]",
+  "(fn f [n] (var t 0) (repeat i in n ($jit (if (== i 3) (break) else (set t (+ t i))))) t) [(f 2) (f 9)]",
+  "(fn f [n] ($jit (do (var a n) (fn [] a)))) ((f 3))",
+  "(let g ($jit (fn [x] (+ x 1)))) (g 2)",
+  # One inside another, and in an argument.
+  "[1 ($jit (+ 1 ($jit (* 2 3)))) (+ ($jit 2) ($jit 3))]",
+  "(fn f [a b] (- a b)) (f ($jit (* 3 4)) ($jit 5))",
+  "[($jit true) ($jit nil) ($jit 1.5) ($jit (&& true false)) ($jit (do))]",
+  # Arithmetic builtins called by name.
+  "(var a 1) (var b 2.5) [($jit (+ a 2 3)) ($jit (+ a b 3)) ($jit (- a)) ($jit (- b)) ($jit (* a 2 3)) ($jit (- 10 a 2)) ($jit (/ 100 3 a)) ($jit (* a b 2)) ($jit (/ 10 b 2))]",
+  "(var z -0.0) [($jit (- z)) ($jit (+ z z z)) ($jit (* z 1 1)) ($jit (- z 0 0))]",
+  "(var a 4611686018427387904) [($jit (+ 140737488355327 1 1)) (try ($jit (/ 1 1 0)) catch Throwable \"failed\")]"]
+
 suite "JIT":
   test "known programs give the interpreter's results and errors":
     for source in programs: check agrees(source)
 
   test "taking over a running loop changes nothing":
     for source in loopPrograms: check agrees(source)
+
+  test "a $jit body is what it would be without the mark":
+    for source in regionPrograms:
+      check agrees(source)
+      let bare = source.multiReplace(("($jit ", "(do "))
+      check outcome(source, true) == outcome(bare, false)
+      # As the body of a function rather than a module.
+      check agrees("(fn wrapped [] " & source & ") (wrapped)")
+
+  test "$jit as a value is a function that returns its argument":
+    check outcome("(let f $jit) [(f 3) (f \"a\")]", true) == "[3 \"a\"]"
+
+  test "$jit takes one expression":
+    for source in ["($jit)", "($jit 1 2)", "($jit ^a 1 2)"]:
+      check "$jit takes one expression" in outcome(source, true)
+
+  when jitSupported:
+    test "a $jit body that is not compiled says why, once":
+      var warnings {.global.}: seq[string]
+      proc warningsOf(source: string): seq[string] =
+        warnings = @[]
+        resetJitWarnings()
+        jitWarningSink = proc (text: string) {.gcsafe, raises: [].} =
+          {.cast(gcsafe).}: warnings.add text
+        defer: jitWarningSink = nil
+        discard outcome(source, true)
+        warnings
+      template reason(source, wanted: string) =
+        let got = warningsOf(source)
+        checkpoint source
+        checkpoint $got
+        check got.len == 1
+        if got.len == 1: check wanted in got[0]
+      for source in ["($jit (+ 1 2))",
+          "(var n 9) (var x ($jit (do (var t 0) (for i in ($range 0 n) (set t (+ t i))) t)))",
+          "(var a 1) (var b 2.0) ($jit (+ a b 3))",
+          "(fn f [n] (var t 0) (repeat i in n ($jit (if (> i 2) (set t (+ t i))))) t) (f 9)",
+          "(fn f [n] (let xs []) (repeat i in n (var s 0) ($jit (repeat j in n (set s (+ s j)))) (xs .push s)) xs) (f 20)",
+          "(fn f [n] ($jit (if (< n 2) n else (+ (f (- n 1)) (f (- n 2)))))) (f 12)"]:
+        checkpoint source
+        check warningsOf(source) == newSeq[string]()
+      reason("(repeat i in 3 ($jit (do ($println \"\") 1)))", "uses $println")
+      reason("(var s \"a\") ($jit (== s 1))", "reads `s`, which is a Str")
+      reason("($jit [1 2])", "makes a List")
+      reason("(let xs []) ($jit (xs .push 1))", "reads `xs`, which is a List")
+      reason("(let m {^a 1}) ($jit (+ m/a 1))", "reads a field or an item")
+      reason("(fn f [] ($jit (return 1))) (f)", "returns from the function around it")
+      reason("(fn f [n] ($jit (for i in ($range 0 n) (if (> i 2) (return i)))) 0) (f 9)",
+             "stays interpreted")
+      reason("(var k 1) (fn g [x] (+ x k)) ($jit (do (set k 5) (g 1)))",
+             "assigns `k`, which a function it calls uses")
+      reason("(var r 0) (repeat i in 40 (set r 1) ($jit (repeat j in 90 (set r (* r 3)))))",
+             "it kept meeting an Int past 64 bits")
+      reason("(var k 0) (fn g [x] (+ x k)) (repeat i in 40 (set k i) ($jit (g 1)))",
+             "keep changing")
+      # Later lines are named.
+      reason("($jit (do 1\n2\n[3]))", "(line 3)")
+      # Interpreting everything on request is not worth a warning.
+      let saved = jitEnabled
+      jitEnabled = false
+      jitWarningSink = proc (text: string) {.gcsafe, raises: [].} =
+        {.cast(gcsafe).}: warnings.add text
+      warnings = @[]
+      discard run(compileSource("($jit [1])"), newGlobalScope())
+      check warnings.len == 0
+      jitWarningSink = nil
+      jitEnabled = saved
+
+  test "a $jit body survives a build artifact":
+    let source = "(var n 9) (var x ($jit (do (var t 0) (repeat i in n (set t (+ t i))) t))) [x t]"
+    let chunk = compileSource(source)
+    check run(chunk, newGlobalScope()).print() == "[36 36]"
+    # After a run, so that the machine code is there to be left out.
+    let decoded = decodeExecutableGirBinary(
+      encodeExecutableGirBinary(ExecutableGir(entryIdentity: "m",
+        modules: @[CompiledModule(identity: "m", sourcePath: "m.gene", chunk: chunk,
+          compileInterface: CompileNamespaceInterface())]))).modules[0].chunk
+    check decoded.jitRegions.len == 0
+    check run(decoded, newGlobalScope()).print() == "[36 36]"
 
   test "random programs give the interpreter's results":
     let count = when defined(geneJitFuzz): 20000 else: 400

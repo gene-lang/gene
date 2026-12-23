@@ -31,6 +31,8 @@ var
   scopeReuseEnabled* = true
   jitEnabled* = true
     ## Whether hot scalar functions are compiled to machine code (`jit.nim`).
+  jitWarningSink*: proc (text: string) {.gcsafe, raises: [].} = nil
+    ## Takes the `$jit` warnings that otherwise go to stderr. For tests.
   jitReport* = false
     ## `GENE_JIT_REPORT=1`: a line on stderr for each function compiled or
     ## given up on, with the reason.
@@ -8384,6 +8386,12 @@ proc validGensymBase(base: string): bool =
       return false
   true
 
+proc biJit(args: openArray[Value]): Value {.nimcall.} =
+  ## `$jit` as a value. The compiler handles `($jit e)` itself; passed around,
+  ## it is the function that means the same: its argument.
+  requireOne("jit", args)
+  args[0]
+
 proc biGensym(args: openArray[Value]): Value {.nimcall.} =
   ## `($gensym base)`: a symbol no caller syntax can already use, spelled
   ## `<base>_<module hash>_<depth>_<k>`. Only a running macro body has the
@@ -11447,6 +11455,7 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
                                           acceptsNamed = false))
   result.define("to_sym", builtinNativeFn("to_sym", biToSym))
   result.define("gensym", builtinNativeFn("gensym", biGensym))
+  result.define("jit", builtinNativeFn("jit", biJit))
   result.define("to_int", builtinNativeFn("to_int", biToInt))
   result.define("to_float", builtinNativeFn("to_float", biToFloat))
   result.define("chars", builtinNativeFn("chars", biChars))
@@ -14423,7 +14432,7 @@ template enterVm() =
       flushCallScopePool(gVmPools)
 
 const plainLoopBodyOps = {
-  opNoop, opPushConst, opPop, opNot, opLoadName, opLoadStdlibPath, opLoadNativeFast, opLoadLocal,
+  opNoop, opJitRegion, opPushConst, opPop, opNot, opLoadName, opLoadStdlibPath, opLoadNativeFast, opLoadLocal,
   opLoadLocalField, opLoadLocalFast, opLoadOuterLocal, opDefineLocal, opRedefineLocal,
   opSetLocal, opSetLocalPop, opSetOuterLocal, opMakeList, opMakeListSplice, opMakeMap,
   opMakeHashMap, opMakeNode, opMakeSelector, opApplySelector,
@@ -14758,12 +14767,14 @@ proc resolveMessageContract(fn: Value, selfType: Value, rejectSelf = false,
     proto.chunk[] = original.chunk[]
     proto.chunk.owner = proto
     proto.chunk.dispatchCache = @[]
+    proto.chunk.jitRegions = @[]
     proto.chunk.spawnPublished = false
   if original.scopelessChunk != nil:
     proto.scopelessChunk = Chunk()
     proto.scopelessChunk[] = original.scopelessChunk[]
     proto.scopelessChunk.owner = proto
     proto.scopelessChunk.dispatchCache = @[]
+    proto.scopelessChunk.jitRegions = @[]
     proto.scopelessChunk.spawnPublished = false
   proc resolve(expr: Value): Value =
     try:
@@ -18299,6 +18310,7 @@ proc cloneSuperChunk(chunk: Chunk, owner: FunctionProto,
   result.owner = owner
   result.superType = NIL
   result.dispatchCache = @[]     # sites are per-chunk; the copy starts cold
+  result.jitRegions = @[]
   result.spawnPublished = false
   template childOwner(body: Chunk): FunctionProto =
     (if body == nil or body.owner == nil: nil
@@ -19786,21 +19798,42 @@ proc jitOuterSlot(scope: Scope, depth, slot: int): ptr Value =
     return nil
   addr holder.slots[slot]
 
-proc jitCalleeProto(value: Value, scope: Scope): FunctionProto =
+proc jitScopeAt(scope: Scope, up: int): pointer {.inline.} =
+  var holder {.cursor.} = scope
+  for _ in 0 ..< up:
+    if holder == nil: return nil
+    holder = holder.parent
+  cast[pointer](holder)
+
+proc jitCalleeProto(value: Value, scope: Scope, up: var int): FunctionProto =
   ## The prototype compiled code may call `value` through: a plain function
-  ## with the same defining scope as its caller, so that both read the same
-  ## outer slots and run in the same module.
-  if value.kind != vkFunction or value.isSyntaxFn or value.fnHasErrorLease or
-      value.fnScopeAddr != cast[pointer](scope):
+  ## defined in `scope` or, `up` scopes above it, in one around it, so that its
+  ## outer slots can be found from there and it runs in the same module.
+  if value.kind != vkFunction or value.isSyntaxFn or value.fnHasErrorLease:
     return nil
+  up = 0
+  let defining = value.fnScopeAddr
+  var holder {.cursor.} = scope
+  while holder != nil and cast[pointer](holder) != defining:
+    holder = holder.parent
+    inc up
+  if holder == nil: return nil
   let code {.cursor.} = cast[FunctionCode](value.fnCodeAddr)
   if code == nil or not (code of FunctionProto): return nil
   result = FunctionProto(code)
   if result.boundExecutionPolicy != nil: result = nil
 
-proc jitIsRange(chunk: Chunk, site: int, scope: Scope): bool =
-  ## Whether `$range`, as the instruction at `site` loads it, is the builtin.
+proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
+  ## Whether the instruction at `site` gets the builtin operator `name`, or the
+  ## builtin `$range` when that is empty.
   when dispatchCacheEnabled:
+    if name.len > 0:
+      try:
+        let held = scope.lookupThroughModuleRoot(name, chunk, site)
+        return held.kind == vkNativeFn and held.nativeFastKind != nfkNone and
+          held.nativeFastKind == classifyNativeFastKind(name)
+      except GeneError:
+        return false
     let inst = addr chunk.instructions[site]
     var found: Value
     if not tryLoadStdlibMemberFast(chunk, site, inst[].depth,
@@ -19814,18 +19847,36 @@ proc jitIsRange(chunk: Chunk, site: int, scope: Scope): bool =
   else:
     false
 
+proc jitResolver(scope: Scope): JitResolver =
+  result = proc (depth, slot: int): JitRef =
+    let held = jitOuterSlot(scope, depth, slot)
+    var holder {.cursor.} = scope
+    for _ in 0 ..< depth:
+      if holder != nil: holder = holder.parent
+    if holder != nil and slot >= 0 and slot < holder.slotTypes.len and
+        holder.slotTypes[slot].hasTypeBinding:
+      result.declared = holder.slotTypes[slot].expr
+    if held == nil: return
+    result.found = true
+    result.value = held[]
+    var up = 0
+    let callee = jitCalleeProto(held[], scope, up)
+    if callee != nil:
+      result.kind = jrkFunction
+      result.proto = callee
+      result.up = up
+    elif kindOf(held[]) != jkMixed:
+      result.kind = jrkValue
+
+proc jitBuiltinCheck(scope: Scope): JitBuiltinCheck =
+  result = proc (chunk: Chunk, site: int, name: string): bool =
+    jitIsBuiltin(chunk, site, name, scope)
+
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
                 start = JitStart()): JitOutcome {.noinline.} =
-  let resolve: JitResolver = proc (depth, slot: int): JitRef =
-    let held = jitOuterSlot(scope, depth, slot)
-    if held == nil: return
-    let callee = jitCalleeProto(held[], scope)
-    if callee != nil: return JitRef(kind: jrkFunction, proto: callee)
-    if kindOf(held[]) != jkMixed: return JitRef(kind: jrkValue, value: held[])
-  let isRange: JitRangeCheck = proc (chunk: Chunk, site: int): bool =
-    jitIsRange(chunk, site, scope)
   let started = if jitReport: getMonoTime() else: MonoTime()
-  result = compileJit(proto, kinds, resolve, isRange, start)
+  result = compileJit(proto, kinds, jitResolver(scope),
+                      jitBuiltinCheck(scope), start)
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -19846,14 +19897,15 @@ proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
 proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
   for guard in code.deps:
     if guard.chunk != nil:
-      if not jitIsRange(guard.chunk, guard.slot, scope): return false
+      if not jitIsBuiltin(guard.chunk, guard.slot, guard.name, scope):
+        return false
       continue
     let held = jitOuterSlot(scope, guard.depth, guard.slot)
     if held == nil: return false
     if guard.isFunction:
       let callee {.cursor.} = held[]
       if callee.kind != vkFunction or callee.fnHasErrorLease or
-          callee.fnScopeAddr != cast[pointer](scope):
+          callee.fnScopeAddr != jitScopeAt(scope, guard.up):
         return false
       let body {.cursor.} = cast[FunctionCode](callee.fnCodeAddr)
       if body == nil or not (body of FunctionProto) or
@@ -20019,6 +20071,145 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
     return false
   # The next call should be compiled from its start.
   proto.jit.heat = jitHotWork
+  value = jitBox(words[0], code.ret)
+  true
+
+# --- `$jit` -------------------------------------------------------------------
+
+const
+  JitRegionCodes = 4         ## combinations of kinds one body is kept for
+  JitRegionTries = 8
+
+var
+  jitWarned: HashSet[string]           ## places already warned about
+  jitWarnLock: Lock
+initLock(jitWarnLock)
+
+proc warnJitRegion(loc: SourceLoc, why: string, at = SourceLoc()) =
+  ## Say once for each place in the source that its `$jit` body is interpreted.
+  let key = loc.sourceName & ":" & $loc.line & ":" & $loc.col
+  var fresh = false
+  withLock jitWarnLock:
+    {.cast(gcsafe).}: fresh = not jitWarned.containsOrIncl(key)
+  if not fresh: return
+  var message = "this $jit body stays interpreted: " & why
+  if at.hasSourceLoc and (at.line != loc.line or at.sourceName != loc.sourceName):
+    message.add " (" & (if at.sourceName != loc.sourceName: at.sourceName & ":"
+                        else: "line ") & $at.line & ")"
+  let text = formatDiagnostic("Warning", message, loc)
+  if jitWarningSink != nil: jitWarningSink(text)
+  else: stderr.writeLine text
+
+proc warnJitUnsupported() =
+  var fresh = false
+  withLock jitWarnLock:
+    {.cast(gcsafe).}: fresh = not jitWarned.containsOrIncl("")
+  if not fresh: return
+  let text = "Warning: $jit has no effect on this platform; " &
+    "its bodies are interpreted"
+  if jitWarningSink != nil: jitWarningSink(text)
+  else: stderr.writeLine text
+
+proc resetJitWarnings*() =
+  ## Forget which places have been warned about. For tests.
+  withLock jitWarnLock: jitWarned.clear()
+
+proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
+                  value: var Value): bool {.noinline.} =
+  ## Run the `$jit` body after the instruction at `site` as machine code. False
+  ## means nothing has happened and the interpreter runs it. The caller has
+  ## checked that no budget runs.
+  if not jitEnabled or interpreterObserved(): return false
+  when not jitSupported:
+    warnJitUnsupported()
+    return false
+  let inst = addr chunk.instructions[site]
+  # As for functions, code shared with other threads is only read.
+  let shared = chunk.spawnPublished
+  if inst[].depth >= chunk.jitRegions.len:
+    if shared:
+      warnJitRegion(instructionLocAt(chunk, site),
+        "it was shared with a worker before it was compiled")
+      return false
+    chunk.jitRegions.setLen(inst[].depth + 1)
+  let region = addr chunk.jitRegions[inst[].depth]
+  if region[].never: return false
+  proc kindNow(scope: Scope, known: JitVariable): JitKind {.inline.} =
+    let held = jitOuterSlot(scope, known.depth, known.slot)
+    if held == nil: jkNone else: kindOf(held[])
+  var code: JitCode
+  for i in 0 ..< region[].codes.len:
+    let candidate {.cursor.} = cast[JitCode](region[].codes[i])
+    var fits = true
+    for known in candidate.variables:
+      if not known.fresh and scope.kindNow(known) != known.kind:
+        fits = false
+        break
+    if not fits: continue
+    if candidate.jitGuardsHold(scope):
+      code = candidate
+    elif not shared:
+      # Compiled against a function or a value that has been replaced.
+      region[].codes.delete i
+    break
+  if code == nil:
+    if shared: return false
+    let loc = instructionLocAt(chunk, site)
+    if region[].tries >= JitRegionTries:
+      region[].never = true
+      region[].codes = @[]
+      warnJitRegion(loc,
+        "the kinds of its variables, or a function it calls, keep changing")
+      return false
+    inc region[].tries
+    let started = if jitReport: getMonoTime() else: MonoTime()
+    let owner = if chunk.owner != nil and chunk.owner.chunk == chunk: chunk.owner
+                else: nil
+    let made = compileJitRegion(chunk, site + 1, inst[].intArg, owner,
+                                jitResolver(scope), jitBuiltinCheck(scope))
+    if jitReport:
+      let name = "a $jit body (" & loc.sourceName & ":" & $loc.line & ")"
+      if made.code != nil:
+        stderr.writeLine "jit: compiled " & name & " -> " & $made.code.ret &
+          ", " & $made.functions & " function(s), " & $made.bytes & " bytes, " &
+          $(getMonoTime() - started).inMicroseconds & " us"
+      else:
+        stderr.writeLine "jit: " & name & " stays interpreted: " & made.why
+    if made.code == nil:
+      if made.permanent: region[].never = true
+      warnJitRegion(loc, made.why, made.loc)
+      return false
+    if region[].codes.len >= JitRegionCodes: region[].codes.delete 0
+    region[].codes.add made.code
+    code = made.code
+  if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
+  # Word 0 is the result's.
+  var words {.noinit.}: array[65, uint64]
+  for i, known in code.variables:
+    words[i + 1] = 0
+    if known.kind notin {jkNone, jkMixed}:
+      discard jitUnbox(jitOuterSlot(scope, known.depth, known.slot)[],
+                       known.kind, words[i + 1])
+  var context = JitContext(stackLimit: currentJitStackLimit())
+  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
+                addr context) != 0:
+    if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0:
+      if not shared:
+        region[].never = true
+        region[].codes = @[]
+      warnJitRegion(instructionLocAt(chunk, site),
+        "it kept meeting an Int past 64 bits, a zero divisor or a very deep " &
+        "recursion")
+    return false
+  for i, known in code.variables:
+    if known.output == jkNone: continue
+    let changed = jitBox(words[i + 1], known.output)
+    if known.depth == 0:
+      scope.redefineSlot(known.slot, known.name, changed)
+      if known.declares.kind != vkNil:
+        scope.declareType(known.name, known.declares)
+    else:
+      scope.assignSlotAt(known.depth, known.slot, known.name, changed)
   value = jitBox(words[0], code.ret)
   true
 
@@ -24361,6 +24552,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           proto.chunk[] = chunk.functions[plan.functionIndex].chunk[]
           proto.chunk.owner = proto
           proto.chunk.dispatchCache = @[]
+          proto.chunk.jitRegions = @[]
           proto.chunk.spawnPublished = false
           let callback = newFunction(proto.name, proto.params, proto, bound)
           rejectCallerEnvEscape("pipeline callback capture", callback)
@@ -26809,6 +27001,12 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           let stream = spop()
           requireStream("for iterator", stream)
           stream.closeStream()
+        of opJitRegion:
+          if evalBudget == nil and instructionBudget <= 0:
+            var computed: Value
+            if tryJitRegion(chunk, ip - 1, scope, computed):
+              spush computed
+              ip = inst[].intArg
         of opLoopEnter:
           inlineLoops.add InlineLoopTarget(frameDepth: frames.len, stackBase: sp,
             breakIp: inst[].intArg, continueIp: inst[].depth)

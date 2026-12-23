@@ -375,6 +375,15 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         let d = s.destination(inst.dst, Scratch0)
         a.ldr(d, Scratch1, int(inst.a.imm) * 8)
         a.finish(s, inst.dst, d)
+    of irOutput:
+      if inst.a.kind == okReg and s.fn.classes[inst.a.reg] == rcFloat:
+        let held = a.floatIn(s, inst.a, FScratch0)
+        a.ldr(Scratch1, ContextReg, 16)
+        a.fstr(held, Scratch1, int(inst.b.imm) * 8)
+      else:
+        let held = a.intIn(s, inst.a, Scratch0)
+        a.ldr(Scratch1, ContextReg, 16)
+        a.str(held, Scratch1, int(inst.b.imm) * 8)
     of irIntToFloat:
       let d = s.destination(inst.dst, FScratch0)
       a.rrr(0x9E620000'u32, d, a.intIn(s, inst.a, Scratch0), 0)   # scvtf

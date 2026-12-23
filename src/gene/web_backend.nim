@@ -2981,6 +2981,13 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       value.head.body.len == 2 and value.head.body[0].isSym("gene") and
       value.head.body[1].isSym("range"):
     return analysis.analyzePathRange(value, bindings, loc)
+  if value.head.kind == vkNode and value.head.head.isSym("path") and
+      value.head.body.len == 2 and value.head.body[0].isSym("gene") and
+      value.head.body[1].isSym("jit"):
+    # Only a hint; JavaScript engines compile everything themselves.
+    if value.props.len != 0 or value.body.len != 1:
+      raise webError(loc, "$jit takes one expression; use (do ...) for several")
+    return analysis.analyzeExpr(value.body[0], bindings, expected)
   let dotSend = value.body.len >= 2 and (value.body[0].isSym("~") or value.body[0].isSym("?~"))
   if not dotSend and ((value.head.kind == vkNode and value.head.head.isSym("Path")) or
       (value.head.kind == vkSymbol and bindings.hasKey(value.head.symVal) and
