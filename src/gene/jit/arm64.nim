@@ -6,6 +6,7 @@
 ## `JitContext`. To bail, any function branches to one address that restores the
 ## stack pointer the entry saved and returns 1, dropping every frame between.
 
+import ../types
 import ./[ir, regalloc]
 
 type
@@ -105,7 +106,7 @@ proc fldr(a: var Asm, r, n, offset: int) = a.loadStore(0xFD400000'u32, r, n, off
 proc fstr(a: var Asm, r, n, offset: int) = a.loadStore(0xFD000000'u32, r, n, offset)
 
 type CC = enum
-  ccEq = 0, ccNe = 1, ccLo = 3, ccMi = 4, ccPl = 5, ccVs = 6, ccHi = 8,
+  ccEq = 0, ccNe = 1, ccHs = 2, ccLo = 3, ccMi = 4, ccPl = 5, ccVs = 6, ccHi = 8,
   ccLs = 9, ccGe = 10, ccLt = 11, ccGt = 12, ccLe = 13
 
 proc inverse(cc: CC): CC = CC(ord(cc) xor 1)
@@ -315,6 +316,130 @@ proc divide(a: var Asm, s: FnState, inst: IrInst) =
     a.put 0x9B008000'u32 or uint32(m) shl 16 or uint32(n) shl 10 or uint32(d) # msub
   a.finish(s, inst.dst, d)
 
+# --- Heap reads ---------------------------------------------------------------
+# x0-x7 hold nothing between instructions, so a read works in them.
+
+proc shiftRight(a: var Asm, d, n, by: int) =             # lsr
+  a.put 0xD340FC00'u32 or uint32(by) shl 16 or uint32(n) shl 5 or uint32(d)
+
+proc payload(a: var Asm, d, n: int) =                    # ubfx d, n, #0, #48
+  a.put 0xD340BC00'u32 or uint32(n) shl 5 or uint32(d)
+
+proc compareTag(a: var Asm, n: int, tag: uint64) =
+  ## Leaves the value's own tag in x6.
+  a.shiftRight(6, n, layout.tagShift)
+  a.loadImm(7, int64(tag))
+  a.rrr(0xEB00001F'u32, 0, 6, 7)
+
+proc findField(a: var Asm, s: FnState, inst: IrInst, found, missing: int) =
+  ## To `found` with the entry's address in x3, or to `missing`.
+  let base = a.intIn(s, inst.a, Scratch0)
+  let table = if inst.heap == jkMap: layout.mapEntries else: layout.nodeProps
+  a.payload(0, base)
+  a.ldr(1, 0, table)                                     # length
+  a.ldr(3, 0, table + 8)
+  a.loadImm(4, cast[int64](inst.key))
+  let scan = a.newLabel
+  let hint = if inst.hint >= 0 and inst.hint < 64: int(inst.hint) else: 0
+  if hint > 0:
+    # Where it was when this was compiled, before looking from the start.
+    a.put 0xF100001F'u32 or uint32(hint) shl 10 or 1'u32 shl 5     # cmp x1
+    a.jumpIf(ccLs, scan)
+    a.ldr(5, 3, 8 + hint * 16)
+    a.rrr(0xEB00001F'u32, 0, 5, 4)
+    a.jumpIf(ccNe, scan)
+    a.addImm(3, 3, 8 + hint * 16)
+    a.jump(found)
+    a.bindLabel(scan)
+  a.jumpZero(1, missing, zero = true)
+  a.addImm(3, 3, 8)
+  let top = a.newLabel
+  a.bindLabel(top)
+  a.ldr(5, 3, 0)
+  a.rrr(0xEB00001F'u32, 0, 5, 4)
+  a.jumpIf(ccEq, found)
+  a.addImm(3, 3, 16)
+  a.put 0xF1000421'u32                                   # subs x1, x1, #1
+  a.jumpIf(ccNe, top)
+  a.jump(missing)
+
+proc readField(a: var Asm, s: FnState, inst: IrInst) =
+  let found = a.newLabel
+  if inst.op == irField:
+    a.findField(s, inst, found, s.bailLabel)
+    a.bindLabel(found)
+    let d = s.destination(inst.dst, Scratch0)
+    a.ldr(d, 3, 8)
+    a.finish(s, inst.dst, d)
+  else:
+    let absent = a.newLabel
+    a.findField(s, inst, s.bailLabel, absent)
+    a.bindLabel(absent)
+
+proc readItem(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(1, 0, layout.listItems)                          # length
+  a.ldr(2, 0, layout.listItems + 8)
+  if inst.b.kind == okImm:
+    a.loadImm(3, inst.b.imm)
+    if inst.b.imm < 0: a.rrr(0x8B000000'u32, 3, 3, 1)
+  else:
+    # A negative index counts from the end.
+    let index = a.intIn(s, inst.b, Scratch1)
+    a.rrr(0x8B000000'u32, 3, index, 1)                   # add
+    a.put 0xF100001F'u32 or uint32(index) shl 5          # cmp index, #0
+    a.put 0x9A80B000'u32 or uint32(index) shl 16 or 3'u32 shl 5 or 3'u32 # csel lt
+  a.rrr(0xEB00001F'u32, 0, 3, 1)
+  a.jumpIf(ccHs, s.bailLabel)
+  a.addImm(2, 2, 8)
+  let d = s.destination(inst.dst, Scratch0)
+  a.put 0xF8607800'u32 or 3'u32 shl 16 or 2'u32 shl 5 or uint32(d) # ldr d,[x2,x3,lsl 3]
+  a.finish(s, inst.dst, d)
+
+proc unbox(a: var Asm, s: FnState, inst: IrInst) =
+  let n = a.intIn(s, inst.a, Scratch0)
+  case inst.op
+  of irUnboxInt:
+    a.compareTag(n, layout.intTag)
+    a.jumpIf(ccNe, s.bailLabel)
+    let d = s.destination(inst.dst, Scratch0)
+    a.put 0x9340BC00'u32 or uint32(n) shl 5 or uint32(d) # sbfx d, n, #0, #48
+    a.finish(s, inst.dst, d)
+  of irUnboxFloat:
+    let d = s.destination(inst.dst, FScratch0)
+    let stored = a.newLabel
+    let done = a.newLabel
+    a.jumpZero(n, s.bailLabel, zero = true)              # nil
+    a.compareTag(n, layout.floatLimit)
+    a.jumpIf(ccLo, stored)
+    a.loadImm(7, int64(layout.floatZeroTag))
+    a.rrr(0xEB00001F'u32, 0, 6, 7)
+    a.jumpIf(ccNe, s.bailLabel)
+    a.fmovFromInt(d, ZR)
+    a.jump(done)
+    a.bindLabel(stored)
+    a.fmovFromInt(d, n)
+    a.bindLabel(done)
+    a.finish(s, inst.dst, d)
+  of irUnboxBool:
+    a.loadImm(7, cast[int64](FALSE.bits))
+    a.rrr(0xCB000000'u32, 6, n, 7)                       # sub
+    a.put 0xF10004DF'u32                                 # cmp x6, #1
+    a.jumpIf(ccHi, s.bailLabel)
+    let d = s.destination(inst.dst, Scratch0)
+    a.movReg(d, 6)
+    a.finish(s, inst.dst, d)
+  of irUnboxNil: a.jumpZero(n, s.bailLabel, zero = false)
+  else:
+    a.compareTag(n, (case inst.heap
+                     of jkList: layout.listTag
+                     of jkMap: layout.mapTag
+                     else: layout.nodeTag))
+    a.jumpIf(ccNe, s.bailLabel)
+    let d = s.destination(inst.dst, Scratch0)
+    a.movReg(d, n)
+    a.finish(s, inst.dst, d)
+
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
                   entries: openArray[int], bailLabel: int): bool =
   var s = FnState(fn: functions[index], bailLabel: bailLabel)
@@ -384,6 +509,16 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         let held = a.intIn(s, inst.a, Scratch0)
         a.ldr(Scratch1, ContextReg, 16)
         a.str(held, Scratch1, int(inst.b.imm) * 8)
+    of irSize:
+      a.payload(0, a.intIn(s, inst.a, Scratch0))
+      let d = s.destination(inst.dst, Scratch0)
+      a.ldr(d, 0, layout.listItems)
+      a.finish(s, inst.dst, d)
+    of irItem: a.readItem(s, inst)
+    of irField, irNoField: a.readField(s, inst)
+    of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
+      a.unbox(s, inst)
+    of irBail: a.jump(s.bailLabel)
     of irIntToFloat:
       let d = s.destination(inst.dst, FScratch0)
       a.rrr(0x9E620000'u32, d, a.intIn(s, inst.a, Scratch0), 0)   # scvtf

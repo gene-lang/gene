@@ -12039,3 +12039,44 @@ proc isDeepFrozen*(v: Value): bool =
     true
   else:
     false
+
+type HeapLayout* = object
+  ## Where compiled code finds what it reads, in bytes from the start of a
+  ## heap object, and the tags of the values it tests.
+  valid*: bool             ## a List, a Map and an instance read back right
+  listItems*, mapEntries*, nodeProps*: int
+  tagShift*: int
+  intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
+
+proc heapLayout*(): HeapLayout =
+  ## Measured on real objects rather than assumed, and tried out once. A seq is
+  ## a length and a pointer to a block whose items follow one word.
+  result.tagShift = TAG_SHIFT
+  result.intTag = INT_TAG
+  result.listTag = LIST_TAG
+  result.mapTag = MAP_TAG
+  result.nodeTag = NODE_TAG
+  result.floatZeroTag = FLOATZERO_TAG
+  result.floatLimit = MISSING_TAG
+  let key = internStrValue(newStr("layout"))
+  var props = initPropTable()
+  props.putKey(key, newInt(7))
+  let list = newList(@[newInt(5), newInt(6)])
+  let map = newMap(props)
+  let node = newNode(NIL, props = props)
+  template payload(v: Value): int = cast[int](v.bits and PAYLOAD_MASK)
+  let l = cast[ptr GeneList](payload(list))
+  let m = cast[ptr GeneMap](payload(map))
+  let n = cast[ptr GeneNode](payload(node))
+  result.listItems = cast[int](addr l.items) - payload(list)
+  result.mapEntries = cast[int](addr m.entries.data) - payload(map)
+  result.nodeProps = cast[int](addr n.props.data) - payload(node)
+  proc word(address: int): uint64 = cast[ptr uint64](address)[]
+  let items = int(word(payload(list) + result.listItems + 8))
+  result.valid = word(payload(list) + result.listItems) == 2 and
+    word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits
+  for (base, offset) in [(payload(map), result.mapEntries),
+                         (payload(node), result.nodeProps)]:
+    let entries = int(word(base + offset + 8))
+    result.valid = result.valid and word(base + offset) == 1 and
+      word(entries + 8) == key.bits and word(entries + 16) == newInt(7).bits

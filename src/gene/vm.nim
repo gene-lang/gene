@@ -19766,6 +19766,10 @@ var jitHotWork* = 500'i32
     ## interpreter takes 20 to 50 ns for the least of these, so by then it has
     ## spent about what the compile costs. Tests lower it.
 
+when defined(geneJitStats):
+  var jitEntries*: int
+    ## Runs of compiled code that did not give up, for tests of its coverage.
+
 var jitStackLimit {.threadvar.}: pointer
 
 proc currentJitStackLimit(): pointer =
@@ -19824,10 +19828,10 @@ proc jitCalleeProto(value: Value, scope: Scope, up: var int): FunctionProto =
   if result.boundExecutionPolicy != nil: result = nil
 
 proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
-  ## Whether the instruction at `site` gets the builtin operator `name`, or the
-  ## builtin `$range` when that is empty.
+  ## Whether the instruction at `site` gets the builtin operator `name`, the
+  ## builtin `$range` when that is empty, or `$size`.
   when dispatchCacheEnabled:
-    if name.len > 0:
+    if name.len > 0 and name[0] != '$':
       try:
         let held = scope.lookupThroughModuleRoot(name, chunk, site)
         return held.kind == vkNativeFn and held.nativeFastKind != nfkNone and
@@ -19843,7 +19847,10 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
                                  chunk.constants[inst[].intArg], scope)
       except GeneError:
         return false
-    found.kind == vkNativeFn and found.nativeCallImpl == biRange
+    if name == "$size":
+      found.kind == vkNativeFn and found.nativeCallImpl == biListSize
+    else:
+      found.kind == vkNativeFn and found.nativeCallImpl == biRange
   else:
     false
 
@@ -19873,10 +19880,11 @@ proc jitBuiltinCheck(scope: Scope): JitBuiltinCheck =
     jitIsBuiltin(chunk, site, name, scope)
 
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
-                start = JitStart()): JitOutcome {.noinline.} =
+                start = JitStart(),
+                samples: seq[uint64] = @[]): JitOutcome {.noinline.} =
   let started = if jitReport: getMonoTime() else: MonoTime()
   result = compileJit(proto, kinds, jitResolver(scope),
-                      jitBuiltinCheck(scope), start)
+                      jitBuiltinCheck(scope), start, samples)
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -19935,16 +19943,33 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
   of jkBool:
     result = value.kind == vkBool
     if result: word = uint64(ord(value.boolVal))
-  else:
+  of jkNil:
     result = value.kind == vkNil
     word = 0
+  else:
+    # A heap value, borrowed from whoever holds it for the length of the run.
+    result = kindOf(value) == kind
+    word = value.bits
 
 proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
   case kind
   of jkInt: newInt(cast[int64](word))
   of jkFloat: newFloat(cast[float64](word))
   of jkBool: newBool(word != 0)
+  of heapKinds: ownedValueFromBits(word)
   else: NIL
+
+proc jitSample(value: Value): uint64 {.inline.} =
+  if kindOf(value) in heapKinds: value.bits else: 0
+
+proc jitRefsPending(scope: Scope): bool {.inline.} =
+  ## A module still being assembled: what a variable or a field holds may stand
+  ## for something else.
+  scope != nil and scope.moduleRefs != nil and
+    scope.moduleRefs.pendingStructural != 0
+
+proc jitArgsChecked(proto: FunctionProto, scope: Scope,
+                    args: openArray[Value]): bool {.noinline.}
 
 proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
                 argsStart: int, value: var Value): bool {.noinline.} =
@@ -19952,7 +19977,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   ## first when it has become worth it. False means the call has had no effect
   ## and the interpreter must make it. The caller has checked the argument
   ## count and that no budget, lease or policy applies.
-  if not jitEnabled or interpreterObserved(): return false
+  if not jitEnabled or interpreterObserved() or scope.jitRefsPending: return false
   # Code shared with other threads is only read: it is entered if it was
   # compiled before it was shared, and its counters are left alone.
   let shared = proto.chunk == nil or proto.chunk.spawnPublished
@@ -19969,8 +19994,11 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
           not (proto.jit.heat == 1 and proto.wantsEagerCompile):
         return false
     var kinds: seq[JitKind]
-    for i in 0 ..< proto.params.len: kinds.add kindOf(stack[argsStart + i])
-    let made = jitCompile(proto, scope, kinds)
+    var samples: seq[uint64]
+    for i in 0 ..< proto.params.len:
+      kinds.add kindOf(stack[argsStart + i])
+      samples.add jitSample(stack[argsStart + i])
+    let made = jitCompile(proto, scope, kinds, samples = samples)
     inc proto.jit.tries
     if made.code == nil:
       if made.permanent or proto.jit.tries >= JitMaxTries:
@@ -19989,7 +20017,9 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
     if not jitUnbox(stack[argsStart + i], code.params[i], words[i]):
       accepted = false
       break
-  if not accepted or not code.jitGuardsHold(scope):
+  if not accepted or not code.jitGuardsHold(scope) or
+      (code.checksArgs and count > 0 and not proto.jitArgsChecked(scope,
+         stack.toOpenArray(argsStart, argsStart + count - 1))):
     if not shared:
       inc code.misses
       if code.misses >= JitMissLimit:
@@ -20002,12 +20032,19 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
                 addr context) != 0:
     # Running the call twice is only worth it when it is rare.
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0 and not shared:
+      if code.reads and proto.jit.tries < JitMaxTries:
+        # Some object holds another kind of value than the one looked at.
+        proto.jit.phase = jpCold
+        proto.jit.heat = jitHotWork
+        proto.jit.code = nil
+        return false
       proto.jit.phase = jpNever
       if jitReport:
         stderr.writeLine "jit: " & proto.name &
           " dropped: it kept leaving compiled code"
       proto.jit.code = nil
     return false
+  when defined(geneJitStats): inc jitEntries
   if not shared: code.misses = 0
   value = jitBox(words[0], code.ret)
   true
@@ -20023,16 +20060,20 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
   if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
       chunk.spawnPublished or scope.slotMirror or scope.parent == nil or
       scope.strictErrorLease != nil or proto.boundExecutionPolicy != nil or
-      not proto.needsCallScope:
+      not proto.needsCallScope or scope.jitRefsPending:
     return false
   let count = proto.localNames.len
   if count == 0 or count > 64 or count > scope.slots.len: return false
   var ranges: seq[JitRange]
   if height - base > 2 * JitMaxRanges or (height - base) mod 2 != 0: return false
   for at in countup(base, height - 1, 2):
-    if stack[at].kind != vkRange or not stack[at + 1].isSmallInt: return false
-    ranges.add JitRange(step: stack[at].rangeStep,
-                        inclusive: stack[at].rangeInclusive)
+    if not stack[at + 1].isSmallInt: return false
+    if stack[at].kind == vkList:
+      ranges.add JitRange(overList: true)
+    elif stack[at].kind == vkRange:
+      ranges.add JitRange(step: stack[at].rangeStep,
+                          inclusive: stack[at].rangeInclusive)
+    else: return false
   template kindAt(slot: int): JitKind =
     (if scope.slotDefined(slot): kindOf(scope.slots[slot]) else: jkNone)
   var code {.cursor.} = cast[JitCode](proto.jit.loopCode)
@@ -20050,7 +20091,12 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
       return false
     inc proto.jit.loopTries
     var start = JitStart(ip: header, ranges: ranges)
-    for slot in 0 ..< count: start.slots.add kindAt(slot)
+    for slot in 0 ..< count:
+      start.slots.add kindAt(slot)
+      start.samples.add(if scope.slotDefined(slot): jitSample(scope.slots[slot])
+                        else: 0)
+    for i in 0 ..< ranges.len:
+      start.rangeSamples.add jitSample(stack[base + 2 * i])
     let made = jitCompile(proto, scope.parent, @[], start)
     if made.code == nil:
       return false
@@ -20062,16 +20108,20 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
     if code.params[slot] notin {jkNone, jkMixed}:
       discard jitUnbox(scope.slots[slot], code.params[slot], words[slot])
   for i in 0 ..< ranges.len:
-    words[count + 2 * i] = cast[uint64](stack[base + 2 * i].rangeStop)
+    words[count + 2 * i] =
+      if ranges[i].overList: stack[base + 2 * i].bits
+      else: cast[uint64](stack[base + 2 * i].rangeStop)
     words[count + 2 * i + 1] = cast[uint64](stack[base + 2 * i + 1].smallIntVal)
   var context = JitContext(stackLimit: currentJitStackLimit())
   if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
                 addr context) != 0:
     dec code.credit
     if code.credit <= 0:
-      proto.jit.loopPhase = jpNever
+      # Code that reads is compiled again for what it met, a few times.
+      if not code.reads: proto.jit.loopPhase = jpNever
       proto.jit.loopCode = nil
     return false
+  when defined(geneJitStats): inc jitEntries
   # The next call should be compiled from its start.
   proto.jit.heat = jitHotWork
   value = jitBox(words[0], code.ret)
@@ -20129,7 +20179,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   ## Run the `$jit` body after the instruction at `site` as machine code. False
   ## means nothing has happened and the interpreter runs it. The caller has
   ## checked that no budget runs.
-  if not jitEnabled or interpreterObserved(): return false
+  if not jitEnabled or interpreterObserved() or scope.jitRefsPending: return false
   when not jitSupported:
     warnJitUnsupported()
     return false
@@ -20169,7 +20219,8 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
       region[].never = true
       region[].codes = @[]
       warnJitRegion(chunk, site,
-        "the kinds of its variables, or a function it calls, keep changing")
+        "the kinds of its variables or of what it reads, or a function it " &
+        "calls, keep changing")
       return false
     inc region[].tries
     let started = if jitReport: getMonoTime() else: MonoTime()
@@ -20205,13 +20256,27 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
                 addr context) != 0:
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0:
-      if not shared:
-        region[].never = true
-        region[].codes = @[]
+      if shared: return false
+      if code.reads:
+        # Compiled again for what it met, until `tries` runs out.
+        for i in 0 ..< region[].codes.len:
+          if cast[pointer](region[].codes[i]) == cast[pointer](code):
+            region[].codes.delete i
+            break
+        return false
+      region[].never = true
+      region[].codes = @[]
       warnJitRegion(chunk, site,
         "it kept meeting an Int past 64 bits, a zero divisor or a very deep " &
         "recursion")
     return false
+  when defined(geneJitStats): inc jitEntries
+  # Everything is owned before anything is stored: a store can drop the object
+  # that another of these values was read from.
+  value = jitBox(words[0], code.ret)
+  var held: seq[Value]
+  for i, known in code.variables:
+    if known.output in heapKinds: held.add ownedValueFromBits(words[i + 1])
   for i, known in code.variables:
     if known.output == jkNone: continue
     let changed = jitBox(words[i + 1], known.output)
@@ -20221,7 +20286,6 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
         scope.declareType(known.name, known.declares)
     else:
       scope.assignSlotAt(known.depth, known.slot, known.name, changed)
-  value = jitBox(words[0], code.ret)
   true
 
 proc jitLoopFuel(chunk: Chunk): int {.inline.} =
@@ -38009,6 +38073,16 @@ proc plannedArgsSatisfied(plans: CheckPlans, calleeScope: Scope,
   for i in 0 ..< args.len:
     if not planSatisfied(plans.params[i], args[i], calleeScope): return false
   true
+
+proc jitArgsChecked(proto: FunctionProto, scope: Scope,
+                    args: openArray[Value]): bool {.noinline.} =
+  ## Whether arguments need nothing from the parameter types that compiled code
+  ## cannot test itself, a type's name or `(List Int)`. The interpreter makes
+  ## the plans for that at the function's first call.
+  if proto.bindPlans == nil or activeWorkerThread or checkPlansOff():
+    return false
+  try: plannedArgsSatisfied(proto.bindPlans, scope, args)
+  except GeneError: false
 
 proc bindCallScopeImpl(callee: Value, proto: FunctionProto, args: openArray[Value],
                        named: NamedArgs, callerScope: Scope,

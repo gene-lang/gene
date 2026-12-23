@@ -223,14 +223,17 @@ function gives the same results and errors as an interpreted one. Other
 platforms interpret everything.
 
 A function is compiled when its only effect is its result: arithmetic,
-comparisons, `if`, `&&`, `||`, `while`, `repeat`, `for` over a `$range`,
-`break`, `continue`, local variables, and calls to other such functions, over
-`Int`, `Float`, `Bool`, and `nil`. One that touches a list, a map, a string, or
-an instance, sends a message, or assigns an outer variable stays interpreted.
+comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
+`$range`, `break`, `continue`, local variables, and calls to other such
+functions. It works on `Int`, `Float`, `Bool`, and `nil`, and it can read them
+out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
+One that makes or changes a List, a Map, or an instance, uses a string, sends a
+message, or assigns an outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is
-compiled again for those. A function is compiled once its calls, its calls to
+compiled again for those. What a field or a List holds is learned the same way,
+so a List of only `Int`s or only `Float`s suits it best. A function is compiled once its calls, its calls to
 itself, and the iterations of its loops add up to 500, which takes the
 interpreter about as long as the compile does. A loop that is already running
 switches to compiled code there and then, without waiting for the next call.

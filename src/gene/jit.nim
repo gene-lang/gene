@@ -15,7 +15,7 @@ import ./jit/[arm64, codemem, frontend, ir]
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
   frontend.JitBuiltinCheck, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
-  arm64.JitContext
+  arm64.JitContext, ir.heapKinds
 
 const jitSupported* =
   defined(arm64) and codeMemorySupported and not defined(geneNoJit)
@@ -32,6 +32,8 @@ type
     variables*: seq[JitVariable]  ## of a region: its words from 1 on
     ret*: JitKind
     deps*: seq[JitGuard]
+    reads*: bool             ## compiled for the values some object held
+    checksArgs*: bool        ## see `JitUnit`
     credit*: int             ## bails left before the code is dropped
     misses*: int             ## entries refused in a row, by kind or by guard
 
@@ -51,7 +53,11 @@ type
     permanent*: bool
     bytes*, functions*: int
 
-const JitCredit* = 8
+const
+  JitCredit* = 8
+  JitReadCredit* = 2
+    ## For code that also bails when an object holds something new. It is then
+    ## compiled again, so there is less to gain from trying it on.
 
 when jitSupported:
   proc assemble(unit: JitUnit, code: JitCode): JitOutcome =
@@ -64,7 +70,9 @@ when jitSupported:
     code.entry = cast[JitEntry](code.memory.base)
     code.ret = unit.functions[0].ret
     code.variables = unit.variables
-    code.credit = JitCredit
+    code.reads = unit.reads
+    code.checksArgs = unit.checksArgs
+    code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:
       if dep.chunk != nil:
         code.deps.add JitGuard(chunk: dep.chunk, slot: dep.slot, name: dep.name)
@@ -85,9 +93,9 @@ template attempt(body: untyped): JitOutcome =
 
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
                  resolve: JitResolver, isBuiltin: JitBuiltinCheck,
-                 start = JitStart()): JitOutcome =
+                 start = JitStart(), samples: seq[uint64] = @[]): JitOutcome =
   attempt:
-    assemble(buildUnit(proto, params, resolve, isBuiltin, start),
+    assemble(buildUnit(proto, params, resolve, isBuiltin, start, samples),
              JitCode(params: (if start.slots.len > 0: start.slots else: params),
                      start: start.ip, ranges: start.ranges))
 

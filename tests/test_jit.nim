@@ -55,6 +55,7 @@ type
     vars: seq[tuple[name: string, kind: Kind, settable: bool]]
     helpers: seq[tuple[name: string, params: seq[Kind], ret: Kind]]
     fresh: int
+    data: bool               ## functions take `d`, one of `dataForms`
     marks: bool              ## wrap some statements in `$jit`
 
 const
@@ -62,6 +63,15 @@ const
     "140737488355327", "-140737488355328", "3037000500", "-3037000499",
     "99999999999"]
   floatEdges = ["0.0", "1.0", "-1.5", "0.1", "1e300", "-1e300", "1e-300", "3.25"]
+
+const dataForms = [
+  # The same names, holding other kinds, other orders, or nothing.
+  "{^ints [3 -1 7 2] ^floats [0.5 -2.0 3.25] ^flags [true false] ^p (P ^x 5 ^y 1.5) ^grid [[1 2] [3 4] [5 6]] ^rows [{^a 1 ^b 2} {^a 5 ^b 3} {^b 4 ^a -9}]}",
+  "{^grid [[9] [8 7] [6]] ^rows [{^a 4 ^c 1} {^a 3} {^a 2 ^c 5}] ^p (P ^y -0.0 ^x -4) ^flags [false] ^floats [1.0 2.0] ^ints [140737488355327 1 2]}",
+  "{^ints [1 2 3] ^floats [1.0 2.0] ^flags [true false] ^p {^y 2.5 ^x 6} ^grid [[1 2] [3 4] [5]] ^rows [{^a 1 ^b nil} {^b 2 ^a 7} {^a 0}]}",
+  "{^ints [1 2.5 3] ^floats [1.0 2] ^flags [nil true] ^p (Q ^z 0 ^y 2.0 ^x 3) ^grid [[1 2.0] [3 4]] ^rows [{^a 1.5}]}",
+  "{^ints [] ^floats [] ^flags [] ^p {^x 1 ^y 2.0} ^grid [] ^rows []}",
+  "{^ints [100000000000000000000 1] ^floats [1.0] ^flags [true] ^p nil ^grid [[] [1]] ^rows [{}] }"]
 
 proc expr(g: var Gen, kind: Kind, depth: int): string
 
@@ -78,11 +88,33 @@ proc leaf(g: var Gen, kind: Kind): string =
 proc expr(g: var Gen, kind: Kind, depth: int): string =
   if depth <= 0: return g.leaf(kind)
   template sub(k: Kind): string = g.expr(k, depth - 1)
+  if g.data and g.r.rand(3) == 0:
+    # Some indexes run from the end, and a few past it.
+    let n = $g.fresh
+    inc g.fresh
+    case kind
+    of kInt:
+      case g.r.rand(8)
+      of 0: return "d/p/x"
+      of 1: return "d/ints/" & $g.r.rand(-2 .. 2)
+      of 2: return "($size d/ints)"
+      of 3: return "($size d/grid/0)"
+      of 4: return "(?? d/rows/" & $g.r.rand(-1 .. 2) & "/b " & sub(kInt) & ")"
+      of 5: return "(do (let at" & n & " (// " & sub(kInt) & " 3)) (let row" & n & " d/rows/0) (+ row" & n & "/a (?? d/ints/%at" & n & " 6)))"
+      of 6: return "(do (let at" & n & " (// " & sub(kInt) & " 3)) d/grid/%at" & n & "/0)"
+      of 7: return "(do (var sum" & n & " 0) (for item" & n & " in d/ints (set sum" & n & " (+ sum" & n & " item" & n & "))) (// sum" & n & " 1000003))"
+      else: return "(do (var sum" & n & " 0) (for line" & n & " in d/grid (for item" & n & " in line" & n & " (if (> item" & n & " 5) (break)) (set sum" & n & " (+ sum" & n & " item" & n & ")))) sum" & n & ")"
+    of kFloat:
+      return g.r.sample(["d/p/y", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)"])
+    of kBool:
+      return g.r.sample(["d/flags/0", "(! d/flags/-1)", "(== d/p nil)",
+        "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)"])
   if g.helpers.len > 0 and g.r.rand(7) == 0:
     let helper = g.r.sample(g.helpers)
     if helper.ret == kind:
       result = "(" & helper.name
       for p in helper.params: result.add " " & sub(p)
+      if g.data: result.add " d"
       return result & ")"
   if g.r.rand(6) == 0:
     return "(if " & sub(kBool) & " " & sub(kind) & " else " & sub(kind) & ")"
@@ -186,6 +218,7 @@ proc function(g: var Gen, name: string, wide: bool): string =
     header.add " p" & $i
     if typed: header.add " : " & names[kind]
     g.vars.add ("p" & $i, kind, true)
+  if g.data: header.add " d"
   let ret = g.r.sample([kInt, kFloat, kBool])
   var text = ""
   if wide:
@@ -213,7 +246,10 @@ proc function(g: var Gen, name: string, wide: bool): string =
   g.helpers.add (name, params, ret)
 
 proc program(seed: int): string =
-  var g = Gen(r: initRand(seed), marks: seed mod 2 == 0)
+  var g = Gen(r: initRand(seed), marks: seed mod 2 == 0,
+              data: seed mod 3 == 0)
+  if g.data:
+    result.add "(type P ^props {^x Int ^y Float}) (type Q ^props {^x Int ^y Float ^z Int})\n"
   let count = g.r.rand(1 .. 3)
   for i in 0 ..< count: result.add g.function("f" & $i, g.r.rand(5) == 0)
   let target = g.helpers[^1]
@@ -226,6 +262,10 @@ proc program(seed: int): string =
         of kInt: g.r.sample(intEdges)
         of kFloat: g.r.sample(floatEdges)
         of kBool: g.r.sample(["true", "false"]))
+    if g.data:
+      # Mostly one shape, so that code compiled for it is also used.
+      result.add " " & (if g.r.rand(9) > 0: dataForms[(seed div 3) mod 3]
+                       else: g.r.sample(dataForms))
     result.add "))))\n"
   result.add "out"
 
@@ -387,12 +427,61 @@ const markedPrograms = [
   "(fn ^^jit f []) (f)",
   "(fn ^jit false f [n] n) (f 1)"]
 
+const readPrograms = [
+  # Fields of instances and Maps, and items, by constant and computed keys.
+  "(type P ^props {^x Int ^y Float}) (fn ^^jit f [p] (* p/x p/y)) [(f (P ^x 2 ^y 1.5)) (f {^y 2.0 ^x 3}) (f (P ^y 4.0 ^x 5))]",
+  "(fn ^^jit f [xs i] xs/%i) [(f [1 2 3] 0) (f [1 2 3] -1) (f [1 2 3] 3) (f [1 2 3] -4) (f [] 0) (f [\"a\"] 0)]",
+  "(fn ^^jit f [g i j] (+ g/%i/%j g/-1/0)) [(f [[1 2] [3 4]] 1 -1) (f [[1 2] [3 4]] 0 1) (try (f [[1]] 0 5) catch Throwable \"failed\")]",
+  "(fn ^^jit f [s i] (let row s/rows/%i) (+ row/a (?? row/b 100))) [(f {^rows [{^a 1} {^a 2 ^b 3}]} 0) (f {^rows [{^a 1} {^a 2 ^b 3}]} 1)]",
+  "(fn ^^jit f [m] (?? m/a/b 7)) [(f {^a {^b 1}}) (f {^a {}}) (f {^a nil}) (f {})]",
+  # A Map past the size where it gets an index.
+  "(let m {}) (repeat i in 40 (m .put $\"k${i}\" i)) (fn ^^jit f [m] (+ m/k0 m/k17 m/k39)) [(f m) (f {^k39 1 ^k17 2 ^k0 3})]",
+  # Kinds: each read is checked.
+  "(fn ^^jit f [xs] (var t 0) (for x in xs (set t (+ t x))) t) [(f [1 2]) (f []) (f [1 2.5]) (f [1.5 2]) (f [100000000000000000000 1]) (try (f [1 nil]) catch Throwable \"failed\")]",
+  "(fn ^^jit f [xs] (var n 0) (for x in xs (if x (set n (+ n 1)))) n) [(f [true false true]) (f [nil 1 false]) (f [[] {} 0])]",
+  "(fn ^^jit f [m] [m/a]) [(f {^a 1})]",
+  "(var out []) (fn f [m] (+ m/a 1)) (for v in [1 2.5 1 -0.0 0.0 1e300 -1] (repeat i in 9 (out .push (f {^a v})))) out",
+  "(fn ^^jit f [m] (- m/a)) [(f {^a 0.0}) (f {^a -0.0}) (f {^a 5}) (f {^a -140737488355328})]",
+  # Missing, undeclared, and the errors they give.
+  "(type P ^props {^x Int ^n Int?}) (fn ^^jit f [p] p/n) (fn ^^jit g [p] p/zz) [(f (P ^x 1)) (f (P ^x 1 ^n 4)) (try (g (P ^x 1)) catch Throwable \"failed\") (g {})]",
+  "(fn ^^jit f [n] n/x) [(try (f 5) catch Throwable \"failed\") (f nil)]",
+  # Parameter and result types are still checked.
+  "(type P ^props {^x Int}) (type Q ^props {^x Int}) (fn f [p : P] : Int (* p/x 2)) (repeat i in 700 (f (P ^x i))) [(f (P ^x 4)) (try (f (Q ^x 4)) catch Throwable \"failed\") (try (f {^x 4}) catch Throwable \"failed\")]",
+  "(fn f [xs : (List Int)] (+ xs/0 1)) (repeat i in 700 (f [i])) [(f [4]) (try (f [2.5]) catch Throwable \"failed\") (try (f [1 \"a\"]) catch Throwable \"failed\")]",
+  "(type P ^props {^x Int}) (fn f [p : P n] (if (== n 0) p/x else (f p (- n 1)))) (f (P ^x 3) 900)",
+  # Heap values between functions, in variables, and handed back.
+  "(fn inner [m] m/in) (fn ^^jit f [m] (let a (inner m)) (+ a/v ($size a/xs))) (f {^in {^v 4 ^xs [1 2 3]}})",
+  "(let data [[1 2] [3 4]]) (fn ^^jit f [i] data/%i/0) [(f 0) (f 1)]",
+  "(var data [1 2]) (fn f [i] data/%i) (var out []) (repeat i in 700 (f 0)) (out .push (f 1)) (set data [7 8]) (out .push (f 1)) (data .push 9) (out .push (f 2)) out",
+  "(var cur {^v 1 ^next {^v 2 ^next {^v 3 ^next nil}}}) (var t 0) ($jit (while cur (set t (+ t cur/v)) (set cur cur/next))) [t cur]",
+  "(var xs [[1 [2]] 5]) (var y 0) ($jit (do (set y xs/0) (set xs y/1))) [xs y]",
+  "(fn f [xs] ($jit xs/0)) (let a (f [[1 2] 3])) (a .push 9) a",
+  "(fn f [xs i] (let r (if (> i 0) xs/0 else xs/1)) ($size r)) (repeat i in 700 (f [[1] [2 3]] i)) [(f [[1] [2 3]] 0) (f [[1] [2 3]] 1)]",
+  # Loops over Lists: control, nesting, taken over while running.
+  "(fn f [xs] (var t 0) (for x in xs (if (== x 3) (continue)) (if (> x 6) (break)) (set t (+ t x))) t) [(f [1 2 3 4]) (f [1 9 2])]",
+  "(fn f [xs] (var t 0) (for a in xs (for b in xs (if (> b a) (break)) (set t (+ t (* a b)))) (for i in ($range 0 a) (set t (- t i)))) t) (f [1 2 3 4 5 6 7 8 9 10 11 12])",
+  "(let log []) (fn f [xs] (log .push ($size xs)) (var t 0) (for x in xs (set t (+ t x/v))) t) (let rows []) (repeat i in 60 (rows .push {^v i})) [(f rows) (f rows) log]",
+  "(fn f [xs] (var t 0) (for x in xs (set x (+ x 1)) (set t (+ t x))) t) (f [1 2 3 4 5])",
+  "(fn f [m] (var t 0) (for x in m (set t (+ t 1))) t) [(try (f 5) catch Throwable \"failed\") (f [1])]",
+  # Writes between runs are seen; writes inside keep a function interpreted.
+  "(let m {^a 1}) (fn ^^jit f [m] (* m/a 2)) (var out []) (repeat i in 5 (set m/a i) (out .push (f m))) out",
+  "(fn ^^jit f [m] (set m/a (+ m/a 1)) m/a) (let m {^a 1}) [(f m) (f m) m/a]",
+  # `?? `, truth and equality.
+  "(fn ^^jit f [a b] (?? a b)) [(f 1 2) (f nil 2) (f false 2) (f nil nil)]",
+  "(fn ^^jit f [m] (if m 1 else 2)) [(f {}) (f []) (f nil) (f 0)]",
+  "(fn ^^jit f [a b] (== a b)) [(f [1] [1]) (f [1] 1) (f nil [1]) (f {} {}) (f {} [])]",
+  # Messages read their receiver.
+  "(type P ^props {^x Int ^y Int} (message norm [] (+ (* self/x self/x) (* self/y self/y))) (message at [i] (if (== i 0) self/x else self/y))) (let p (P ^x 3 ^y 4)) (var t 0) (repeat i in 700 (set t (+ t (p .norm) (p .at (// i 2))))) t"]
+
 suite "JIT":
   test "known programs give the interpreter's results and errors":
     for source in programs: check agrees(source)
 
   test "taking over a running loop changes nothing":
     for source in loopPrograms: check agrees(source)
+
+  test "reads of Lists, Maps and instances agree":
+    for source in readPrograms: check agrees(source)
 
   test "a $jit body is what it would be without the mark":
     for source in regionPrograms:
@@ -457,9 +546,14 @@ suite "JIT":
         check warningsOf(source) == newSeq[string]()
       reason("(repeat i in 3 ($jit (do ($println \"\") 1)))", "uses $println")
       reason("(var s \"a\") ($jit (== s 1))", "reads `s`, which is a Str")
+      reason("(let m {^s \"a\"}) ($jit (== m/s 1))", "reads field `s`, which is a Str")
+      reason("(let xs [\"a\"]) ($jit (for x in xs (== x 1)))", "reads an item, which is a Str")
+      reason("(fn ^^jit f [m] (for x in m 1)) (f {})", "loops over a Map")
+      reason("(fn ^^jit f [m] (+ m/a 1)) (for i in ($range 0 90) (f {^a (if (== (// i 2) 0) 1 else 2.5)}))",
+             "keep changing")
       reason("($jit [1 2])", "makes a List")
-      reason("(let xs []) ($jit (xs .push 1))", "reads `xs`, which is a List")
-      reason("(let m {^a 1}) ($jit (+ m/a 1))", "reads a field or an item")
+      reason("(let xs []) ($jit (xs .push 1))", "sends .push")
+      reason("(let m {^a 1}) ($jit (set m/a 1))", "changes a field or an item")
       reason("(fn f [] ($jit (return 1))) (f)", "returns from the function around it")
       reason("(fn f [n] ($jit (for i in ($range 0 n) (if (> i 2) (return i)))) 0) (f 9)",
              "stays interpreted")
@@ -483,8 +577,8 @@ suite "JIT":
              "reads `n`, which is a Str")
       reason("(fn ^^jit ^^generator f [] (yield 1)) ($into (f) [])", "yields")
       reason("(let g (fn ^^jit [x] [x])) (g 1)", "makes a List")
-      reason("(type P ^props {^x Int} (message twice ^^jit [] (* self/x 2))) ((P ^x 1) .twice)",
-             "reads a field or an item")
+      reason("(type P ^props {^x Int} (message bump ^^jit [] (set self/x 2))) ((P ^x 1) .bump)",
+             "changes a field or an item")
       reason("(fn ^^jit f [n] (var r 1) (repeat i in n (set r (* r 3))) r) (repeat i in 40 (f 90))",
              "it kept meeting an Int past 64 bits")
       # Later lines are named.
@@ -530,6 +624,7 @@ suite "JIT":
     # they mostly fail.
     check failed > 0
     check failed < finished div 4
+    when defined(geneJitStats): check jitEntries > finished div 2
     when jitSupported:
       check compiled > count div 3
 

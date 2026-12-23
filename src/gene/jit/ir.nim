@@ -11,17 +11,24 @@
 ## and the interpreter runs the outermost call again from its arguments.
 
 import std/strutils
+import ../types
+
+let layout* = heapLayout()
+  ## Measured once, at startup.
 
 type
   JitKind* = enum
     ## What is known about a value. `jkNone` is "nothing yet" and `jkMixed`
     ## "more than one kind": the bottom and top of the inference lattice.
-    ## `jkFunc`, `jkRangeFn` and `jkRange` are only ever operands of a call or
-    ## a loop, never results.
-    jkNone, jkInt, jkFloat, jkBool, jkNil, jkFunc, jkRangeFn, jkRange, jkMixed
+    ## A List, a Map and an instance are held as the bits of their value,
+    ## uncounted: nothing changes or frees anything while compiled code runs.
+    ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
+    ## loop, never results.
+    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode,
+    jkFunc, jkRangeFn, jkSizeFn, jkRange, jkKey, jkMixed
 
   RegClass* = enum
-    rcInt      ## Int, Bool (0 or 1) and nil (0)
+    rcInt      ## Int, Bool (0 or 1), nil (0) and heap values (their bits)
     rcFloat
 
   VReg* = int32
@@ -43,6 +50,16 @@ type
     irFConst       ## dst = the float64 whose bits are a.imm
     irInput        ## dst = word a.imm of the entry's arguments, of dst's class
     irOutput       ## word b.imm of the entry's arguments = a
+    # Reads of heap values. What they give is a value's bits, which an irUnbox
+    # turns into the kind the code was compiled for, or bails.
+    irSize         ## dst = length of the List a
+    irItem         ## dst = item b of the List a; bails out of range
+    irField        ## dst = entry `key` of a, a Map or an instance; bails if absent
+    irNoField      ## bails if a has an entry `key`
+    irUnboxInt, irUnboxFloat, irUnboxBool
+    irUnboxNil     ## only checks a
+    irUnboxHeap    ## dst = a, of the kind `heap`
+    irBail
     irIntToFloat
     irAdd, irSub, irMul      ## bail when the result leaves int64
     irDiv, irRem             ## truncating; bail on a zero divisor
@@ -65,6 +82,9 @@ type
     target*: int32
     callee*: int32
     args*: seq[Opnd]
+    heap*: JitKind     ## of irField's and irNoField's a, and irUnboxHeap's
+    key*: uint64
+    hint*: int32       ## where `key` was in the value the compiler looked at
 
   IrFunction* = object
     name*: string
@@ -76,10 +96,12 @@ type
 
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
-    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irCall}
+    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
+    irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}
-  irEnds* = {irJmp, irRet, irTailCall}
+  heapKinds* = {jkList, jkMap, jkNode}
+  irEnds* = {irJmp, irRet, irTailCall, irBail}
     ## Control never continues at the next instruction.
 
 proc classOf*(kind: JitKind): RegClass {.inline.} =
