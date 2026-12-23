@@ -22678,6 +22678,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
       pushFrameFastNormal()
     else:
       pushFrame()
+      # The callee is in no loop of its own yet. Left as they were, these name
+      # the caller's, and a `return` that unwinds a frame of the callee closed
+      # the stream the caller was looping over.
+      curForItems = @[]
+      curForIndex = 0
+      curForStream = NIL
+      curForPattern = NIL
+      curForBody = nil
     returnDepth = frames.len
 
   template enterFrame(nextChunk: Chunk, nextScope: Scope, nextValidate: bool,

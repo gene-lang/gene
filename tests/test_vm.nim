@@ -453,6 +453,22 @@ suite "VM — proper tail calls":
     check nestedStats.collapsedExpressionFrames >= 8_000
     check nestedStats.maxPhysicalFrames <= 4
 
+  test "a return out of a callee's block leaves the caller's loop running":
+    # The loop is a frame loop over a stream: its body is not one that inlines.
+    for call in ["(leave p != !=)", "(leave 1 2 3)", "(leave_typed 1)"]:
+      check runStr(
+        "(fn leave [a b c] (if (>= 1 4095) 0 else (var v 0) (return a))) " &
+        "(fn leave_typed [a : Int] : Int (if (>= 1 4095) 0 else (var v 0) (return a))) " &
+        "(fn count [z p] (var n 0) " &
+        "  (for i in ($range 0 4) (let k (fn [] i)) (set n (+ n 1)) " & call & ") n) " &
+        "(count 0 1)") == newInt(4)
+    let log = runStr(
+      "(let log []) " &
+      "(fn leave [a b c] (if (>= 1 4095) 0 else (var v) (return))) " &
+      "(fn loops [p] (for i in ($range 0 3) (log .push i) (leave p != !=))) " &
+      "(loops 0) log")
+    check log.print() == "[0 1 2]"
+
   test "proven exact typed returns remain tail-elidable":
     beginTailCallStats()
     let value = runStr(
