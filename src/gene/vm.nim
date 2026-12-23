@@ -19958,13 +19958,16 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   let shared = proto.chunk == nil or proto.chunk.spawnPublished
   if proto.jit.phase == jpCold:
     if shared: return false
-    if proto.chunk.instructions.len < JitMinBody:
-      proto.jit.phase = jpNever
-      return false
-    inc proto.jit.heat
-    if proto.jit.heat < jitHotWork and
-        not (proto.jit.heat == 1 and proto.wantsEagerCompile):
-      return false
+    # A function marked `^^jit` compiles at its first call. When that fails,
+    # its body tries once more by itself and gives the warning (tryJitRegion).
+    if not proto.wantsJit:
+      if proto.chunk.instructions.len < JitMinBody:
+        proto.jit.phase = jpNever
+        return false
+      inc proto.jit.heat
+      if proto.jit.heat < jitHotWork and
+          not (proto.jit.heat == 1 and proto.wantsEagerCompile):
+        return false
     var kinds: seq[JitKind]
     for i in 0 ..< proto.params.len: kinds.add kindOf(stack[argsStart + i])
     let made = jitCompile(proto, scope, kinds)
@@ -20085,14 +20088,21 @@ var
   jitWarnLock: Lock
 initLock(jitWarnLock)
 
-proc warnJitRegion(loc: SourceLoc, why: string, at = SourceLoc()) =
-  ## Say once for each place in the source that its `$jit` body is interpreted.
+proc warnJitRegion(chunk: Chunk, site: int, why: string, at = SourceLoc()) =
+  ## Say once for each place in the source that its `$jit` body, or the function
+  ## marked `^^jit` there, is interpreted.
+  let marked = chunk.instructions[site].flag and chunk.owner != nil
+  let loc = if marked and chunk.owner.sourceLoc.hasSourceLoc: chunk.owner.sourceLoc
+            else: instructionLocAt(chunk, site)
   let key = loc.sourceName & ":" & $loc.line & ":" & $loc.col
   var fresh = false
   withLock jitWarnLock:
     {.cast(gcsafe).}: fresh = not jitWarned.containsOrIncl(key)
   if not fresh: return
-  var message = "this $jit body stays interpreted: " & why
+  var message =
+    (if not marked: "this $jit body"
+     elif chunk.owner.name.len > 0: "the ^^jit function `" & chunk.owner.name & "`"
+     else: "this ^^jit function") & " stays interpreted: " & why
   if at.hasSourceLoc and (at.line != loc.line or at.sourceName != loc.sourceName):
     message.add " (" & (if at.sourceName != loc.sourceName: at.sourceName & ":"
                         else: "line ") & $at.line & ")"
@@ -20105,8 +20115,8 @@ proc warnJitUnsupported() =
   withLock jitWarnLock:
     {.cast(gcsafe).}: fresh = not jitWarned.containsOrIncl("")
   if not fresh: return
-  let text = "Warning: $jit has no effect on this platform; " &
-    "its bodies are interpreted"
+  let text = "Warning: $jit and ^^jit have no effect on this platform; " &
+    "everything is interpreted"
   if jitWarningSink != nil: jitWarningSink(text)
   else: stderr.writeLine text
 
@@ -20128,7 +20138,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   let shared = chunk.spawnPublished
   if inst[].depth >= chunk.jitRegions.len:
     if shared:
-      warnJitRegion(instructionLocAt(chunk, site),
+      warnJitRegion(chunk, site,
         "it was shared with a worker before it was compiled")
       return false
     chunk.jitRegions.setLen(inst[].depth + 1)
@@ -20158,7 +20168,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     if region[].tries >= JitRegionTries:
       region[].never = true
       region[].codes = @[]
-      warnJitRegion(loc,
+      warnJitRegion(chunk, site,
         "the kinds of its variables, or a function it calls, keep changing")
       return false
     inc region[].tries
@@ -20166,9 +20176,10 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     let owner = if chunk.owner != nil and chunk.owner.chunk == chunk: chunk.owner
                 else: nil
     let made = compileJitRegion(chunk, site + 1, inst[].intArg, owner,
+                                inst[].flag and owner != nil,
                                 jitResolver(scope), jitBuiltinCheck(scope))
     if jitReport:
-      let name = "a $jit body (" & loc.sourceName & ":" & $loc.line & ")"
+      let name = (if inst[].flag: "a ^^jit body (" else: "a $jit body (") & loc.sourceName & ":" & $loc.line & ")"
       if made.code != nil:
         stderr.writeLine "jit: compiled " & name & " -> " & $made.code.ret &
           ", " & $made.functions & " function(s), " & $made.bytes & " bytes, " &
@@ -20177,7 +20188,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
         stderr.writeLine "jit: " & name & " stays interpreted: " & made.why
     if made.code == nil:
       if made.permanent: region[].never = true
-      warnJitRegion(loc, made.why, made.loc)
+      warnJitRegion(chunk, site, made.why, made.loc)
       return false
     if region[].codes.len >= JitRegionCodes: region[].codes.delete 0
     region[].codes.add made.code
@@ -20197,7 +20208,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
       if not shared:
         region[].never = true
         region[].codes = @[]
-      warnJitRegion(instructionLocAt(chunk, site),
+      warnJitRegion(chunk, site,
         "it kept meeting an Int past 64 bits, a zero divisor or a very deep " &
         "recursion")
     return false

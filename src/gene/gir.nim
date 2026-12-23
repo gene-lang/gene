@@ -204,7 +204,8 @@ type
     opSetStaticPath           # target, value -> stored; intArg: Path constant
     # `($jit e)`: the instructions up to intArg compute e and leave its value.
     # Runs them as machine code and goes on there, or falls into them. depth:
-    # which of its chunk's regions this is.
+    # which of its chunk's regions this is. flag: it is the body of a function
+    # marked `^^jit`, which this instruction begins.
     opJitRegion
 
   Instruction* = object
@@ -2009,6 +2010,7 @@ proc formatInstruction(inst: Instruction): string =
     result.add " body=" & $inst.intArg
   of opJitRegion:
     result.add " end=" & $inst.intArg & " region=" & $inst.depth
+    if inst.flag: result.add " body=true"
   of opLoopEnter:
     result.add " break=" & $inst.intArg & " continue=" & $inst.depth
   of opSpawn:
@@ -4128,6 +4130,12 @@ GENE_AOT_INLINE GeneStatus gene_aot_report_error(GeneContext *ctx, GeneNativeErr
   lines.join("\n")
 
 var jitIds: uint64
+
+proc wantsJit*(proto: FunctionProto): bool =
+  ## Marked `^^jit`.
+  proto.chunk != nil and proto.chunk.instructions.len > 0 and
+    proto.chunk.instructions[0].op == opJitRegion and
+    proto.chunk.instructions[0].flag
 
 proc ensureJitId*(proto: FunctionProto): uint64 =
   ## An identity no other prototype of this process has or will have, unlike

@@ -681,7 +681,7 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
       case inst.op
       of opJitRegion:
         if inst.intArg <= index or inst.intArg > chunk.instructions.len or
-            inst.depth != jitRegions:
+            inst.depth != jitRegions or (inst.flag and index != 0):
           raise newException(ValueError, "encoded GIR contains an invalid $jit region")
         inc jitRegions
       of opSetLocalPop, opCompareLocalsJumpIfFalse, opCompareConstJumpIfFalse,

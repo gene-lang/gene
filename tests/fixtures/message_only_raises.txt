@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 410	src/gene/compiler.nim
+# 413	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -96,6 +96,7 @@ src/gene/compiler.nim	^effects is reserved for a future static effect system
 src/gene/compiler.nim	^errors must be a list
 src/gene/compiler.nim	^errors_mode must be dynamic, warn, or strict
 src/gene/compiler.nim	^generator requires a literal Bool
+src/gene/compiler.nim	^jit requires a literal Bool
 src/gene/compiler.nim	^native_entry requires a named typed_native function
 src/gene/compiler.nim	^override belongs on the impl, not on a protocol message
 src/gene/compiler.nim	^override requires a literal Bool
@@ -104,9 +105,11 @@ src/gene/compiler.nim	^private declarations must be unconditional module/namespa
 src/gene/compiler.nim	^private is only valid on a named declaration 
 src/gene/compiler.nim	^private must be Bool
 src/gene/compiler.nim	`
+src/gene/compiler.nim	a constructor cannot be ^^jit
 src/gene/compiler.nim	a constructor cannot be a generator
 src/gene/compiler.nim	a dot message descriptor requires a receiver; write (x 
 src/gene/compiler.nim	a dot message descriptor requires a receiver; write (x .Proto:message)
+src/gene/compiler.nim	a fexpr cannot be ^^jit
 src/gene/compiler.nim	a fexpr cannot be a generator
 src/gene/compiler.nim	a message name must be a symbol
 src/gene/compiler.nim	alias got unexpected named argument: ^

@@ -92,9 +92,10 @@ proc compileJit*(proto: FunctionProto, params: seq[JitKind],
                      start: start.ip, ranges: start.ranges))
 
 proc compileJitRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
-                       resolve: JitResolver,
+                       whole: bool, resolve: JitResolver,
                        isBuiltin: JitBuiltinCheck): JitOutcome =
-  ## The instructions `first ..< stop` of `chunk`, a `$jit` body.
+  ## The instructions `first ..< stop` of `chunk`, a `$jit` body or, when
+  ## `whole`, all of `owner`'s.
   attempt:
-    assemble(buildRegion(chunk, first, stop, owner, resolve, isBuiltin),
+    assemble(buildRegion(chunk, first, stop, owner, whole, resolve, isBuiltin),
              JitCode())

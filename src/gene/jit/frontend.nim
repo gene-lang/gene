@@ -157,6 +157,7 @@ type
     loops: int
     ip: int
     region: bool
+    whole: bool              ## the region is a function's body
     variables: seq[JitVariable]
     peek: JitResolver
 
@@ -171,6 +172,7 @@ type
     resolve: JitResolver
     isBuiltin: JitBuiltinCheck
     owner: FunctionProto     ## of the chunk a region is in, or nil
+    whole: bool              ## the region is all of that function's body
     variables: seq[JitVariable]
     changed: bool
 
@@ -474,7 +476,10 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       elif frames.len == 1: emitOp Op(kind: skRet)
       else: jump(skJump, count)          # a block's value is left on the stack
     of opExplicitReturn:
-      if d.region: reject "returns from the function around it"
+      if d.region:
+        if not d.whole: reject "returns from the function around it"
+        emitOp Op(kind: skRegionEnd)
+        continue
       emitOp Op(kind: skRet)
     of opReturnLocalIfIntLtConst, opReturnLocalIfIntLtImm:
       # Runs in place of itself and the four instructions after it.
@@ -500,7 +505,7 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
              newInt(inst.depth)
            else: constant(inst.depth)))
         binary ord(nfkSub)
-      emitOp Op(kind: skCallSelf, argc: 1, tail: inst.tail)
+      emitOp Op(kind: skCallSelf, argc: 1, tail: inst.tail and not d.region)
       if inst.op != opRecur1: jump(skJump, i + 3)
     of opLoadOuterLocal:
       if around(inst.depth):
@@ -541,7 +546,7 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
         emitOp Op(kind: skCallRange, argc: (if inst.op == opCall: 3 else: 2),
                   step: step)
         continue
-      emitOp Op(kind: skCallStack, tail: inst.tail,
+      emitOp Op(kind: skCallStack, tail: inst.tail and not d.region,
                 argc: (case inst.op
                        of opCall0: 0
                        of opCall1: 1
@@ -605,12 +610,15 @@ proc decode(proto: FunctionProto): Decoded =
   d.done.at = d.at[0]
   d.done
 
-proc decodeRegion(chunk: Chunk, first, stop: int, peek: JitResolver,
+proc decodeRegion(chunk: Chunk, first, stop: int, whole: FunctionProto,
+                  peek: JitResolver,
                   variables: var seq[JitVariable]): Decoded =
-  var d = Decoder(region: true, peek: peek)
+  var d = Decoder(region: true, whole: whole != nil, peek: peek)
   d.decodeBlock(chunk, @[0], @[], first, stop)
-  if stop < chunk.instructions.len and chunk.instructions[stop].op == opPop:
-    # A statement: nothing sees its value, which may differ from path to path.
+  if stop < chunk.instructions.len and chunk.instructions[stop].op == opPop or
+      whole != nil and whole.returnType.kind == vkSymbol and
+        whole.returnType.symVal == "Nil":
+    # A statement, or a `: Nil` function: nothing sees its value, which may differ from path to path.
     d.done.ops.add Op(kind: skPop, ip: int32(first))
     d.done.ops.add Op(kind: skConst, value: NIL, ip: int32(first))
   d.done.ops.add Op(kind: skRegionEnd, ip: int32(first))
@@ -856,7 +864,8 @@ proc handBack(b: var Builder, index: int, st: State) =
   ## At the end of the region: which variables go back to their scopes.
   template fn: untyped = b.instances[index]
   for known in b.variables.mitems:
-    if not known.written: continue
+    # A function's own variables end with it.
+    if not known.written or b.whole and known.depth == 0: continue
     let bit = 1'u64 shl known.home
     if (st.surely and bit) == 0:
       # Set on some paths only. One that nothing can read is left alone.
@@ -1014,7 +1023,8 @@ proc inferOnce(b: var Builder, index: int) =
         of skCallOuter: b.outerKind(op, b.ups[fn.proto])
         else: pop()
       if callee.kind == jkRangeFn:
-        reject "uses $range other than in a simple `for` loop"
+        reject "has a `for` loop whose body returns, or does something else that " &
+          "needs the interpreter's form of the loop"
       if callee.kind != jkFunc:
         reject("a call to something that is not a known function", false)
       let kind = b.callKind(callee.proto, args)
@@ -1477,13 +1487,16 @@ proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
   b.finish()
 
 proc buildRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
-                  resolve: JitResolver, isBuiltin: JitBuiltinCheck): JitUnit =
+                  whole: bool, resolve: JitResolver,
+                  isBuiltin: JitBuiltinCheck): JitUnit =
   ## The instructions `first ..< stop` of `chunk`, which leave one value, and
   ## every function they reach. `owner` is the function `chunk` is the body of,
-  ## if it is one. Raises `JitReject`.
+  ## if it is one, and `whole` says that the instructions are all of it. Raises `JitReject`.
   atChunk = nil
   defer: atChunk = nil
-  var b = Builder(resolve: resolve, isBuiltin: isBuiltin, owner: owner)
-  let decoded = decodeRegion(chunk, first, stop, resolve, b.variables)
+  var b = Builder(resolve: resolve, isBuiltin: isBuiltin, owner: owner,
+                  whole: whole)
+  let decoded = decodeRegion(chunk, first, stop, (if whole: owner else: nil),
+                             resolve, b.variables)
   b.addRegion(decoded)
   b.finish()

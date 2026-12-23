@@ -172,6 +172,27 @@ moving its parentheses:
 It is also how a function wraps another at its definition, as in
 `(let cached #@memoize (fn [n] …))`.
 
+## Compiling a function
+
+`^^jit` compiles a function to machine code the first time it is called. The
+result is the same either way:
+
+```gene runnable
+(fn ^^jit sum_squares [n]
+  (var sum 0)
+  (for i in ($range 0 n) (set sum (+ sum (* i i))))
+  sum)
+(sum_squares 1000)
+# 332833500
+```
+
+Only number work can be compiled. For any other body, a warning on standard
+error gives the reason, and the function runs interpreted. A `message` can be
+marked too; a constructor or a fexpr cannot.
+[Compiling an expression](tools.md#compiling-an-expression) lists the details.
+Hot functions are compiled without the mark, so it is for one that should be
+fast from its first call, or whose author wants to know when it is not.
+
 ## Documenting a function
 
 `@doc` attaches a description to a function, and `$runtime/signature`

@@ -1606,8 +1606,8 @@ proc parseFunctionHeader(analysis: WebAnalysis, form: Value): WebFunction =
 
 proc validateCallableProps(analysis: WebAnalysis, form: Value,
                            loc: SourceLoc, label: string, allowOverride = false) =
-  var admitted = (if allowOverride: @["errors", "override", "generator"]
-                  else: @["errors", "generator"])
+  var admitted = (if allowOverride: @["errors", "override", "generator", "jit"]
+                  else: @["errors", "generator", "jit"])
   if analysis.hostModule: admitted.add "private"
   rejectUnknownProps(form, loc, label, admitted)
   if webGeneratorMarker(form, loc) and form.head.isSym("ctor"):
@@ -1938,7 +1938,7 @@ proc parseWebImplDecl(analysis: WebAnalysis, form: Value,
         member.body.len < 5 or
         member.body[1].kind != vkList or not member.body[2].isSym(":"):
       raise webError(loc, "web impl accepts message definitions")
-    rejectUnknownProps(member, loc, "impl message", ["errors", "generator"])
+    rejectUnknownProps(member, loc, "impl message", ["errors", "generator", "jit"])
     var messageDecl: WebProtocolMessage
     if member.body[0].kind == vkSymbol:
       validateWebMessageName(member.body[0].symVal, loc)

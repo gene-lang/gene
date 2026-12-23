@@ -4601,6 +4601,13 @@ proc generatorMarker(node: Value): bool =
     raise newException(GeneError, "^generator requires a literal Bool")
   flag.boolVal
 
+proc jitMarker(node: Value): bool =
+  ## `(fn ^^jit f ...)`: compile the function at its first call.
+  let flag = node.props.getOrDefault("jit", FALSE)
+  if flag.kind != vkBool:
+    raise newException(GeneError, "^jit requires a literal Bool")
+  flag.boolVal
+
 proc incompatibleGeneratorResult(c: Compiler, annotation: Value,
                                   typeParams: seq[string], depth = 0): bool =
   # Reject only contracts known to exclude Stream. Dynamic annotations and
@@ -4668,7 +4675,8 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
                         immutableSelf = false,
                         tailBody = true,
                         aotSelfRepr = AotRepr(),
-                        generator = false): FunctionProto =
+                        generator = false,
+                        jit = false): FunctionProto =
   var start = bodyStart
   var returnType = NIL
   if start < body.len and body[start].isSymbol(":"):
@@ -4769,7 +4777,13 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
       flowForms.add body[i]
   fnCompiler.prepareStaticImports(flowForms)
   fnCompiler.reserveProtocolBindingsFor(flowForms)
+  if jit:
+    # The whole body is one region, whatever way the function is called. Its
+    # calls stay in tail position, for when it runs interpreted.
+    discard fnCompiler.emit(opJitRegion, flag = true)
   compileBodyFrom(fnCompiler, body, start, tail = tailBody)
+  if jit:
+    fnCompiler.chunk.instructions[0].intArg = fnCompiler.chunk.instructions.len
   if generator and start < body.len:
     fnCompiler.warnDiscardedPipeline(body[^1])
   if fnCompiler.inGenerator and fnCompiler.sawValueReturn:
@@ -5702,7 +5716,8 @@ proc compileFn(c: var Compiler, node: Value, inferredName: string) =
                                  typeParams = typeParams,
                                  checksErrors = errorRow.checks,
                                  errorTypeCount = errorRow.count,
-                                 generator = generator)
+                                 generator = generator,
+                                 jit = node.jitMarker)
   c.currentNamespaceBinding = savedNamespaceBinding
   let isPublic = definesName and node.bits in c.staticTopLevelImpls and
     not node.declarationIsPrivate
@@ -5735,6 +5750,8 @@ proc compileFexpr(c: var Compiler, node: Value) =
   let body = node.body
   if node.generatorMarker:
     raise newException(GeneError, "a fexpr cannot be a generator")
+  if node.jitMarker:
+    raise newException(GeneError, "a fexpr cannot be ^^jit")
   var idx = 0
   var name = ""
   var definesName = false
@@ -9799,7 +9816,8 @@ proc implMessageProto(c: var Compiler, node: Value,
                               errorTypeCount = errorRow.count,
                               immutableSelf = true,
                               aotSelfRepr = aotSelfRepr,
-                              generator = node.generatorMarker)
+                              generator = node.generatorMarker,
+                              jit = node.jitMarker)
   if node.props.hasKey("errors") and node.props["errors"].kind == vkList:
     fn.signatureErrorExprs = node.props["errors"].listItems
   # Declaration meta rides the proto as it does for `fn`, so `$runtime/signature`
@@ -9882,6 +9900,8 @@ proc compileType(c: var Compiler, node: Value) =
     elif item.kind == vkNode and item.head.isSymbol("ctor"):
       if item.generatorMarker:
         raise newException(GeneError, "a constructor cannot be a generator")
+      if item.jitMarker:
+        raise newException(GeneError, "a constructor cannot be ^^jit")
       if ctorNode.kind != vkNil:
         raise newException(GeneError, "type " & name & " defines more than one ctor")
       ctorNode = item

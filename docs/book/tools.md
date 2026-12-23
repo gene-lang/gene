@@ -276,6 +276,10 @@ Warning: this $jit body stays interpreted: uses $println (line 14)
   at app.gene:12:3
 ```
 
+`(fn ^^jit f [n] …)` does the same for a whole function at its first call, with
+the function named in the warning
+([Compiling a function](functions.md#compiling-a-function)).
+
 Some reasons show only while the program runs, such as a variable that holds a
 string. There is no warning when everything is interpreted on request, by
 `GENE_VM_JIT=0` or under an execution budget. A platform without the JIT says

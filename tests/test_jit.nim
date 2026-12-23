@@ -207,7 +207,8 @@ proc function(g: var Gen, name: string, wide: bool): string =
       if (i mod 3 == 0) == (ret == kFloat):
         final = "(- " & final & " w" & $i & ")"
   if ret == kInt: final = "(// " & final & " 99999999977)"
-  result = "(fn " & name & " [" & header.strip & "]" &
+  result = "(fn " & (if g.marks and g.r.rand(2) == 0: "^^jit " else: "") &
+    name & " [" & header.strip & "]" &
     (if typed: " : " & names[ret] else: "") & "\n" & text & final & ")\n"
   g.helpers.add (name, params, ret)
 
@@ -359,6 +360,33 @@ const regionPrograms = [
   "(var z -0.0) [($jit (- z)) ($jit (+ z z z)) ($jit (* z 1 1)) ($jit (- z 0 0))]",
   "(var a 4611686018427387904) [($jit (+ 140737488355327 1 1)) (try ($jit (/ 1 1 0)) catch Throwable \"failed\")]"]
 
+const markedPrograms = [
+  "(fn ^^jit f [n : Int] : Int (var t 0) (repeat i in n (set t (+ t i))) t) [(f 3) (f 50)]",
+  "(fn ^^jit f [n] (if (< n 2) n else (+ (f (- n 1)) (f (- n 2))))) [(f 1) (f 15)]",
+  "(fn f ^^jit [n acc] (if (== n 0) acc else (f (- n 1) (+ acc n)))) (f 100000 0)",
+  "(let f (fn ^^jit [x] (* x 2))) [(f 2) (f 2.5) (try (f \"a\") catch Throwable \"failed\") (f 3)]",
+  # Every way of calling: from a native, with named and optional arguments, a rest.
+  "(fn ^^jit f [x] (+ (* x x) 1)) ($map [1 2 3.5] f)",
+  "(fn ^^jit f [x ^by : Int = 2] (* x by)) [(f 3) (f 3 ^by 5)]",
+  "(fn ^^jit f [x y = 7] (+ x y)) [(f 1) (f 1 2)]",
+  "(fn ^^jit f [x rest...] (+ x 1)) [(f 1) (f 1 2 3)]",
+  # Returns, early and in loops, and what the result type makes of them.
+  "(fn ^^jit f [n ^k = 1] (repeat i in n (for j in ($range 0 i) (if (== (+ i j) 7) (return (* k j))))) (- 0 1)) [(f 3) (f 9) (f 9 ^k 2)]",
+  "(fn ^^jit f [n ^k = 1] : Nil (if (> n 3) (return)) (+ n k)) [(f 1) (f 9)]",
+  "(fn ^^jit f [n ^k = 1] : Int (* n 1.5)) (f 3)",
+  "(fn ^^jit f [n] : Float ^errors [] (if (> n 3) (return 1.0)) 2.0) [(f 1) (f 5)]",
+  # Assigning a variable outside, which only the body's own compile can do.
+  "(var t 0) (fn ^^jit f [n] (set t (+ t n)) (if (> t 5) (return 0)) t) [(f 2) (f 3) (f 4) t]",
+  # What does not compile runs as it did, tail calls and effects included.
+  "(let log []) (fn ^^jit f [n] (log .push n) (if (== n 0) log else (f (- n 1)))) (f 5)",
+  "(fn ^^jit f [n s] (if (== n 0) s else (f (- n 1) s))) (f 100000 \"done\")",
+  "(fn ^^jit ^^generator f [n] (repeat i in n (yield i))) ($into (f 3) [])",
+  "(type P ^props {^x Int} (message twice ^^jit [] (* self/x 2)) (message add ^^jit [a b] (+ a b))) (let p (P ^x 4)) [(p .twice) (p .add 1 2)]",
+  "(fn ^^jit f [n] (var r 1) (repeat i in n (set r (* r 3))) r) [(f 10) (f 90) (f 10)]",
+  "(fn ^^jit f [n] ($jit (+ n 1))) [(f 1) (f 2)]",
+  "(fn ^^jit f []) (f)",
+  "(fn ^jit false f [n] n) (f 1)"]
+
 suite "JIT":
   test "known programs give the interpreter's results and errors":
     for source in programs: check agrees(source)
@@ -374,6 +402,21 @@ suite "JIT":
       # As the body of a function rather than a module.
       check agrees("(fn wrapped [] " & source & ") (wrapped)")
 
+  test "a ^^jit function is what it would be without the mark":
+    for source in markedPrograms:
+      check agrees(source)
+      check outcome(source, true) ==
+        outcome(source.multiReplace(("^^jit ", "")), false)
+      # Only this one is meant to fail as a whole.
+      check outcome(source, false).startsWith("error") ==
+        ("(* n 1.5)" in source)
+
+  test "^^jit is refused where it cannot work":
+    check "a constructor cannot be ^^jit" in
+      outcome("(type P (ctor ^^jit [] nil))", true)
+    check "a fexpr cannot be ^^jit" in outcome("(fn ^^jit f! [x] x)", true)
+    check "^jit requires a literal Bool" in outcome("(fn ^jit 3 f [x] x)", true)
+
   test "$jit as a value is a function that returns its argument":
     check outcome("(let f $jit) [(f 3) (f \"a\")]", true) == "[3 \"a\"]"
 
@@ -382,6 +425,12 @@ suite "JIT":
       check "$jit takes one expression" in outcome(source, true)
 
   when jitSupported:
+    test "a ^^jit function compiles at its first call":
+      check phases("(fn ^^jit f [n] (+ n 1)) (f 1)") == @[jpReady]
+      check phases("(fn ^^jit f [n] n) (f 1)") == @[jpReady]
+      check phases("(fn ^^jit f [n] (+ n 1))") == @[jpCold]
+      check phases("(fn f [n] (+ n 1)) (f 1)") == @[jpCold]
+
     test "a $jit body that is not compiled says why, once":
       var warnings {.global.}: seq[string]
       proc warningsOf(source: string): seq[string] =
@@ -420,6 +469,24 @@ suite "JIT":
              "it kept meeting an Int past 64 bits")
       reason("(var k 0) (fn g [x] (+ x k)) (repeat i in 40 (set k i) ($jit (g 1)))",
              "keep changing")
+      for source in ["(fn ^^jit f [n] (+ n 1)) (f 1) (f 2.5)",
+          "(fn ^^jit f [x ^by : Int = 2] (* x by)) (f 3 ^by 4)",
+          "(fn ^^jit f [n]  : Nil (if (> n 3) 1)) (f 1)",
+          "(fn ^^jit f [n] (+ n 1)) ($map [1 2] f)",
+          "(fn ^^jit f [n s] (+ n 1)) (f 1 \"unused\")",
+          "(fn ^^jit f [n] ($println n))"]:
+        checkpoint source
+        check warningsOf(source) == newSeq[string]()
+      reason("(fn ^^jit f [n] ($println n)) (f 1) (f 2)",
+             "the ^^jit function `f` stays interpreted: uses $println")
+      reason("(fn ^^jit f [n] (+ n 1)) (try (f \"a\") catch Throwable 1)",
+             "reads `n`, which is a Str")
+      reason("(fn ^^jit ^^generator f [] (yield 1)) ($into (f) [])", "yields")
+      reason("(let g (fn ^^jit [x] [x])) (g 1)", "makes a List")
+      reason("(type P ^props {^x Int} (message twice ^^jit [] (* self/x 2))) ((P ^x 1) .twice)",
+             "reads a field or an item")
+      reason("(fn ^^jit f [n] (var r 1) (repeat i in n (set r (* r 3))) r) (repeat i in 40 (f 90))",
+             "it kept meeting an Int past 64 bits")
       # Later lines are named.
       reason("($jit (do 1\n2\n[3]))", "(line 3)")
       # Interpreting everything on request is not worth a warning.
