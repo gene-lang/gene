@@ -366,7 +366,7 @@ proc annotationKind(annotation: Value): JitKind =
   of "Int", "Integer": jkInt
   of "Float", "F64": jkFloat
   of "Bool": jkBool
-  of "Str": jkStr
+  of "Str", "String": jkStr
   else: jkMixed
 
 # --- Decoding ----------------------------------------------------------------
@@ -991,7 +991,10 @@ proc outerKind(b: var Builder, op: Op, up: int): StackKind =
   elif mathFnOf(found.value) != jkNone: StackKind(kind: mathFnOf(found.value))
   else:
     let kind = kindOf(found.value)
-    StackKind(kind: kind, sample: (if kind in heapKinds: found.value.bits else: 0))
+    # A guard holds the slot to this very value, so a Str or an Int is a
+    # constant here.
+    StackKind(kind: kind, sample: (
+      if kind in heapKinds + {jkStr, jkInt}: found.value.bits else: 0))
 
 proc callKind(b: var Builder, proto: int, args: openArray[StackKind]): StackKind =
   if args.len != b.protos[proto].params.len:

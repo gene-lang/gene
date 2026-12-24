@@ -513,6 +513,9 @@ const strPrograms = [
   "(type P ^props {^name Str ^n Int}) (fn ^^jit f [ps who] (for p in ps (if (== p/name who) (return p/n))) -1) (let ps [(P ^name \"a\" ^n 1) (P ^name \"bb\" ^n 2)]) [(f ps \"bb\") (f ps \"zz\") (f ps ($to_str \"b\" \"b\"))]",
   "(fn ^^jit f [m] (if (== (m .get \"kind\") \"on\") (m .get \"a_name_long_enough_to_differ\") else 0)) [(f {^kind \"on\" ^a_name_long_enough_to_differ 7}) (f {^kind \"off\"})]",
   "(let k \"a\") (fn ^^jit f [m] m/%k) [(f {^a 1}) (f {^a 2 ^b 3})]",
+  "(var k \"a\") (fn f [m] m/%k) (repeat i in 700 (f {^a 1})) (var out [(f {^a 1 ^b 2})]) (set k \"b\") (out .push (f {^a 1 ^b 2})) (set k ($to_str \"a\" \"\")) (out .push (f {^a 1 ^b 2})) (set k nil) (out .push (try (f {^a 1}) catch Throwable \"failed\")) out",
+  "(let k ($to_str \"long_\" \"name\")) (fn ^^jit f [m] (+ (m .get k) m/%k)) [(f {^long_name 1}) (f {^b 1 ^long_name 2.5}) (try (f {}) catch Throwable \"failed\")]",
+  "(let i 1) (fn ^^jit f [xs] xs/%i) [(f [1 2.5]) (f [1 \"b\"]) (f [1])]",
   "(fn ^^jit f [m k] m/%k) [(f {^a 1 ^b 2} \"b\") (f {^a 1 ^b 2} \"a\")]",
   # Variables: assigned in loops, typed, of the scope around, and handed back.
   "(fn f [n] (var s \"start\") (repeat i in n (if (== s \"even\") (set s \"odd\") else (set s \"even\"))) s) [(f 0) (f 1) (f 900) (f 901)]",
@@ -632,6 +635,10 @@ suite "JIT":
           "(fn f [m] (== m/kind \"on\")) (f {^kind \"on\"})"]:
         checkpoint source
         check phasesAt(1, source.replace("(fn f", "(fn ^^jit f")) == @[jpReady]
+      # A name from outside, and both spellings of the type.
+      check phasesAt(1, "(let k \"a\") (fn ^^jit f [m] m/%k) (f {^a 1})") == @[jpReady]
+      check phasesAt(1, "(let k ($str/repeat \"ab\" 9)) (let m {}) (m .put k 5) (fn ^^jit f [m] (m .get k)) (f m)") == @[jpReady]
+      check phasesAt(1, "(fn is [s : String] (== s \"a\")) (fn ^^jit f [n] (if (is \"a\") n else 0)) (f 1)")[1] == jpReady
 
   test "square roots and floors":
     for source in mathPrograms: check agrees(source)

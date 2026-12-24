@@ -12117,7 +12117,8 @@ proc heapLayout*(): HeapLayout =
   let text = newStr("layout of a Str")
   let s = cast[ptr GeneString](payload(text))
   result.strText = cast[int](addr s.s) - payload(text)
-  if sizeof(string) == 16 and word(payload(text) + result.strText) == 15:
+  if sizeof(string) == 16 and result.strText mod 8 == 0 and
+      word(payload(text) + result.strText) == 15:
     let bytes = cast[ptr UncheckedArray[char]](
       int(word(payload(text) + result.strText + 8)) + 8)
     result.strings = true
