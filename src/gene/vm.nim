@@ -19897,7 +19897,10 @@ proc jitCalleeProto(value: Value, scope: Scope, up: var int): FunctionProto =
 
 proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
   ## Whether the instruction at `site` gets the builtin operator `name`, the
-  ## builtin `$range` when that is empty, or `$size`.
+  ## builtin `$range` when that is empty, or the one at a path such as `$size`.
+  template isMath(found: Value): bool =
+    found.kind == vkNativeFn and found.nativeImpl != nil and
+      found.nativeFnName == name[1 .. ^1]
   when dispatchCacheEnabled:
     if name.len > 0 and name[0] != '$':
       try:
@@ -19917,6 +19920,7 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
         return false
     if name == "$size":
       found.kind == vkNativeFn and found.nativeCallImpl == biListSize
+    elif name.len > 0: found.isMath
     else:
       found.kind == vkNativeFn and found.nativeCallImpl == biRange
   else:
@@ -19928,8 +19932,10 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
           held.nativeFastKind == classifyNativeFastKind(name)
       let found = applySelector(chunk.constants[chunk.instructions[site].intArg],
         materializedModuleRefValue(scope, scope.lookup("gene")), scope)
-      found.kind == vkNativeFn and found.nativeCallImpl ==
-        (if name == "$size": biListSize else: biRange)
+      if name.len > 0 and name != "$size": found.isMath
+      else:
+        found.kind == vkNativeFn and found.nativeCallImpl ==
+          (if name == "$size": biListSize else: biRange)
     except GeneError:
       false
 
@@ -19951,7 +19957,7 @@ proc jitResolver(scope: Scope): JitResolver =
       result.kind = jrkFunction
       result.proto = callee
       result.up = up
-    elif kindOf(held[]) != jkMixed:
+    elif kindOf(held[]) != jkMixed or mathFnOf(held[]) != jkNone:
       result.kind = jrkValue
 
 proc jitBuiltinCheck(scope: Scope): JitBuiltinCheck =

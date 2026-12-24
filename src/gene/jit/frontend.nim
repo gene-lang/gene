@@ -52,7 +52,8 @@ type
 
   JitBuiltinCheck* = proc (chunk: Chunk, site: int, name: string): bool
     ## Whether the instruction at `site` gets the builtin it seems to: the
-    ## operator `name`, `$range` when that is empty, or `$size` for "$size".
+    ## operator `name`, `$range` when that is empty, or the function whose path
+    ## it is, such as "$size".
 
   JitMessages* = proc (receiver: Value, name: string): JitRef
     ## The function a send of `name` to an instance reaches, if compiled code
@@ -122,6 +123,7 @@ type
     skRead                   ## through `keys`, one after another
     skSelect                 ## the same with `argc` keys from the stack
     skSizeFn                 ## `$size`
+    skMathFn                 ## one of `$math`'s, `why` with its path
     skSend                   ## receiver -> function, receiver
     skForList                ## List -> List, next index
     skPresent                ## keep the top and go to `a`, or pop a nil
@@ -218,8 +220,10 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
-  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange}
-  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkMixed, jkNone}
+  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn,
+                 jkFloorFn, jkRange}
+  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn,
+                   jkFloorFn, jkMixed, jkNone}
     ## Operands that are in no register.
   passableOps = {opLoadName, opLoadNativeFast,
     opCallName0, opCallName1, opCallNameN, opCallLocal0,
@@ -315,6 +319,18 @@ proc kindOf*(v: Value): JitKind =
     else: jkMixed
   else: jkMixed
 
+proc mathFn(name: string): JitKind =
+  ## A function of `$math` that is an instruction, or jkNone.
+  case name
+  of "math/sqrt": jkSqrtFn
+  of "math/floor": jkFloorFn
+  else: jkNone
+
+proc mathFnOf*(v: Value): JitKind =
+  ## The same for a value, such as an imported `sqrt`.
+  if v.kind == vkNativeFn and v.nativeImpl != nil: mathFn(v.nativeFnName)
+  else: jkNone
+
 proc inWords(kind: JitKind): string =
   case kind
   of jkInt: "an Int"
@@ -375,7 +391,9 @@ proc variable(d: var Decoder, depth, slot: int, name: string): int =
 proc loadAround(d: var Decoder, depth, slot: int, name: string): Op =
   ## Read a variable around the region: a function is called where it is, and
   ## anything else is an input.
-  if d.peek(depth, slot).kind == jrkFunction:
+  let held = d.peek(depth, slot)
+  if held.kind == jrkFunction or
+      held.kind == jrkValue and mathFnOf(held.value) != jkNone:
     Op(kind: skLoadOuter, a: depth, b: slot, why: name)
   else:
     Op(kind: skLoad, a: d.variable(depth, slot, name), why: name)
@@ -657,6 +675,11 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       elif path.kind == vkNode and path.props.len == 0 and path.body.len == 1 and
           path.body[0].kind == vkString and path.body[0].strVal == "size":
         emitOp Op(kind: skSizeFn, a: i, chunk: chunk)
+      elif path.kind == vkNode and path.props.len == 0 and path.body.len == 2 and
+          path.body[0].kind == vkString and path.body[1].kind == vkString and
+          mathFn(path.body[0].strVal & "/" & path.body[1].strVal) != jkNone:
+        emitOp Op(kind: skMathFn, a: i, chunk: chunk,
+                  why: path.body[0].strVal & "/" & path.body[1].strVal)
       else:
         emitOp Op(kind: skReject, why: chunk.activity(i))
     of opForInlineBegin:
@@ -786,7 +809,7 @@ proc truthOf(kind: JitKind): Truth =
   of jkBool: tkTested
   of jkNil: tkFalse
   of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode, jkStr, bufferKinds: tkTrue
-  of jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange, jkMixed:
+  of jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn, jkFloorFn, jkRange, jkMixed:
     reject("a test of a value of more than one kind", false)
 
 proc isComparison(kind: NativeFastKind): bool =
@@ -965,6 +988,7 @@ proc outerKind(b: var Builder, op: Op, up: int): StackKind =
   let found = b.outerRef(up + op.a, op.b, op.why)
   if found.kind == jrkFunction:
     StackKind(kind: jkFunc, proto: b.protoIndex(found.proto, found.up))
+  elif mathFnOf(found.value) != jkNone: StackKind(kind: mathFnOf(found.value))
   else:
     let kind = kindOf(found.value)
     StackKind(kind: kind, sample: (if kind in heapKinds: found.value.bits else: 0))
@@ -1275,6 +1299,9 @@ proc inferOnce(b: var Builder, index: int) =
     of skSizeFn:
       b.needBuiltin(op.chunk, op.a, "$size")
       push jkSizeFn
+    of skMathFn:
+      b.needBuiltin(op.chunk, op.a, "$" & op.why)
+      push mathFn(op.why)
     of skForList:
       let over = top().kind
       if over == jkNone: falls = false
@@ -1328,6 +1355,15 @@ proc inferOnce(b: var Builder, index: int) =
           reject("takes the $size of something other than a List", false)
         b.reads = true
         push jkInt
+        flow(i + 1, st)
+        continue
+      if callee.kind in {jkSqrtFn, jkFloorFn}:
+        if args.len != 1: reject "calls a $math function with other than one argument"
+        case args[0].kind
+        of jkNone: continue
+        of jkInt, jkFloat:
+          push(if callee.kind == jkSqrtFn: jkFloat else: args[0].kind)
+        else: reject("arithmetic on " & inWords(args[0].kind), false)
         flow(i + 1, st)
         continue
       if callee.kind == jkLenFn:
@@ -1762,6 +1798,8 @@ proc translate(b: var Builder, index: int): IrFunction =
       if found.kind == jrkFunction:
         t.stack.add Operand(kind: jkFunc,
                             proto: b.protoIndex(found.proto, found.up))
+      elif mathFnOf(found.value) != jkNone:
+        t.stack.add Operand(kind: mathFnOf(found.value))
       else:
         case kindOf(found.value)
         of jkInt: t.push(jkInt, imm(found.value.smallIntVal))
@@ -1772,6 +1810,19 @@ proc translate(b: var Builder, index: int): IrFunction =
         else: t.push(kindOf(found.value), imm(cast[int64](found.value.bits)))
     of skCallOuter, skCallSelf, skCallStack:
       let first = t.stack.len - op.argc
+      let math = case op.kind
+        of skCallStack: t.stack[first - 1].kind
+        of skCallOuter: b.outerKind(op, b.ups[fn.proto]).kind
+        else: jkNone
+      if math in {jkSqrtFn, jkFloorFn}:
+        let given = t.stack.pop
+        if op.kind == skCallStack: discard t.stack.pop
+        if math == jkFloorFn and given.kind == jkInt: t.push(jkInt, given.opnd)
+        else:
+          let value = t.asFloat(given, t.stack.len)
+          t.pushResult(jkFloat, IrInst(
+            op: (if math == jkSqrtFn: irFSqrt else: irFFloor), a: value))
+        continue
       if op.kind == skCallStack and t.stack[first - 1].kind == jkGetFn:
         let known = fn.states[i].stack
         let key = t.stack.pop
@@ -1830,6 +1881,7 @@ proc translate(b: var Builder, index: int): IrFunction =
       t.readPath(b, known[t.stack.len], base.opnd, keys, indexes)
       live = t.ir.code[^1].op != irBail
     of skSizeFn: t.stack.add Operand(kind: jkSizeFn)
+    of skMathFn: t.stack.add Operand(kind: mathFn(op.why))
     of skSend:
       let receiver = t.stack.pop
       let known = fn.states[i].stack[^1]

@@ -17,7 +17,7 @@ when defined(arm64): import ./jit/arm64
 elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
-  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
+  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
   abi.JitContext, ir.heapKinds, ir.addressKinds
 
 const jitSupported* =

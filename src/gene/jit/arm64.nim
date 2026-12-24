@@ -651,6 +651,15 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
              of irFMul: 0x1E600800'u32
              else: 0x1E601800'u32), d, n, m)
       a.finish(s, inst.dst, d)
+    of irFSqrt, irFFloor:
+      let n = a.floatIn(s, inst.a, FScratch0)
+      let d = s.destination(inst.dst, FScratch0)
+      if inst.op == irFSqrt:
+        a.put 0x1E602008'u32 or uint32(n) shl 5          # fcmp n, #0.0
+        a.jumpIf(ccMi, s.bailLabel)
+        a.rrr(0x1E61C000'u32, d, n, 0)
+      else: a.rrr(0x1E654000'u32, d, n, 0)               # frintm
+      a.finish(s, inst.dst, d)
     of irCmp, irFCmp:
       let d = s.destination(inst.dst, Scratch0)
       if inst.op == irCmp:

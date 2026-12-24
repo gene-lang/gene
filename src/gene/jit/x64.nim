@@ -462,6 +462,45 @@ proc floatArithmetic(a: var Asm, s: FnState, inst: IrInst) =
                else: 0x5E'u8), d, m)
   a.keepFloat(s, inst.dst, d)
 
+proc rootOf(a: var Asm, s: FnState, inst: IrInst) =
+  let n = a.floatIn(s, inst.a, FScratch0)
+  a.fzero(FScratch1)
+  a.compareFloats(FScratch1, n)
+  a.jumpIf(ccA, s.bailLabel)                             # not for a NaN
+  let d = s.destination(inst.dst, FScratch0)
+  a.sse(0xF2, 0x51, d, n)                                # sqrtsd
+  a.keepFloat(s, inst.dst, d)
+
+proc floorOf(a: var Asm, s: FnState, inst: IrInst) =
+  ## Through an integer: SSE2 has no rounding instruction.
+  let n = a.floatIn(s, inst.a, FScratch0)
+  let whole = a.newLabel
+  let done = a.newLabel
+  let below = a.newLabel
+  template convert() =
+    a.fzero(FScratch1)
+    a.sse(0xF2, 0x2A, FScratch1, RAX, wide = true)       # cvtsi2sd
+  a.sse(0xF2, 0x2C, RAX, n, wide = true)                 # cvttsd2si
+  # What does not fit gives low(int64): it is whole already, or a NaN.
+  a.withImm(immCmp, RAX, 1)
+  a.jumpIf(ccO, whole)
+  convert()
+  a.compareFloats(FScratch1, n)
+  a.jumpIf(ccBe, below)
+  a.withImm(immSub, RAX, 1)
+  convert()
+  a.bindLabel(below)
+  a.intFromFmov(RAX, n)                                  # keep the sign of -0.0
+  a.shiftRight(RAX, 63)
+  a.shiftLeft(RAX, 63)
+  a.fmovFromInt(2, RAX)
+  a.sse(0, 0x56, FScratch1, 2)                           # orps
+  a.jump(done)
+  a.bindLabel(whole)
+  a.fmovReg(FScratch1, n)
+  a.bindLabel(done)
+  a.keepFloat(s, inst.dst, FScratch1)
+
 # --- Heap reads ---------------------------------------------------------------
 
 proc payloadTo(a: var Asm, s: FnState, o: Opnd, d: int) =
@@ -777,6 +816,8 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irAdd, irSub, irMul: a.arithmetic(s, inst)
     of irDiv, irRem: a.divide(s, inst)
     of irFAdd, irFSub, irFMul, irFDiv: a.floatArithmetic(s, inst)
+    of irFSqrt: a.rootOf(s, inst)
+    of irFFloor: a.floorOf(s, inst)
     of irCmp, irFCmp:
       if inst.op == irCmp:
         a.compareInts(s, inst.a, inst.b)

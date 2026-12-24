@@ -122,7 +122,7 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       else: return "(do (var sum" & n & " 0) (for line" & n & " in d/grid (for item" & n & " in line" & n & " (if (> item" & n & " 5) (break)) (set sum" & n & " (+ sum" & n & " item" & n & ")))) sum" & n & ")"
     of kFloat:
       return g.r.sample(["d/p/y", "(d/p .scaled)", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)",
-        "(d/bf .get 0)", "(d/bf .get -1)"])
+        "(d/bf .get 0)", "(d/bf .get -1)", "($math/sqrt d/p/y)"])
     of kBool:
       return g.r.sample(["d/flags/0", "(! d/flags/-1)", "(== d/p nil)",
         "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)",
@@ -149,6 +149,8 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       "(" & g.r.sample(["+", "-", "*"]) & " " & sub(kInt) & " " & sub(kInt) & ")"
   of kFloat:
     let mixed = g.r.rand(4)
+    if g.r.rand(7) == 0:
+      return "($math/" & g.r.sample(["floor", "sqrt"]) & " (+ " & sub(kFloat) & " 0.0))"
     if g.r.rand(9) == 0: return "(/ " & sub(kFloat) & " " & sub(kFloat) & ")"
     "(" & g.r.sample(["+", "-", "*"]) & " " &
       (if mixed == 0: sub(kInt) else: sub(kFloat)) & " " &
@@ -523,6 +525,18 @@ const strPrograms = [
   "(fn ^^jit f [a b] (< a b)) [(f \"a\" \"b\") (f \"b\" \"a\") (f 1 2)]",
   "(fn ^^jit f [a] (+ a 1)) [(f 1) (try (f \"a\") catch Throwable \"failed\")]"]
 
+const mathPrograms = [
+  "(fn ^^jit f [x] ($math/sqrt x)) [(f 2.0) (f 0.0) (f -0.0) (f 9) (f 1e300) (f (* 1e300 1e300)) (try (f -1.0) catch Throwable \"failed\") (try (f -4) catch Throwable \"failed\") (try (f \"a\") catch Throwable \"failed\") (try (f nil) catch Throwable \"failed\")]",
+  "(fn ^^jit f [x] ($math/floor x)) (var out []) (for x in [0.0 -0.0 0.5 -0.5 1.0 -1.0 1.5 -1.5 2.9999999999999996 -2.9999999999999996 1e-300 -1e-300 4503599627370495.5 -4503599627370495.5 9007199254740993.0 9223372036854774784.0 9223372036854775808.0 -9223372036854775808.0 -9223372036854777856.0 1e300 -1e300 (* 1e300 1e300) (* -1e300 1e300) 7 -7] (out .push (f x))) out",
+  "(fn nan [] (- (* 1e300 1e300) (* 1e300 1e300))) (fn ^^jit f [x] (+ ($math/sqrt x) ($math/floor x))) (let r (f (nan))) (== r r)",
+  # Imported, held in a variable, called from a region, and replaced.
+  "(import $math/[sqrt floor:down]) (fn ^^jit f [x y] (+ (sqrt (+ (* x x) (* y y))) (down x))) [(f 3.0 4.0) (f 3 4)]",
+  "(import $math/sqrt) (var t 0.0) (repeat i in 9 ($jit (set t (+ t (sqrt i))))) t",
+  "(var g $math/sqrt) (fn f [x] (g x)) (repeat i in 700 (f 4.0)) (var out [(f 4.0)]) (set g $math/floor) (out .push (f 4.5)) (set g (fn [x] (* x 10))) (out .push (f 4.5)) (set g $math/ceil) (out .push (f 4.5)) out",
+  "(fn f [n] (var t 0.0) (repeat i in n (set t (+ t ($math/sqrt i) ($math/floor (/ i 7.0))))) t) [(f 9) (f 900)]",
+  "(fn ^^jit f [g x] (g x)) [(f $math/sqrt 4.0) (f $math/floor 4.5)]",
+  "(fn ^^jit f [x] ($math/sqrt x 1)) (try (f 4.0) catch Throwable \"failed\")"]
+
 const bufferPrograms = [
   # Every packing, at its edges, from both ends and past them.
   "(fn ^^jit f [b] (var t 0) (for i in ($range 0 (b .len)) (set t (+ t (b .get i)))) t) [(f ($buffer I8 [-128 127 3])) (f ($buffer U8 [255 0 7])) (f ($buffer I16 [-32768 32767])) (f ($buffer U16 [65535 1])) (f ($buffer I32 [-2147483648 2147483647 5])) (f ($buffer U32 [4294967295 1])) (f ($buffer I64 [-9223372036854775808 9223372036854775807 9])) (f ($buffer U64 [9223372036854775807])) (f ($buffer U64 [])) (f ($buffer F32 [0.1 -2.5 3.4e38])) (f ($buffer F64 [0.1 1e300 -0.0]))]",
@@ -618,6 +632,12 @@ suite "JIT":
           "(fn f [m] (== m/kind \"on\")) (f {^kind \"on\"})"]:
         checkpoint source
         check phasesAt(1, source.replace("(fn f", "(fn ^^jit f")) == @[jpReady]
+
+  test "square roots and floors":
+    for source in mathPrograms: check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [x] ($math/sqrt ($math/floor x))) (f 2.5)") == @[jpReady]
+      check phasesAt(1, "(import $math/sqrt) (fn ^^jit f [x] (sqrt x)) (f 2.5)") == @[jpReady]
 
   test "Buffers: every packing, bounds and places to hold one":
     for source in bufferPrograms: check agrees(source)

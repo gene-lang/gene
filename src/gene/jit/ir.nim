@@ -30,7 +30,7 @@ type
     jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkStr,
     jkBufI8, jkBufU8, jkBufI16, jkBufU16, jkBufI32, jkBufU32, jkBufI64, jkBufU64,
     jkBufF32, jkBufF64,
-    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange, jkMixed
+    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn, jkFloorFn, jkRange, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1), nil (0), and heap values and Strs (their bits)
@@ -74,6 +74,8 @@ type
     irDiv, irRem             ## truncating; bail on a zero divisor
     irFAdd, irFSub, irFMul
     irFDiv                   ## bails on a zero divisor
+    irFSqrt                  ## dst = the root of a; bails below zero
+    irFFloor
     irCmp, irFCmp            ## dst = a <cond> b, as 0 or 1
     irStrCmp                 ## the same for two Strs; `cond` is cEq or cNe
     irJmp
@@ -106,7 +108,7 @@ type
 
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
-    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irStrCmp, irBufLen, irBufItem, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
+    irFAdd, irFSub, irFMul, irFDiv, irFSqrt, irFFloor, irCmp, irFCmp, irStrCmp, irBufLen, irBufItem, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
     irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}
