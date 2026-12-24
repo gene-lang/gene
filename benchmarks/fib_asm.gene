@@ -1,0 +1,98 @@
+# fib(24) by plain recursion, three ways: interpreted, JIT-compiled, and asm.
+#
+#   bin/gene run benchmarks/fib_asm.gene
+#
+# The interpreted version is marked `^!jit`, because a hot `fn` is otherwise
+# compiled without being asked. Each version warms up, doubles its repetitions
+# until a sample takes 200 ms, and reports the median of five samples.
+(mod fib_asm)
+
+(let input 24)
+(let expected 46368)
+(let fib_calls 150049) # calls one fib(24) makes: 2 * fib(25) - 1
+
+(fn ^!jit fib [n]
+  (if (< n 2)
+    n
+  else
+    (+ (fib (- n 1)) (fib (- n 2)))))
+
+(fn ^^jit fib_jit [n]
+  (if (< n 2)
+    n
+  else
+    (+ (fib_jit (- n 1)) (fib_jit (- n 2)))))
+
+(asm fib_asm [n : I64] : I64
+  ^arm64 [
+    (label fib)
+    (cmp n 2)
+    (b.lt done)
+    (stp x29 x30 (pre sp -32))
+    (stp x19 x20 [sp 16])
+    (mov x19 n)
+    (sub n x19 1)
+    (bl fib)
+    (mov x20 x0)
+    (sub n x19 2)
+    (bl fib)
+    (add x0 x0 x20)
+    (ldp x19 x20 [sp 16])
+    (ldp x29 x30 (post sp 32))
+    (label done)
+    (ret)
+  ]
+  ^x86_64 [
+    (label fib)
+    (mov rax n)
+    (cmp n 2)
+    (jl done)
+    (push rbx)
+    (push r12)
+    (mov rbx n)
+    (lea n [rbx - 1])
+    (call fib)
+    (mov r12 rax)
+    (lea n [rbx - 2])
+    (call fib)
+    (add rax r12)
+    (pop r12)
+    (pop rbx)
+    (label done)
+    (ret)
+  ]
+)
+
+(fn elapsed_ms [f reps]
+  (var result 0)
+  (let start ($os/monotonic_ms))
+  (repeat reps
+    (set result (f input)))
+  (let elapsed (- ($os/monotonic_ms) start))
+  ($assert (== result expected) "fib gave a wrong result")
+  elapsed)
+
+(fn measure [f]
+  # The median time of one fib(24), in microseconds.
+  (var reps 1)
+  (while (< (elapsed_ms f reps) 200)
+    (set reps (* reps 2)))
+  (let samples [])
+  (repeat 5
+    (samples .push (elapsed_ms f reps)))
+  (let sorted ($order/sort samples))
+  (/ (* 1000.0 sorted/2) reps))
+
+(fn report [name, time, slowest]
+  ($println
+    ($str/pad_end name 12)
+    ($str/pad_start $"${($to_int ($math/round time))} us" 12)
+    ($str/pad_start $"${(/ ($math/round (/ (* 100000.0 time) fib_calls)) 100.0)} ns" 12)
+    ($str/pad_start $"${(/ ($math/round (/ (* 10.0 slowest) time)) 10.0)}x" 8)))
+
+(fn main [args]
+  (let interpreted (measure fib))
+  ($println ($str/pad_end $"fib(${input})" 12) "        time    per call  speedup")
+  (report "fn ^!jit" interpreted interpreted)
+  (report "fn ^^jit" (measure fib_jit) interpreted)
+  (report "asm" (measure fib_asm) interpreted))

@@ -34,6 +34,13 @@ the cache and the output binary for fast repeated runs. For independent
 builds, give each build its own `--nimcache` and output path. Set `GENE_EXE`
 to run `nimble transpile_perf` against an existing host.
 
+## Interpreter, JIT and asm
+
+`bin/gene run benchmarks/fib_asm.gene` times `fib(24)` by plain recursion as an
+interpreted `fn ^!jit`, as an `fn ^^jit`, and as an `asm` function, on arm64
+and x86-64. The table gives the median of five samples, the time per recursive call,
+and the speedup over the interpreter.
+
 ## Matched VM operations
 
 ```sh
