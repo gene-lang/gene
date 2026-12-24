@@ -145,8 +145,7 @@ proc maybeReplOnError(scope: Scope, app: Application = nil) =
 
 proc reportPipelineWarnings(chunk: Chunk) =
   for diagnostic in chunk.compilerDiagnostics:
-    if diagnostic.message.startsWith("unused lazy pipeline:") or
-        diagnostic.message.startsWith("error checking:") or
+    if diagnostic.isUserWarning or
         diagnostic.message.startsWith("deprecated impl-level ^override:"):
       stderr.writeLine formatDiagnostic("Warning", diagnostic.message,
                                          diagnostic.loc)

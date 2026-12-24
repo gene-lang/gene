@@ -112,6 +112,16 @@ Interpolation is the usual way to build a string. It reads as an ordinary
 call to `$to_str`, which joins its arguments with no separator:
 `$"a${b}c"` is `($to_str "a" b "c")`.
 
+A plain string is data: `"${name}"` keeps those characters. If `name` is in
+scope, the compiler warns that the `$` before the quote may be missing. Inside
+an interpolated string, `\$` writes a literal `${` or `$(`:
+
+```gene runnable
+(let name "Ada")
+$"\${name} is ${name}"
+# "${name} is Ada"
+```
+
 Strings answer messages for common operations: `split`, `trim`, `lower`,
 `upper`, `contains?`, `starts_with?`, `ends_with?`, and `empty?`:
 

@@ -6014,8 +6014,7 @@ when not defined(geneWasm):
         history = if context != nil: context.history else: @[],
         existingValues = existingValues)
       for diagnostic in compiled.compilerDiagnostics:
-        if diagnostic.message.startsWith("unused lazy pipeline:") or
-            diagnostic.message.startsWith("error checking:"):
+        if diagnostic.isUserWarning:
           stderr.writeLine(formatDiagnostic("Warning", diagnostic.message,
                                             diagnostic.loc))
     except:

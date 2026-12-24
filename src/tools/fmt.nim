@@ -206,21 +206,27 @@ proc resugarPath(v: Value): string =
   parts.join("/")
 
 proc resugarInterp(v: Value): string =
-  ## ($to_str "a" b "c") -> $"a${b}c", or "" when unsafe (a literal `$` in any
-  ## string part would re-parse as interpolation).
+  ## ($to_str "a" b "c") -> $"a${b}c", or "" when unsafe. A literal `${` or
+  ## `$(` is written `\${` or `\$(`, so it does not re-parse as interpolation.
   if v.props.len > 0 or v.meta.len > 0 or v.body.len == 0: return ""
   var sawStr = false
   for item in v.body:
     if item.kind == vkString:
       sawStr = true
-      if '$' in item.strVal or '\n' in item.strVal or
-          '\r' in item.strVal or '\0' in item.strVal: return ""
+      if '\n' in item.strVal or '\r' in item.strVal or '\0' in item.strVal: return ""
   if not sawStr: return ""
   var sb = "$\""
-  for item in v.body:
+  for index, item in v.body:
     if item.kind == vkString:
-      for ch in item.strVal:
+      let text = item.strVal
+      for i, ch in text:
         case ch
+        of '$':
+          # The last `$` of a part may meet the text of a following part.
+          let opens =
+            if i + 1 < text.len: text[i + 1] in {'{', '('}
+            else: index + 1 < v.body.len and v.body[index + 1].kind == vkString
+          sb.add(if opens: "\\$" else: "$")
         of '"': sb.add "\\\""
         of '\\': sb.add "\\\\"
         else: sb.add ch

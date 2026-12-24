@@ -28308,8 +28308,7 @@ proc runReplSession*(scope: Scope,
           history = if context != nil: context.history else: @[],
           existingValues = existingValues)
         for diagnostic in chunk.compilerDiagnostics:
-          if diagnostic.message.startsWith("unused lazy pipeline:") or
-              diagnostic.message.startsWith("error checking:"):
+          if diagnostic.isUserWarning:
             writeErr(formatDiagnostic("Warning", diagnostic.message,
                                       diagnostic.loc) & "\n")
         # Compiler declarations commit with successful compilation. Runtime

@@ -1165,6 +1165,11 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as srv:
     check "main return Int must fit in int64" in ran.output
 
 suite "cli — gene eval":
+  test "a forgotten interpolation prefix warns":
+    let ran = runGene(["eval", "(let name 1) \"hi ${name}\""])
+    check ran.exitCode == 0
+    check "Warning: missing interpolation prefix" in ran.output
+
   test "unused lazy pipelines warn without running their callbacks":
     let ran = runGene(["eval", "([1 2] => $println)"])
     check ran.exitCode == 0
@@ -1659,6 +1664,12 @@ suite "cli — gene parse/fmt/compile":
       "$\"hello ${name}\"\n(let $ (fn [a b] (+ a b)))\n($ 1 2)\n"
     check readAll(conversionFmt.output).mapIt(it.print()) ==
       readAll(readFile(conversion)).mapIt(it.print())
+
+    let dollars = writeCliProgram("fmt_dollars.gene",
+      "$\"\\${a} \\$(b) $5 $${c}\"\n")
+    let dollarsFmt = runGene(["fmt", dollars])
+    check dollarsFmt.exitCode == 0
+    check dollarsFmt.output == readFile(dollars)
 
     let pipeline = writeCliProgram("fmt_pipeline.gene",
       "(source -> parse options => validate schema -> save db _)\n")

@@ -755,6 +755,28 @@ proc parseEscapeRune(r: var Reader, context: string): Rune =
   else:
     r.raiseReadError("unknown character escape")
 
+proc addPlainRun(r: var Reader, text: var string) =
+  ## Appends the buffered bytes up to the next `"` or `\` in one copy. Leaves
+  ## the position on that byte, or at the end of the buffer.
+  let start = r.pos
+  var i = start
+  var lastNewline = -1
+  while i < r.src.len:
+    case r.src[i]
+    of '"', '\\': break
+    of '\n':
+      r.line += 1
+      lastNewline = i
+    else: discard
+    inc i
+  if i == start: return
+  let used = text.len
+  text.setLen(used + i - start)
+  copyMem(addr text[used], unsafeAddr r.src[start], i - start)
+  if lastNewline >= 0: r.col = i - lastNewline
+  else: r.col += i - start
+  r.pos = i
+
 proc parseCharEscape(r: var Reader): Rune =
   r.parseEscapeRune("character literal")
 
@@ -888,8 +910,15 @@ proc scanInterpolatedString(r: var Reader, triple: bool,
     let c2 = r.nextChar()
     if c2 == '\\':
       r.advance()
-      let decoded = r.parseEscapeRune(
-        if triple: "triple-quoted string literal" else: "string literal").toUTF8()
+      # `\$` keeps a `${` or `$(` literal. Only an interpolated string gives
+      # `$` a meaning, so only it has the escape.
+      var decoded = "$"
+      if r.hasByte(r.pos) and r.nextChar() == '$':
+        r.advance()
+      else:
+        decoded = r.parseEscapeRune(
+          if triple: "triple-quoted string literal"
+          else: "string literal").toUTF8()
       if collectParts:
         textBuf.add decoded
     elif c2 == '$' and r.hasByte(r.pos + 1) and r.src[r.pos + 1] in {'{', '('}:
@@ -1164,9 +1193,14 @@ proc tokenizeImpl(r: var Reader,
                    tokInterpId = interpId)
       else:
         var lexeme = ""
+        # A record byte limit is checked as each byte is consumed.
+        let copyRuns = r.maxRecordBytes <= 0
         if isTriple:
           var closed = false
           while r.hasByte(r.pos):
+            if copyRuns:
+              r.addPlainRun(lexeme)
+              if not r.hasByte(r.pos): break
             if r.matchesAt("\"\"\"", r.pos):
               r.advanceBytes(3)
               closed = true
@@ -1183,6 +1217,9 @@ proc tokenizeImpl(r: var Reader,
         else:
           var closed = false
           while r.hasByte(r.pos):
+            if copyRuns:
+              r.addPlainRun(lexeme)
+              if not r.hasByte(r.pos): break
             let c2 = r.nextChar()
             if c2 == '\"':
               r.advance()

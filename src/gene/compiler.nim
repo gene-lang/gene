@@ -77,6 +77,7 @@ type
     unitSource: string
     currentFormIndex: int
     currentLoc: SourceLoc
+    inToStrCall: bool ## compiling the operands of `$to_str` (or `$"…"`)
     selfAvailable: bool
     seenModDecl: bool
     allowYield: bool
@@ -1326,6 +1327,33 @@ proc warnDiscardedPipeline(c: var Compiler, value: Value) =
         "use -> $each for effects or -> $into [] to collect results",
       loc: if c.sourceLocs != nil: c.sourceLocs[].getOrDefault(value.bits, c.currentLoc)
            else: c.currentLoc)
+
+proc isToStrCall(node: Value): bool =
+  ## `($to_str …)`, which is also what `$"…"` reads as.
+  let head = node.head
+  head.kind == vkNode and head.head.isSymbol("path") and head.body.len == 2 and
+    head.body[0].isSymbol("gene") and head.body[1].isSymbol("to_str")
+
+proc warnMissingInterpolation(c: var Compiler, text: string) =
+  ## A plain string is data, so `"${name}"` keeps those characters. When `name`
+  ## is a binding in scope, the `$` before the quote was probably forgotten.
+  var start = text.find("${")
+  while start >= 0:
+    let stop = text.find('}', start + 2)
+    if stop < 0: return
+    let reference = text[start + 2 ..< stop]
+    let name = reference.split('/', maxsplit = 1)[0]
+    if name.len > 0 and
+        (c.hasLexicalBinding(name) or name in c.ownValueNames) and
+        reference.allCharsInSet({'!'..'~'} - {'"', '\'', '`', '#', ',', ';',
+                                              '(', ')', '[', ']', '{'}):
+      c.chunk.diagnostics.add CompileDiagnostic(
+        message: "missing interpolation prefix: a plain string keeps ${" &
+          reference & "} as text; write $\"…\" to insert the value, or " &
+          "$\"\\${" & reference & "}\" if the text is intended",
+        loc: c.currentLoc)
+      return
+    start = text.find("${", start + 2)
 
 proc collectParameterAliases(c: var Compiler, forms: openArray[Value], first = 0) =
   # Only declarations in this lexical body participate. Branch-local aliases
@@ -11537,6 +11565,7 @@ proc compileExpr(c: var Compiler, node: Value, allowModDecl = false,
                  tail = false) =
   pollCompileBudget(c.budget)
   let savedLoc = c.currentLoc
+  let savedInToStrCall = c.inToStrCall
   let exprLoc = c.sourceLocFor(node)
   if exprLoc.hasSourceLoc:
     c.currentLoc = exprLoc
@@ -11547,6 +11576,7 @@ proc compileExpr(c: var Compiler, node: Value, allowModDecl = false,
       if not error.loc.hasSourceLoc:
         error.loc = c.currentLoc
     c.currentLoc = savedLoc
+    c.inToStrCall = savedInToStrCall
   case node.kind
   of vkSymbol:
     if node.symVal.isDotMessageDescriptor:
@@ -11555,6 +11585,7 @@ proc compileExpr(c: var Compiler, node: Value, allowModDecl = false,
           node.symVal & ") or use it as (.message) for lexical self")
     c.emitLoadBinding(node.symVal)
   of vkNode:
+    c.inToStrCall = node.isToStrCall
     compileNode(c, node, allowModDecl, tail = tail)
   of vkPipeline:
     compilePipeline(c, node, tail)
@@ -11568,6 +11599,9 @@ proc compileExpr(c: var Compiler, node: Value, allowModDecl = false,
     discard c.emit(opMakeMap, keys.len, names = keys, flag = node.mapImmutable)
   of vkHashMap:
     compileHashMapValue(c, node)
+  of vkString:
+    if not c.inToStrCall: c.warnMissingInterpolation(node.strVal)
+    c.emitConst node
   else:
     c.emitConst node
 

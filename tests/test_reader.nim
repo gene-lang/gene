@@ -216,6 +216,18 @@ suite "reader — sugars":
     check_read("$\"hello ${name}\"", "((path gene to_str) \"hello \" name)")
     check_read("$\"\"\"hello \"${name}\\\"\"\"\"", "((path gene to_str) \"hello \\\"\" name \"\\\"\")")
     check_read("($to_str \"hello \" name)", "((path gene to_str) \"hello \" name)")
+  test "escaped dollar keeps interpolation openers literal":
+    check_read("$\"\\${x} \\$(f) ${y}\"",
+               "((path gene to_str) \"${x} $(f) \" y)")
+    check_read("$\"\"\"\\${x}\"\"\"", "((path gene to_str) \"${x}\")")
+    check_read("$\"\\\\${x}\"", "((path gene to_str) \"\\\\\" x)")
+    expect ReadError: discard read("\"\\${x}\"")
+  test "plain string runs keep later positions exact":
+    let single = lexAll("\"ab\\ncd\" x")
+    check (single[1].line, single[1].col) == (1, 10)
+    let multi = lexAll("\"\"\"a\nb \"q\" \\t\ncd\"\"\" x")
+    check multi[0].lexeme == "a\nb \"q\" \t\ncd"
+    check (multi[1].line, multi[1].col) == (3, 7)
   test "bare dollar is an ordinary symbol token":
     check lexAll("$")[0].kind == tkSymbol
     check_read("$", "$")

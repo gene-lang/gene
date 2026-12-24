@@ -2042,6 +2042,12 @@ proc formatInstruction(inst: Instruction): string =
   if inst.tail:
     result.add " tail=true"
 
+proc isUserWarning*(diagnostic: CompileDiagnostic): bool =
+  ## Whether running or evaluating source prints this diagnostic.
+  for prefix in ["unused lazy pipeline:", "error checking:",
+                 "missing interpolation prefix:"]:
+    if diagnostic.message.startsWith(prefix): return true
+
 proc compilerDiagnostics*(root: Chunk): seq[CompileDiagnostic] =
   var seen = initHashSet[pointer]()
   var found: seq[CompileDiagnostic]

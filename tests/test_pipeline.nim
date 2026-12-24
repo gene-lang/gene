@@ -1,4 +1,4 @@
-import std/[os, strutils, tables, tempfiles, unittest]
+import std/[os, sequtils, strutils, tables, tempfiles, unittest]
 import gene/[compiler, gir, gir_codec, printer, types, vm]
 import gene/gir_binary
 
@@ -445,6 +445,21 @@ suite "pipeline — prepared lazy invocation":
           entries: initTable[string, CompileInterfaceEntry]()))])
     let decoded = decodeExecutableGir(encodeExecutableGir(artifact))
     check run(decoded.modules[0].chunk, newGlobalScope()).print() == "[4 5]"
+
+  test "plain strings naming a binding in scope warn about the missing prefix":
+    proc warnings(src: string): int =
+      for diagnostic in compileSource(src).compilerDiagnostics:
+        if diagnostic.message.startsWith("missing interpolation prefix:"):
+          inc result
+    check warnings("(let name 1) \"hi ${name}\"") == 1
+    check warnings("(let user {^id 1}) [\"${user/id}\"]") == 1
+    check warnings("(fn greet [name] ($println \"hi ${name}\"))") == 1
+    check warnings("(let name 1) \"hi ${other} $(name) $name\"") == 0
+    let repl = compileReplSource("\"hi ${name}\"", existingValues = @["name"])
+    check repl.compilerDiagnostics.anyIt(it.isUserWarning)
+    check warnings("(let name 1) $\"hi ${name}\"") == 0
+    check warnings("(let name 1) $\"\\${name}\"") == 0
+    check warnings("(let name 1) (quote (a \"${name}\"))") == 0
 
   test "discarded lazy stages produce migration diagnostics":
     let discarded = compileSource("([1 2] => + 1) nil")
