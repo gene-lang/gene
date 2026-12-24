@@ -225,11 +225,13 @@ one. Other platforms interpret everything.
 A function is compiled when its only effect is its result: arithmetic,
 comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
 `$range`, `break`, `continue`, local variables, and calls to other such
-functions. It works on `Int`, `Float`, `Bool`, and `nil`, and it can read them
-out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
+functions. It works on `Int`, `Float`, `Bool`, `nil`, and `Str`, and it can read
+them out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
+A `Str` can be passed, returned, kept in a variable, and compared with `==` and
+`!=`; anything else done to one is the interpreter's.
 It can send messages to instances whose bodies are of the same kind. A function
-that makes or changes a List, a Map, or an instance, uses a string, or assigns an
-outer variable stays interpreted.
+that makes a string, that makes or changes a List, a Map, or an instance, or that
+assigns an outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is
@@ -286,7 +288,7 @@ the function named in the warning
 …)` keeps a function interpreted.
 
 Some reasons show only while the program runs, such as a variable that holds a
-string. There is no warning when everything is interpreted on request, by
+`Char`. There is no warning when everything is interpreted on request, by
 `GENE_VM_JIT=0` or under an execution budget. A platform without the JIT says
 so once.
 

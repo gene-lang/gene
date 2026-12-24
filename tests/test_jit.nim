@@ -49,7 +49,7 @@ proc agrees(source: string): bool =
 # --- Random programs ---------------------------------------------------------
 
 type
-  Kind = enum kInt, kFloat, kBool
+  Kind = enum kInt, kFloat, kBool, kStr
   Gen = object
     r: Rand
     vars: seq[tuple[name: string, kind: Kind, settable: bool]]
@@ -64,14 +64,24 @@ const
     "99999999999"]
   floatEdges = ["0.0", "1.0", "-1.5", "0.1", "1e300", "-1e300", "1e-300", "3.25"]
 
+  # Around the eight bytes compiled code compares at a time.
+  strEdges = ["\"\"", "\"a\"", "\"b\"", "\"é\"", "\"abcdefg\"", "\"abcdefgh\"",
+    "\"abcdefgX\"", "\"Xbcdefgh\"", "\"abcdefghi\"", "\"abcdefghijklmnop\"",
+    "\"abcdefghijklmnoX\"", "\"abcdefghijklmnopq\"", "\"abcdefghijklmnopX\"",
+    "\"abcdefgXijklmnopq\""]
+  strArgs = ["($str/repeat \"a\" 1)", "($str/repeat \"\" 3)",
+    "($to_str \"abcd\" \"efgh\")", "($to_str \"abcdefgh\" \"ijklmnop\")",
+    "($to_str \"abcdefghijklmno\" \"pq\")"]
+    ## The same texts, in objects of their own.
+
 const dataForms = [
   # The same names, holding other kinds, other orders, or nothing.
-  "{^ints [3 -1 7 2] ^floats [0.5 -2.0 3.25] ^flags [true false] ^p (P ^x 5 ^y 1.5) ^grid [[1 2] [3 4] [5 6]] ^rows [{^a 1 ^b 2} {^a 5 ^b 3} {^b 4 ^a -9}]}",
-  "{^grid [[9] [8 7] [6]] ^rows [{^a 4 ^c 1} {^a 3} {^a 2 ^c 5}] ^p (P ^y -0.0 ^x -4) ^flags [false] ^floats [1.0 2.0] ^ints [140737488355327 1 2]}",
-  "{^ints [1 2 3] ^floats [1.0 2.0] ^flags [true false] ^p {^y 2.5 ^x 6} ^grid [[1 2] [3 4] [5]] ^rows [{^a 1 ^b nil} {^b 2 ^a 7} {^a 0}]}",
-  "{^ints [1 2.5 3] ^floats [1.0 2] ^flags [nil true] ^p (Q ^z 0 ^y 2.0 ^x 3) ^grid [[1 2.0] [3 4]] ^rows [{^a 1.5}]}",
-  "{^ints [] ^floats [] ^flags [] ^p {^x 1 ^y 2.0} ^grid [] ^rows []}",
-  "{^ints [100000000000000000000 1] ^floats [1.0] ^flags [true] ^p nil ^grid [[] [1]] ^rows [{}] }"]
+  "{^s \"abcdefgh\" ^strs [\"a\" \"abcdefgh\" \"\"] ^ints [3 -1 7 2] ^floats [0.5 -2.0 3.25] ^flags [true false] ^p (P ^x 5 ^y 1.5) ^grid [[1 2] [3 4] [5 6]] ^rows [{^a 1 ^b 2} {^a 5 ^b 3} {^b 4 ^a -9}]}",
+  "{^strs [($to_str \"abcd\" \"efgh\")] ^s ($to_str \"abcdefghijklmno\" \"pq\") ^grid [[9] [8 7] [6]] ^rows [{^a 4 ^c 1} {^a 3} {^a 2 ^c 5}] ^p (P ^y -0.0 ^x -4) ^flags [false] ^floats [1.0 2.0] ^ints [140737488355327 1 2]}",
+  "{^s \"\" ^strs [\"é\" \"b\"] ^ints [1 2 3] ^floats [1.0 2.0] ^flags [true false] ^p {^y 2.5 ^x 6} ^grid [[1 2] [3 4] [5]] ^rows [{^a 1 ^b nil} {^b 2 ^a 7} {^a 0}]}",
+  "{^s 5 ^strs [\"a\" 1] ^ints [1 2.5 3] ^floats [1.0 2] ^flags [nil true] ^p (Q ^z 0 ^y 2.0 ^x 3) ^grid [[1 2.0] [3 4]] ^rows [{^a 1.5}]}",
+  "{^s \"a\" ^strs [] ^ints [] ^floats [] ^flags [] ^p {^x 1 ^y 2.0} ^grid [] ^rows []}",
+  "{^s nil ^strs [nil] ^ints [100000000000000000000 1] ^floats [1.0] ^flags [true] ^p nil ^grid [[] [1]] ^rows [{}] }"]
 
 proc expr(g: var Gen, kind: Kind, depth: int): string
 
@@ -84,6 +94,7 @@ proc leaf(g: var Gen, kind: Kind): string =
   of kInt: g.r.sample(intEdges)
   of kFloat: g.r.sample(floatEdges)
   of kBool: g.r.sample(["true", "false"])
+  of kStr: g.r.sample(strEdges)
 
 proc expr(g: var Gen, kind: Kind, depth: int): string =
   if depth <= 0: return g.leaf(kind)
@@ -110,7 +121,10 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       return g.r.sample(["d/p/y", "(d/p .scaled)", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)"])
     of kBool:
       return g.r.sample(["d/flags/0", "(! d/flags/-1)", "(== d/p nil)",
-        "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)"])
+        "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)",
+        "(== d/s d/strs/-1)", "(!= d/s nil)"])
+    of kStr:
+      return g.r.sample(["d/s", "d/strs/0", "(d/strs .get -1)", "(?? d/nothing d/s)"])
   if g.helpers.len > 0 and g.r.rand(7) == 0:
     let helper = g.r.sample(g.helpers)
     if helper.ret == kind:
@@ -135,7 +149,12 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
     "(" & g.r.sample(["+", "-", "*"]) & " " &
       (if mixed == 0: sub(kInt) else: sub(kFloat)) & " " &
       (if mixed == 1: sub(kInt) else: sub(kFloat)) & ")"
+  of kStr: "(if " & sub(kBool) & " " & g.leaf(kStr) & " else " & g.leaf(kStr) & ")"
   of kBool:
+    if g.r.rand(4) == 0:
+      # Now and then against another kind.
+      return "(" & g.r.sample(["==", "!="]) & " " & sub(kStr) & " " &
+        (if g.r.rand(7) == 0: sub(kInt) else: sub(kStr)) & ")"
     case g.r.rand(5)
     of 0: "(&& " & sub(kBool) & " " & sub(kBool) & ")"
     of 1: "(|| " & sub(kBool) & " " & sub(kBool) & ")"
@@ -155,7 +174,7 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
           result[started .. ^1].strip & ")\n"
     case g.r.rand(7)
     of 0, 1:
-      let kind = g.r.sample([kInt, kInt, kFloat, kBool])
+      let kind = g.r.sample([kInt, kInt, kFloat, kBool, kStr])
       let name = "v" & $g.fresh
       inc g.fresh
       result.add "(var " & name & " " & g.expr(kind, 2) & ")\n"
@@ -208,20 +227,20 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
   if result.len == 0: result = "nil\n"
 
 proc function(g: var Gen, name: string, wide: bool): string =
-  const names: array[Kind, string] = ["Int", "Float", "Bool"]
+  const names: array[Kind, string] = ["Int", "Float", "Bool", "Str"]
   g.vars = @[]
   g.fresh = 0
   var params: seq[Kind]
   let typed = g.r.rand(1) == 0
   var header = ""
   for i in 0 ..< (if g.r.rand(4) == 0: g.r.rand(5 .. 7) else: g.r.rand(1 .. 4)):
-    let kind = g.r.sample([kInt, kInt, kFloat, kBool])
+    let kind = g.r.sample([kInt, kInt, kFloat, kBool, kStr])
     params.add kind
     header.add " p" & $i
     if typed: header.add " : " & names[kind]
     g.vars.add ("p" & $i, kind, true)
   if g.data: header.add " d"
-  let ret = g.r.sample([kInt, kFloat, kBool])
+  let ret = g.r.sample([kInt, kInt, kFloat, kFloat, kBool, kStr])
   var text = ""
   if wide:
     # More live values than either register file holds.
@@ -235,9 +254,10 @@ proc function(g: var Gen, name: string, wide: bool): string =
     of kInt: "17"
     of kFloat: "2.5"
     of kBool: "false"
+    of kStr: "\"early\""
   text = text.replace("RESULT", atReturn)
   var final = g.expr(ret, 3)
-  if wide and ret != kBool:
+  if wide and ret in {kInt, kFloat}:
     for i in 0 ..< 24:
       if (i mod 3 == 0) == (ret == kFloat):
         final = "(- " & final & " w" & $i & ")"
@@ -264,7 +284,8 @@ proc program(seed: int): string =
       result.add " " & (case kind
         of kInt: g.r.sample(intEdges)
         of kFloat: g.r.sample(floatEdges)
-        of kBool: g.r.sample(["true", "false"]))
+        of kBool: g.r.sample(["true", "false"])
+        of kStr: (if g.r.rand(2) == 0: g.r.sample(strArgs) else: g.r.sample(strEdges)))
     if g.data:
       # Mostly one shape, so that code compiled for it is also used.
       result.add " " & (if g.r.rand(9) > 0: dataForms[(seed div 3) mod 3]
@@ -464,6 +485,40 @@ const sendPrograms = [
   "(fn ^^jit f [xs i] (+ (xs .size) (?? (xs .get i) 100))) [(f [1 2 3] 0) (f [1 2 3] 2) (f [1 2 3] 3) (try (f [1 2 3] -1) catch Throwable \"failed\") (try (f [1 2 3] -9) catch Throwable \"failed\")]",
   "(fn ^^jit f [m] (+ (m .get \"a\") (?? (m .get \"b\") 5))) [(f {^a 1}) (f {^b 2 ^a 3}) (try (f {^b 1}) catch Throwable \"failed\")]"]
 
+const strPrograms = [
+  # Equality, by address, by length and by every byte, tested and as a value.
+  "(fn ^^jit f [a b] (if (== a b) (if (!= a b) 1 else 2) else (if (!= a b) 3 else 4))) (let texts [\"\" \"a\" \"b\" \"abcdefg\" \"abcdefX\" \"abcdefgh\" \"abcdefgX\" \"Xbcdefgh\" \"abcdefghi\" \"abcdefghijklmnopqrstuvwx\" \"abcdefghijklmnopqrstuvwX\" \"abcdefghijklmnoXqrstuvwx\" \"é\" \"è\"]) (var out []) (for a in texts (for b in texts (out .push (f a b)) (out .push (f a ($to_str b \"\"))) (out .push (f ($str/repeat a 2) ($str/repeat b 2))))) out",
+  "(fn ^^jit f [s] [(== s \"abc\")]) (fn ^^jit g [s] (== s \"abc\")) (fn ^^jit h [s] (!= \"abc\" s)) [(g \"abc\") (g ($to_str \"ab\" \"c\")) (g \"abd\") (g 5) (g nil) (g 1.5) (h \"abc\") (h true) (f \"abc\")]",
+  "(fn ^^jit f [s] (== s `abc)) [(f \"abc\") (f `abc)]",
+  # Passed on, returned, chosen, and kept past the call.
+  "(fn pick [c a b] (if c a else b)) (fn ^^jit f [n] (pick (> n 3) \"big\" (pick (> n 1) \"mid\" \"small\"))) [(f 5) (f 2) (f 0)]",
+  "(fn ^^jit f [s] s) (var out []) (repeat i in 9 (out .push (f ($str/repeat \"ab\" i)))) out",
+  "(fn ^^jit f [n s] (if (== n 0) s else (f (- n 1) s))) (f 100000 \"done\")",
+  "(fn ^^jit f [s : Str] : Str (if (== s \"\") \"empty\" else s)) [(f \"\") (f \"x\") (try (f 5) catch Throwable \"failed\")]",
+  "(fn ^^jit f [n] : Str (if (> n 1) \"a\" else n)) [(f 2) (try (f 1) catch Throwable \"failed\")]",
+  "(fn ^^jit f [n : Int] : Nil \"dropped\") (f 2)",
+  "(fn ^^jit f [s] (if s 1 else 2)) [(f \"\") (f \"a\") (f nil)]",
+  "(fn ^^jit f [a b] (?? a b)) [(f nil \"x\") (f \"y\" \"x\")]",
+  # The same function, called with one constant and then another.
+  "(fn get [m k] (m .get k)) (fn ^^jit f [m] (+ (get m \"a\") (get m \"b\"))) (f {^a 1 ^b 20})",
+  "(fn is_a [s] (== s \"a\")) (fn ^^jit f [] (if (is_a \"a\") (if (is_a \"b\") 1 else 2) else 3)) (f)",
+  # Read from data, by names given in every way.
+  "(fn ^^jit f [xs] (var n 0) (for x in xs (if (== x \"hit\") (set n (+ n 1)))) n) [(f [\"hit\" \"miss\" ($to_str \"h\" \"it\")]) (f []) (f [\"hit\" 5 \"hit\"])]",
+  "(type P ^props {^name Str ^n Int}) (fn ^^jit f [ps who] (for p in ps (if (== p/name who) (return p/n))) -1) (let ps [(P ^name \"a\" ^n 1) (P ^name \"bb\" ^n 2)]) [(f ps \"bb\") (f ps \"zz\") (f ps ($to_str \"b\" \"b\"))]",
+  "(fn ^^jit f [m] (if (== (m .get \"kind\") \"on\") (m .get \"a_name_long_enough_to_differ\") else 0)) [(f {^kind \"on\" ^a_name_long_enough_to_differ 7}) (f {^kind \"off\"})]",
+  "(let k \"a\") (fn ^^jit f [m] m/%k) [(f {^a 1}) (f {^a 2 ^b 3})]",
+  "(fn ^^jit f [m k] m/%k) [(f {^a 1 ^b 2} \"b\") (f {^a 1 ^b 2} \"a\")]",
+  # Variables: assigned in loops, typed, of the scope around, and handed back.
+  "(fn f [n] (var s \"start\") (repeat i in n (if (== s \"even\") (set s \"odd\") else (set s \"even\"))) s) [(f 0) (f 1) (f 900) (f 901)]",
+  "(fn f [n] (var s : Str \"a\") (repeat i in n (set s \"b\")) s) [(f 0) (f 900)]",
+  "(fn f [n] (var s : Str \"a\") (repeat i in n (if (> i 800) (set s 5))) s) [(f 9) (try (f 900) catch Throwable \"failed\")]",
+  "(var a ($to_str \"x\" 1)) (var b ($to_str \"y\" 2)) (repeat i in 3 ($jit (do (let t a) (set a b) (set b t)))) [a b]",
+  "(var mode \"on\") (fn f [n] (if (== mode \"on\") n else (- n))) (repeat i in 700 (f i)) (var out [(f 3)]) (set mode \"off\") (out .push (f 3)) (set mode ($to_str \"o\" \"n\")) (out .push (f 3)) out",
+  "(fn f [n] (var s 1) (repeat i in n (set s \"x\")) s) [(f 0) (f 1) (f 900)]",
+  # Ordering and joining are the interpreter's.
+  "(fn ^^jit f [a b] (< a b)) [(f \"a\" \"b\") (f \"b\" \"a\") (f 1 2)]",
+  "(fn ^^jit f [a] (+ a 1)) [(f 1) (try (f \"a\") catch Throwable \"failed\")]"]
+
 const readPrograms = [
   # Fields of instances and Maps, and items, by constant and computed keys.
   "(type P ^props {^x Int ^y Float}) (fn ^^jit f [p] (* p/x p/y)) [(f (P ^x 2 ^y 1.5)) (f {^y 2.0 ^x 3}) (f (P ^y 4.0 ^x 5))]",
@@ -519,6 +574,17 @@ suite "JIT":
 
   test "reads of Lists, Maps and instances agree":
     for source in readPrograms: check agrees(source)
+
+  test "Strs: equality, constants, variables and results":
+    for source in strPrograms: check agrees(source)
+    when jitSupported:
+      for source in [
+          "(fn f [a b] (== a b)) (f \"abc\" \"abd\")",
+          "(fn f [s : Str] : Str (if (== s \"\") \"empty\" else s)) (f \"\")",
+          "(fn f [n] (var s \"a\") (repeat i in n (if (== s \"a\") (set s \"b\") else (set s \"a\"))) s) (f 9)",
+          "(fn f [m] (== m/kind \"on\")) (f {^kind \"on\"})"]:
+        checkpoint source
+        check phasesAt(1, source.replace("(fn f", "(fn ^^jit f")) == @[jpReady]
 
   test "message sends agree":
     for source in sendPrograms: check agrees(source)
@@ -622,9 +688,10 @@ suite "JIT":
         checkpoint source
         check warningsOf(source) == newSeq[string]()
       reason("(repeat i in 3 ($jit (do ($println \"\") 1)))", "uses $println")
-      reason("(var s \"a\") ($jit (== s 1))", "reads `s`, which is a Str")
-      reason("(let m {^s \"a\"}) ($jit (== m/s 1))", "reads field `s`, which is a Str")
-      reason("(let xs [\"a\"]) ($jit (for x in xs (== x 1)))", "reads an item, which is a Str")
+      reason("(var s 'a') ($jit (== s 1))", "reads `s`, which is a Char")
+      reason("(let m {^s 'a'}) ($jit (== m/s 1))", "reads field `s`, which is a Char")
+      reason("(let xs ['a']) ($jit (for x in xs (== x 1)))", "reads an item, which is a Char")
+      reason("(var s \"a\") ($jit (< s \"b\"))", "orders a Str")
       reason("(fn ^^jit f [m] (for x in m 1)) (f {})", "loops over a Map")
       reason("(fn ^^jit f [m] (+ m/a 1)) (for i in ($range 0 90) (f {^a (if (== (// i 2) 0) 1 else 2.5)}))",
              "keep changing")
@@ -651,7 +718,7 @@ suite "JIT":
       reason("(fn ^^jit f [n] ($println n)) (f 1) (f 2)",
              "the ^^jit function `f` stays interpreted: uses $println")
       reason("(fn ^^jit f [n] (+ n 1)) (try (f \"a\") catch Throwable 1)",
-             "reads `n`, which is a Str")
+             "arithmetic on a Str")
       reason("(fn ^^jit ^^generator f [] (yield 1)) ($into (f) [])", "yields")
       reason("(let g (fn ^^jit [x] [x])) (g 1)", "makes a List")
       reason("(type P ^props {^x Int} (message bump ^^jit [] (set self/x 2))) ((P ^x 1) .bump)",

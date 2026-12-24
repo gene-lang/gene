@@ -434,11 +434,74 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
     a.compareTag(n, (case inst.heap
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
+                     of jkStr: layout.strTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
     let d = s.destination(inst.dst, Scratch0)
     a.movReg(d, n)
     a.finish(s, inst.dst, d)
+
+proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
+  ## The same object, or as many bytes and the same ones.
+  let same = a.newLabel
+  let differ = a.newLabel
+  let done = a.newLabel
+  template indexed(base: uint32, t, n, m: int) =
+    a.put base or uint32(m) shl 16 or uint32(n) shl 5 or uint32(t)
+  template compare(n, m: int) = a.rrr(0xEB00001F'u32, 0, n, m)
+  let x = a.intIn(s, inst.a, Scratch0)
+  let y = a.intIn(s, inst.b, Scratch1)
+  compare(x, y)
+  a.jumpIf(ccEq, same)
+  a.payload(0, x)
+  a.payload(1, y)
+  a.ldr(2, 0, layout.strText)                            # lengths
+  a.ldr(3, 1, layout.strText)
+  compare(2, 3)
+  a.jumpIf(ccNe, differ)
+  a.jumpZero(2, same, zero = true)
+  a.ldr(0, 0, layout.strText + 8)
+  a.ldr(1, 1, layout.strText + 8)
+  a.addImm(0, 0, 8)
+  a.addImm(1, 1, 8)
+  let short = a.newLabel
+  let words = a.newLabel
+  let last = a.newLabel
+  a.put 0xF100205F'u32                                   # cmp x2, #8
+  a.jumpIf(ccLo, short)
+  # Eight bytes at a time, then the last eight, which may overlap.
+  a.subImm(3, 2, 8)
+  a.loadImm(4, 0)
+  a.bindLabel(words)
+  compare(4, 3)
+  a.jumpIf(ccHs, last)
+  indexed(0xF8606800'u32, 5, 0, 4)                       # ldr x5, [x0, x4]
+  indexed(0xF8606800'u32, 6, 1, 4)
+  a.addImm(4, 4, 8)
+  compare(5, 6)
+  a.jumpIf(ccEq, words)
+  a.jump(differ)
+  a.bindLabel(last)
+  indexed(0xF8606800'u32, 5, 0, 3)
+  indexed(0xF8606800'u32, 6, 1, 3)
+  compare(5, 6)
+  a.jumpIf(ccEq, same)
+  a.jump(differ)
+  a.bindLabel(short)
+  a.subImm(2, 2, 1)
+  indexed(0x38606800'u32, 5, 0, 2)                       # ldrb w5, [x0, x2]
+  indexed(0x38606800'u32, 6, 1, 2)
+  compare(5, 6)
+  a.jumpIf(ccNe, differ)
+  a.jumpZero(2, short, zero = false)
+  let d = s.destination(inst.dst, Scratch0)
+  a.bindLabel(same)
+  a.loadImm(d, ord(inst.cond == cEq))
+  a.jump(done)
+  a.bindLabel(differ)
+  a.loadImm(d, ord(inst.cond != cEq))
+  a.bindLabel(done)
+  a.finish(s, inst.dst, d)
 
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
                   entries: openArray[int], bailLabel: int): bool =
@@ -549,6 +612,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.compareFloats(s, inst.a, inst.b)
         a.cset(d, floatCC(inst.cond))
       a.finish(s, inst.dst, d)
+    of irStrCmp: a.compareStrs(s, inst)
     of irJmp:
       if i + 1 >= s.fn.code.len or s.fn.code[i + 1].op != irLabel or
           s.fn.code[i + 1].target != inst.target:

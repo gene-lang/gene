@@ -147,8 +147,8 @@ type
     kind: JitKind
     proto: int               ## for jkFunc: index into `Builder.protos`
     range: JitRange          ## for jkRange
-    sample: uint64           ## for a heap kind, an object like it; for jkKey
-                             ## the key; for jkInt a constant's value, or 0
+    sample: uint64           ## for a heap kind, an object like it; for jkInt
+                             ## and jkStr the constant it is, or 0
 
   State = object
     reached: bool
@@ -218,8 +218,8 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
-  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey}
-  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkKey, jkMixed, jkNone}
+  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange}
+  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkMixed, jkNone}
     ## Operands that are in no register.
   passableOps = {opLoadName, opLoadNativeFast,
     opCallName0, opCallName1, opCallNameN, opCallLocal0,
@@ -307,6 +307,7 @@ proc kindOf*(v: Value): JitKind =
   of vkList: (if layout.valid: jkList else: jkMixed)
   of vkMap: (if layout.valid and v.isPropMap: jkMap else: jkMixed)
   of vkNode: (if layout.valid and v.isNodeValue: jkNode else: jkMixed)
+  of vkString: (if layout.strings: jkStr else: jkMixed)
   else: jkMixed
 
 proc inWords(kind: JitKind): string =
@@ -318,6 +319,7 @@ proc inWords(kind: JitKind): string =
   of jkList: "a List"
   of jkMap: "a Map"
   of jkNode: "an instance"
+  of jkStr: "a Str"
   else: "something else"
 
 proc plainKeys(chunk: Chunk, at: int): seq[Value] =
@@ -342,6 +344,7 @@ proc annotationKind(annotation: Value): JitKind =
   of "Int", "Integer": jkInt
   of "Float", "F64": jkFloat
   of "Bool": jkBool
+  of "Str": jkStr
   else: jkMixed
 
 # --- Decoding ----------------------------------------------------------------
@@ -776,8 +779,8 @@ proc truthOf(kind: JitKind): Truth =
   of jkNone: tkUnknown
   of jkBool: tkTested
   of jkNil: tkFalse
-  of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode: tkTrue
-  of jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey, jkMixed:
+  of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode, jkStr: tkTrue
+  of jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkMixed:
     reject("a test of a value of more than one kind", false)
 
 proc isComparison(kind: NativeFastKind): bool =
@@ -785,13 +788,15 @@ proc isComparison(kind: NativeFastKind): bool =
 
 proc binaryKind(op: NativeFastKind, a, b: JitKind): JitKind =
   if jkMixed in {a, b}: reject("arithmetic on a value of more than one kind", false)
-  if ({a, b} * opaqueKinds) != {}: reject("an operator on a function or a Str", false)
+  if ({a, b} * opaqueKinds) != {}: reject("an operator on a function", false)
   if op in {nfkEq, nfkNe}:
     if a == b and a in heapKinds: reject("compares two of " & inWords(a), false)
     return jkBool
   if jkNone in {a, b}: return (if op.isComparison: jkBool else: jkNone)
-  if a notin {jkInt, jkFloat} or b notin {jkInt, jkFloat}:
-    reject("arithmetic on a value that is not a number", false)
+  for kind in [a, b]:
+    if kind notin {jkInt, jkFloat}:
+      reject((if op.isComparison: "orders " else: "arithmetic on ") &
+             inWords(kind), false)
   if op.isComparison: return jkBool
   if op == nfkRem and jkFloat in {a, b}: reject("a Float remainder", false)
   if op notin {nfkAdd, nfkSub, nfkMul, nfkDiv, nfkRem}:
@@ -968,7 +973,8 @@ proc callKind(b: var Builder, proto: int, args: openArray[StackKind]): StackKind
     if arg.kind in opaqueKinds + {jkMixed}:
       reject("passes a value the JIT does not hold, or one of several kinds", false)
     kinds.add arg.kind
-    samples.add arg.sample
+    # A callee is compiled once for these kinds, whatever the constants.
+    samples.add(if arg.kind in heapKinds: arg.sample else: 0)
   let callee = b.instanceFor(proto, kinds, samples = samples)
   if b.instances[callee].unchecked:
     reject "calls a function with a parameter type the JIT cannot check"
@@ -985,8 +991,23 @@ type Reading = object
   absent: bool               ## a Map without the key: nil
   hint: int
 
+proc asName(b: var Builder, key: StackKind): StackKind =
+  ## A constant Str as the one a table has for that text: the names in a table
+  ## are interned, so compiled code finds one by address, for as long as
+  ## something holds it.
+  result = key
+  if key.kind != jkStr or key.sample == 0: return
+  let text = ownedValueFromBits(key.sample)
+  if text.isInternedStr: return
+  let name = internStrValue(text)
+  result.sample = name.bits
+  for known in b.keys:
+    if known.bits == name.bits: return
+  b.keys.add name
+
 proc readKind(b: var Builder, base: StackKind, key: StackKind): Reading =
-  ## What reading `key` from a value like `base`'s sample gives.
+  ## What reading `key`, which `asName` has seen, from a value like `base`'s
+  ## sample gives.
   b.reads = true
   if base.kind in heapKinds and base.sample == 0: return
   let held = ownedValueFromBits(base.sample)
@@ -1002,8 +1023,8 @@ proc readKind(b: var Builder, base: StackKind, key: StackKind): Reading =
       if at < 0 or at >= count: return
     result.kind = b.sampleKind(held.listItems[at], "an item")
   of jkMap, jkNode:
-    if key.kind != jkKey:
-      reject("reads " & inWords(base.kind) & " by something other than a name", false)
+    if key.kind != jkStr or key.sample == 0:
+      reject("reads " & inWords(base.kind) & " by something other than a constant name", false)
     let table = if base.kind == jkMap: held.mapEntries else: held.props
     result.hint = table.findKeyBits(key.sample)
     if result.hint < 0:
@@ -1018,7 +1039,7 @@ proc readKind(b: var Builder, base: StackKind, key: StackKind): Reading =
     reject("reads a field or an item of " & inWords(base.kind), false)
 
 proc keyKind(key: Value): StackKind =
-  StackKind(kind: (if key.kind == vkString: jkKey else: jkInt), sample: key.bits)
+  StackKind(kind: (if key.kind == vkString: jkStr else: jkInt), sample: key.bits)
 
 proc noteReturn(b: var Builder, index: int, got: StackKind) =
   template fn: untyped = b.instances[index]
@@ -1137,24 +1158,11 @@ proc inferOnce(b: var Builder, index: int) =
         st.typed = st.typed and not (1'u64 shl slot)
     of skLoopEnter: fn.loopDepth[op.b] = st.stack.len
     of skConst:
-      if op.value.kind == vkString and op.value.isInternedStr:
-        st.stack.add keyKind(op.value)     # good for a name in a path
-      elif op.value.kind == vkString and i > 0 and
-          fn.ops[i - 1].kind == skSend and fn.ops[i - 1].why == "get" and
-          i + 1 < fn.ops.len and fn.ops[i + 1].kind == skCallStack and
-          fn.ops[i + 1].argc == 2:
-        # `(m .get "a")`: a Map has its names interned, so this one is found by
-        # address too, for as long as something holds it.
-        let key = internStrValue(op.value)
-        b.keys.add key
-        fn.ops[i].value = key
-        st.stack.add keyKind(key)
-      else:
-        let kind = kindOf(op.value)
-        if kind == jkMixed: reject("uses " & inWords(op.value))
-        if kind in heapKinds: reject("uses a constant that is " & inWords(kind))
-        st.stack.add StackKind(kind: kind,
-          sample: (if kind == jkInt: op.value.bits else: 0))
+      let kind = kindOf(op.value)
+      if kind == jkMixed: reject("uses " & inWords(op.value))
+      if kind in heapKinds: reject("uses a constant that is " & inWords(kind))
+      st.stack.add StackKind(kind: kind,
+        sample: (if kind in {jkInt, jkStr}: op.value.bits else: 0))
     of skLoad:
       if (st.surely and bit) == 0: reject "a local that may be undefined"
       if fn.isRegion and fn.slotKinds[op.a] == jkMixed:
@@ -1173,7 +1181,7 @@ proc inferOnce(b: var Builder, index: int) =
       if st.stack.len == 0: reject "an operand stack underflow"
       let kind = st.stack[^1].kind
       if kind in opaqueKinds:
-        reject("a variable that holds a function or a Str", false)
+        reject("a variable that holds a function", false)
       let declared = fn.declared[op.a]
       if declared != jkNone and kind notin {jkNone, declared}:
         reject("a store that does not match its declared type", false)
@@ -1208,7 +1216,7 @@ proc inferOnce(b: var Builder, index: int) =
     of skRead, skSelect:
       var keys: seq[StackKind]
       if op.kind == skRead:
-        for key in op.keys: keys.add keyKind(key)
+        for key in op.keys: keys.add b.asName(keyKind(key))
       else:
         if st.stack.len < op.argc: reject "an operand stack underflow"
         keys = st.stack[st.stack.len - op.argc .. ^1]
@@ -1217,12 +1225,12 @@ proc inferOnce(b: var Builder, index: int) =
       var pending = current.kind == jkNone
       for key in keys:
         if key.kind == jkNone: pending = true
-        if key.kind notin {jkNone, jkInt, jkKey}:
+        if key.kind notin {jkNone, jkInt, jkStr}:
           reject("reads by something other than a name or an Int", false)
       if pending: falls = false
       else:
         for key in keys:
-          current = b.readKind(current, key).kind
+          current = b.readKind(current, b.asName(key)).kind
           if current.kind == jkNone: break
         # When the sample has nothing there the code bails: nothing follows.
         if current.kind == jkNone: falls = false
@@ -1278,7 +1286,7 @@ proc inferOnce(b: var Builder, index: int) =
       push kind
     of skRegionEnd:
       let kind = pop().kind
-      if kind in opaqueKinds: reject("its value is a function or a Str", false)
+      if kind in opaqueKinds: reject("its value is a function", false)
       if kind == jkMixed: reject("its value is of more than one kind", false)
       if join(fn.ret, kind): b.changed = true
       # A function's body can end in several places.
@@ -1309,9 +1317,9 @@ proc inferOnce(b: var Builder, index: int) =
       if callee.kind == jkGetFn:
         if args.len != 2: reject "sends .get with a default"
         if args[1].kind == jkNone: continue
-        if args[1].kind notin {jkInt, jkKey}:
+        if args[1].kind notin {jkInt, jkStr}:
           reject("sends .get with something other than a name or an Int", false)
-        let found = b.readKind(args[0], args[1]).kind
+        let found = b.readKind(args[0], b.asName(args[1])).kind
         if found.kind != jkNone:
           st.stack.add found
           flow(i + 1, st)
@@ -1465,6 +1473,10 @@ proc binary(t: var Translator, op: NativeFastKind) =
     # Values of different kinds are never equal, 1 and 1.0 included.
     t.push(jkBool, imm(ord(op == nfkNe)))
     return
+  if left.kind == jkStr:
+    t.pushResult(jkBool, IrInst(op: irStrCmp, cond: condOf(op), a: left.opnd,
+                                b: right.opnd))
+    return
   let floats = jkFloat in {left.kind, right.kind}
   let a = if floats: t.asFloat(left, depth) else: left.opnd
   let b = if floats: t.asFloat(right, depth + 1) else: right.opnd
@@ -1552,7 +1564,8 @@ proc readPath(t: var Translator, b: var Builder, base: StackKind, held: Opnd,
   ## end in an irBail where the sample has nothing.
   var current = base
   var source = held
-  for at, key in keys:
+  for at, given in keys:
+    let key = b.asName(given)
     let next = b.readKind(current, key)
     if next.absent:
       t.emit IrInst(op: irNoField, dst: -1, a: source, heap: jkMap, key: key.sample)
@@ -1670,8 +1683,9 @@ proc translate(b: var Builder, index: int): IrFunction =
     of skReject: reject op.why
     of skNop, skLoopEnter, skCheck, skDeclare, skForget: discard
     of skConst:
-      case (if op.value.kind == vkString: jkKey else: kindOf(op.value))
-      of jkKey: t.stack.add Operand(kind: jkKey)
+      case kindOf(op.value)
+      # The chunk this constant is in lives as long as its code.
+      of jkStr: t.push(jkStr, imm(cast[int64](op.value.bits)))
       of jkInt: t.push(jkInt, imm(op.value.smallIntVal))
       of jkFloat: t.push(jkFloat, t.floatConst(op.value.floatVal))
       of jkBool: t.push(jkBool, imm(ord(op.value.boolVal)))

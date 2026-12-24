@@ -18,7 +18,7 @@ elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
   frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.wantsEagerCompile,
-  abi.JitContext, ir.heapKinds
+  abi.JitContext, ir.heapKinds, ir.addressKinds
 
 const jitSupported* =
   (defined(arm64) or defined(amd64)) and codeMemorySupported and not defined(geneNoJit)

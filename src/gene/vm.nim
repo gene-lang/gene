@@ -20061,7 +20061,7 @@ proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
   of jkInt: newInt(cast[int64](word))
   of jkFloat: newFloat(cast[float64](word))
   of jkBool: newBool(word != 0)
-  of heapKinds: ownedValueFromBits(word)
+  of addressKinds: ownedValueFromBits(word)
   else: NIL
 
 proc jitSample(value: Value): uint64 {.inline.} =
@@ -20400,7 +20400,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   value = jitBox(words[0], code.ret)
   var held: seq[Value]
   for i, known in code.variables:
-    if known.output in heapKinds: held.add ownedValueFromBits(words[i + 1])
+    if known.output in addressKinds: held.add ownedValueFromBits(words[i + 1])
   for i, known in code.variables:
     if known.output == jkNone: continue
     let changed = jitBox(words[i + 1], known.output)

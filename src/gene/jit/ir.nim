@@ -22,13 +22,14 @@ type
     ## "more than one kind": the bottom and top of the inference lattice.
     ## A List, a Map and an instance are held as the bits of their value,
     ## uncounted: nothing changes or frees anything while compiled code runs.
+    ## A Str is held the same way.
     ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
     ## loop, never results.
-    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode,
-    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkKey, jkMixed
+    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkStr,
+    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkMixed
 
   RegClass* = enum
-    rcInt      ## Int, Bool (0 or 1), nil (0) and heap values (their bits)
+    rcInt      ## Int, Bool (0 or 1), nil (0), and heap values and Strs (their bits)
     rcFloat
 
   VReg* = int32
@@ -67,6 +68,7 @@ type
     irFAdd, irFSub, irFMul
     irFDiv                   ## bails on a zero divisor
     irCmp, irFCmp            ## dst = a <cond> b, as 0 or 1
+    irStrCmp                 ## the same for two Strs; `cond` is cEq or cNe
     irJmp
     irBrTrue, irBrFalse      ## on a
     irBrCmp, irBrFCmp        ## to `target` when a <cond> b holds
@@ -97,11 +99,15 @@ type
 
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
-    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
+    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irStrCmp, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
     irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}
   heapKinds* = {jkList, jkMap, jkNode}
+    ## Kinds that say too little by themselves: what is in them is learned from
+    ## a sample.
+  addressKinds* = heapKinds + {jkStr}
+    ## Kinds held as the bits of a value someone else owns.
   irEnds* = {irJmp, irRet, irTailCall, irBail}
     ## Control never continues at the next instruction.
 
@@ -129,7 +135,7 @@ proc `$`*(inst: IrInst): string =
   result = "  "
   if inst.op in irDefs: result.add "v" & $inst.dst & " = "
   result.add ($inst.op)[2 .. ^1].toLowerAscii
-  if inst.op in {irCmp, irFCmp, irBrCmp, irBrFCmp, irBrNotCmp, irBrNotFCmp}:
+  if inst.op in {irCmp, irFCmp, irStrCmp, irBrCmp, irBrFCmp, irBrNotCmp, irBrNotFCmp}:
     result.add "." & ($inst.cond)[1 .. ^1].toLowerAscii
   if inst.op in {irCall, irTailCall}:
     result.add " f" & $inst.callee

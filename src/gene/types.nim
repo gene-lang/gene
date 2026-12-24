@@ -12072,14 +12072,18 @@ type HeapLayout* = object
   ## Where compiled code finds what it reads, in bytes from the start of a
   ## heap object, and the tags of the values it tests.
   valid*: bool             ## a List, a Map and an instance read back right
+  strings*: bool           ## and so does a Str
   listItems*, mapEntries*, nodeProps*, nodeHead*, nodeConstructing*: int
+  strText*: int            ## its length, then a pointer to a block whose bytes
+                           ## follow one word
   tagShift*: int
-  intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
+  strTag*, intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
 
 proc heapLayout*(): HeapLayout =
   ## Measured on real objects rather than assumed, and tried out once. A seq is
   ## a length and a pointer to a block whose items follow one word.
   result.tagShift = TAG_SHIFT
+  result.strTag = STRING_TAG
   result.intTag = INT_TAG
   result.listTag = LIST_TAG
   result.mapTag = MAP_TAG
@@ -12105,6 +12109,15 @@ proc heapLayout*(): HeapLayout =
   result.nodeHead = cast[int](addr n.head) - payload(node)
   result.nodeConstructing = cast[int](addr n.constructing) - payload(node)
   proc word(address: int): uint64 = cast[ptr uint64](address)[]
+  let text = newStr("layout of a Str")
+  let s = cast[ptr GeneString](payload(text))
+  result.strText = cast[int](addr s.s) - payload(text)
+  if sizeof(string) == 16 and word(payload(text) + result.strText) == 15:
+    let bytes = cast[ptr UncheckedArray[char]](
+      int(word(payload(text) + result.strText + 8)) + 8)
+    result.strings = true
+    for i, c in "layout of a Str":
+      if bytes[i] != c: result.strings = false
   let items = int(word(payload(list) + result.listItems + 8))
   result.valid = word(payload(list) + result.listItems) == 2 and
     word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits and

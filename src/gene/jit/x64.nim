@@ -590,9 +590,69 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
     a.compareTag(n, (case inst.heap
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
+                     of jkStr: layout.strTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
     a.keepInt(s, inst.dst, n)
+
+proc indexed(a: var Asm, op: uint8, reg, base, index: int, wide = true) =
+  ## An instruction on [base + index], of scratch registers only.
+  a.rex(wide, reg, index, base, force = not wide)
+  a.put op, uint8(0x04 or (reg and 7) shl 3), uint8((index and 7) shl 3 or (base and 7))
+
+proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
+  ## The same object, or as many bytes and the same ones.
+  let same = a.newLabel
+  let differ = a.newLabel
+  let done = a.newLabel
+  a.payloadTo(s, inst.a, RAX)
+  a.payloadTo(s, inst.b, RCX)
+  a.rr(0x3B, RAX, RCX)
+  a.jumpIf(ccE, same)
+  a.load(RDX, RAX, layout.strText)                       # length
+  a.rm(0x3B, RDX, RCX, layout.strText)
+  a.jumpIf(ccNe, differ)
+  a.test(RDX)
+  a.jumpIf(ccE, same)
+  a.load(RAX, RAX, layout.strText + 8)
+  a.load(RCX, RCX, layout.strText + 8)
+  a.withImm(immAdd, RAX, 8)
+  a.withImm(immAdd, RCX, 8)
+  let short = a.newLabel
+  let words = a.newLabel
+  let last = a.newLabel
+  a.withImm(immCmp, RDX, 8)
+  a.jumpIf(ccB, short)
+  # Eight bytes at a time, then the last eight, which may overlap.
+  a.withImm(immSub, RDX, 8)
+  a.loadImm(RSI, 0)
+  a.bindLabel(words)
+  a.rr(0x3B, RSI, RDX)
+  a.jumpIf(ccAe, last)
+  a.indexed(0x8B, RDI, RAX, RSI)
+  a.indexed(0x3B, RDI, RCX, RSI)
+  a.jumpIf(ccNe, differ)
+  a.withImm(immAdd, RSI, 8)
+  a.jump(words)
+  a.bindLabel(last)
+  a.indexed(0x8B, RDI, RAX, RDX)
+  a.indexed(0x3B, RDI, RCX, RDX)
+  a.jumpIf(ccE, same)
+  a.jump(differ)
+  a.bindLabel(short)
+  a.withImm(immSub, RDX, 1)
+  a.indexed(0x8A, RDI, RAX, RDX, wide = false)           # mov dil, [..]
+  a.indexed(0x3A, RDI, RCX, RDX, wide = false)           # cmp dil, [..]
+  a.jumpIf(ccNe, differ)
+  a.test(RDX)
+  a.jumpIf(ccNe, short)
+  a.bindLabel(same)
+  a.loadImm(RAX, ord(inst.cond == cEq))
+  a.jump(done)
+  a.bindLabel(differ)
+  a.loadImm(RAX, ord(inst.cond != cEq))
+  a.bindLabel(done)
+  a.keepInt(s, inst.dst, RAX)
 
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
                   entries: openArray[int], bailLabel: int): bool =
@@ -670,6 +730,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.put 0x0F, 0xB6                                   # movzx eax, al
       a.modReg(RAX, RAX)
       a.keepInt(s, inst.dst, RAX)
+    of irStrCmp: a.compareStrs(s, inst)
     of irJmp:
       if i + 1 >= s.fn.code.len or s.fn.code[i + 1].op != irLabel or
           s.fn.code[i + 1].target != inst.target:
