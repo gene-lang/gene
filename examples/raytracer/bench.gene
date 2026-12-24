@@ -5,11 +5,13 @@
 # Each program prints the milliseconds of every frame it renders; the table has
 # the median. Startup and compilers are outside the times, warming up is not,
 # so the fast ones render more frames. A language that is not installed is left
-# out. Every picture must have the same bytes as the first.
+# out, and the times are compared with the fastest one's. Every picture must
+# have the same bytes as the first.
 (let here ($fs/path/parent this_mod/.path))
 (let root ($fs/path/normalize ($fs/path/join here "../..")))
 (let others ($fs/path/join here "others"))
 (let out ($fs/path/join root "build/raytracer"))
+(let c_program ($fs/path/join out "raytracer"))
 
 (type Entry ^props {^name Str ^command (List Str) ^frames Int})
 
@@ -20,7 +22,7 @@
   [command ($fs/path/join others file)])
 
 (let entries [
-  (Entry ^name "C (clang -O2)" ^command [($fs/path/join out "raytracer")] ^frames 15)
+  (Entry ^name "C (clang -O2)" ^command [c_program] ^frames 15)
   (Entry ^name "Java" ^command (other "java" "Raytracer.java") ^frames 15)
   (Entry ^name "JavaScript (Bun)" ^command (other "bun" "raytracer.mjs") ^frames 15)
   (Entry ^name "JavaScript (Node)" ^command (other "node" "raytracer.mjs") ^frames 15)
@@ -31,9 +33,11 @@
   (Entry ^name "Gene" ^command (gene_program "raytracer.gene") ^frames 3)])
 
 (fn build_c []
+  # An earlier build must not stand in for one that fails.
+  (if ($fs/exists? c_program) ($fs/remove c_program))
   (let built
     ($os/exec ($fs/path/join root "tools/with_c_sdk") "clang" "-O2" "-ffp-contract=off"
-      ($fs/path/join others "raytracer.c") "-o" ($fs/path/join out "raytracer") "-lm"))
+      ($fs/path/join others "raytracer.c") "-o" c_program "-lm"))
   (if (!= built/status 0) ($println "C was not built:" built/stderr)))
 
 (fn median [times]
@@ -71,11 +75,18 @@
     (if result
       (results .push result)))
   (let first (results .get 0))
-  ($println $"${width} x ${height}")
-  (for r in ($order/sort_by results (fn [r] r/ms))
-    (let times ($to_str (/ ($math/round (/ (* 10.0 r/ms) first/ms)) 10.0)))
+  (let sorted ($order/sort_by results (fn [r] r/ms)))
+  (let fastest (sorted .get 0))
+  ($println $"${width} x ${height}, compared with ${fastest/name}")
+  (for r in sorted
+    # A picture of a few pixels can take no time a clock shows.
+    (let times
+      (if (> fastest/ms 0.0)
+        $"${(/ ($math/round (/ (* 10.0 r/ms) fastest/ms)) 10.0)}x"
+      else
+        "-"))
     ($println
       ($str/pad_end r/name 26)
       ($str/pad_start $"${(/ ($math/round (* 10.0 r/ms)) 10.0)} ms" 12)
-      ($str/pad_start $"${times}x" 10)
+      ($str/pad_start times 10)
       (if (== r/digest first/digest) "same picture" else "DIFFERENT PICTURE"))))

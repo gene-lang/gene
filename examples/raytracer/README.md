@@ -56,4 +56,6 @@ do the same work. They use only operations whose result IEEE 754 fixes: `+`,
 - The messages of `Vec` have no type annotations, like the methods in the other
   dynamic languages. With them `raytracer.gene` takes about 12 seconds, as each
   call checks its argument and result.
+- Lua's time is that of the processor, as its library has no finer clock than
+  a second for the time that passes. With one thread the two are nearly equal.
 - Python and Ruby are the versions that come with macOS. Newer ones are faster.
