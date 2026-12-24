@@ -1,0 +1,146 @@
+# The same ray tracer in the style the JIT compiles: numbers in, one number
+# out, and no new instances. Every vector is three variables.
+#
+#   bin/gene run examples/raytracer/raytracer_fast.gene WIDTH HEIGHT RUNS OUT.ppm
+(import $math/[sqrt floor])
+(import near far bounces eye light spheres run ^from "./scene")
+
+(let sphere_count ($size spheres))
+
+(fn dot [ax, ay, az, bx, by, bz]
+  (+ (+ (* ax bx) (* ay by)) (* az bz)))
+
+(fn ^^jit hit [s, fx, fy, fz, ax, ay, az]
+  # The distance along the ray to the sphere, or `far`.
+  (let ox (- fx s/center/x))
+  (let oy (- fy s/center/y))
+  (let oz (- fz s/center/z))
+  (let b (dot ox oy oz ax ay az))
+  (let inside (- (* b b) (- (dot ox oy oz ox oy oz) (* s/radius s/radius))))
+  (if (<= inside 0.0) (return far))
+  (let root (sqrt inside))
+  (if (> (- (- b) root) near)
+    (- (- b) root)
+  elif (> (+ (- b) root) near)
+    (+ (- b) root)
+  else
+    far))
+
+(fn level [c]
+  # A channel as 0.0 to 255.0, with a gamma of 2.
+  (floor (+ (* 255.0 (sqrt (if (< c 1.0) c else 1.0))) 0.5)))
+
+(fn ^^jit trace [x, y, width, height]
+  # The color of one pixel, as red * 65536 + green * 256 + blue: a compiled
+  # function gives back one value.
+  (let across (* (- (/ (* 2.0 (+ x 0.5)) width) 1.0) (/ (* 1.0 width) height)))
+  (let up (- (- 1.0 (/ (* 2.0 (+ y 0.5)) height)) 0.1))
+  (let long (/ 1.0 (sqrt (dot across up 1.8 across up 1.8))))
+  (var ax (* across long))
+  (var ay (* up long))
+  (var az (* 1.8 long))
+  (var fx eye/x)
+  (var fy eye/y)
+  (var fz eye/z)
+  (var red 0.0)
+  (var green 0.0)
+  (var blue 0.0)
+  (var weight 1.0)
+  (repeat bounces
+    (var nearest far)
+    (var found -1)
+    (for i in ($range 0 sphere_count)
+      (let t (hit spheres/%i fx fy fz ax ay az))
+      (if (< t nearest)
+        (set nearest t)
+        (set found i)))
+    (if (< ay 0.0)
+      (let t (/ (- fy) ay))
+      (if (&& (> t near) (< t nearest))
+        (set nearest t)
+        (set found -1)))
+    (if (== nearest far)
+      (let k (* 0.5 (+ ay 1.0)))
+      (set red (+ red (* (+ (* 1.0 (- 1.0 k)) (* 0.35 k)) weight)))
+      (set green (+ green (* (+ (* 1.0 (- 1.0 k)) (* 0.55 k)) weight)))
+      (set blue (+ blue (* (+ (* 1.0 (- 1.0 k)) (* 0.95 k)) weight)))
+      (break))
+    (let px (+ fx (* ax nearest)))
+    (let py (+ fy (* ay nearest)))
+    (let pz (+ fz (* az nearest)))
+    (var nx 0.0)
+    (var ny 1.0)
+    (var nz 0.0)
+    (var base_red 0.85)
+    (var base_green 0.85)
+    (var base_blue 0.85)
+    (var mirror 0.15)
+    (if (>= found 0)
+      (let s spheres/%found)
+      (let k (/ 1.0 s/radius))
+      (set nx (* (- px s/center/x) k))
+      (set ny (* (- py s/center/y) k))
+      (set nz (* (- pz s/center/z) k))
+      (set base_red s/color/x)
+      (set base_green s/color/y)
+      (set base_blue s/color/z)
+      (set mirror s/mirror)
+    else
+      (let cell (+ (floor px) (floor pz)))
+      (if (!= (- cell (* 2.0 (floor (/ cell 2.0)))) 0.0)
+        (set base_red 0.2)
+        (set base_green 0.2)
+        (set base_blue 0.2)))
+    (set fx (+ px (* nx near)))
+    (set fy (+ py (* ny near)))
+    (set fz (+ pz (* nz near)))
+    (var lx (- light/x fx))
+    (var ly (- light/y fy))
+    (var lz (- light/z fz))
+    (let distance (sqrt (dot lx ly lz lx ly lz)))
+    (set lx (* lx (/ 1.0 distance)))
+    (set ly (* ly (/ 1.0 distance)))
+    (set lz (* lz (/ 1.0 distance)))
+    (let facing (dot nx ny nz lx ly lz))
+    (var shade 0.1)
+    (var shine 0.0)
+    (var lit (> facing 0.0))
+    (if lit
+      (for i in ($range 0 sphere_count)
+        (if (< (hit spheres/%i fx fy fz lx ly lz) distance)
+          (set lit false)
+          (break))))
+    (if lit
+      (set shade (+ 0.1 (* 0.9 facing)))
+      (let hx (- lx ax))
+      (let hy (- ly ay))
+      (let hz (- lz az))
+      (let k (/ 1.0 (sqrt (dot hx hy hz hx hy hz))))
+      (set shine (dot nx ny nz (* hx k) (* hy k) (* hz k)))
+      (repeat 6
+        (set shine (* shine shine)))
+      (set shine (* 0.6 shine)))
+    (let kept (* weight (- 1.0 mirror)))
+    (set red (+ red (* (+ (* base_red shade) shine) kept)))
+    (set green (+ green (* (+ (* base_green shade) shine) kept)))
+    (set blue (+ blue (* (+ (* base_blue shade) shine) kept)))
+    (set weight (* weight mirror))
+    (let twice (* 2.0 (dot ax ay az nx ny nz)))
+    (set ax (- ax (* nx twice)))
+    (set ay (- ay (* ny twice)))
+    (set az (- az (* nz twice))))
+  (+ (+ (* (level red) 65536.0) (* (level green) 256.0)) (level blue)))
+
+(fn render [width, height, out]
+  # This loop is interpreted: compiled code does not write to a Buffer.
+  (var at 0)
+  (for y in ($range 0 height)
+    (for x in ($range 0 width)
+      (let color ($to_int (trace x y width height)))
+      (out .set at (/ color 65536))
+      (out .set (+ at 1) (// (/ color 256) 256))
+      (out .set (+ at 2) (// color 256))
+      (set at (+ at 3)))))
+
+(fn main [args]
+  (run args render))

@@ -1,0 +1,101 @@
+# A ray tracer with vectors as values and rays as messages.
+#
+#   bin/gene run examples/raytracer/raytracer.gene WIDTH HEIGHT RUNS OUT.ppm
+(import $math/[sqrt floor])
+(import vec near far bounces eye light spheres run ^from "./scene")
+
+(fn hit [s, from, along]
+  # The distance along the ray to the sphere, or `far`.
+  (let offset (from .sub s/center))
+  (let b (offset .dot along))
+  (let inside (- (* b b) (- (offset .dot offset) (* s/radius s/radius))))
+  (if (<= inside 0.0) (return far))
+  (let root (sqrt inside))
+  (if (> (- (- b) root) near)
+    (- (- b) root)
+  elif (> (+ (- b) root) near)
+    (+ (- b) root)
+  else
+    far))
+
+(fn in_shadow? [start, to_light, distance]
+  (for s in spheres
+    (if (< (hit s start to_light) distance) (return true)))
+  false)
+
+(fn floor_color [point]
+  (let cell (+ (floor point/x) (floor point/z)))
+  (if (== (- cell (* 2.0 (floor (/ cell 2.0)))) 0.0)
+    (vec 0.85 0.85 0.85)
+  else
+    (vec 0.2 0.2 0.2)))
+
+(fn sky [along]
+  (let k (* 0.5 (+ along/y 1.0)))
+  (((vec 1.0 1.0 1.0) .scale (- 1.0 k)) .add ((vec 0.35 0.55 0.95) .scale k)))
+
+(fn trace [from, along]
+  (var color (vec 0.0 0.0 0.0))
+  (var weight 1.0)
+  (repeat bounces
+    (var nearest far)
+    (var found nil)
+    (for s in spheres
+      (let t (hit s from along))
+      (if (< t nearest)
+        (set nearest t)
+        (set found s)))
+    (if (< along/y 0.0)
+      (let t (/ (- from/y) along/y))
+      (if (&& (> t near) (< t nearest))
+        (set nearest t)
+        (set found nil)))
+    (if (== nearest far)
+      (return (color .add ((sky along) .scale weight))))
+    (let point (from .add (along .scale nearest)))
+    (let normal
+      (if found
+        ((point .sub found/center) .scale (/ 1.0 found/radius))
+      else
+        (vec 0.0 1.0 0.0)))
+    (let base (if found found/color else (floor_color point)))
+    (let mirror (if found found/mirror else 0.15))
+    (let start (point .add (normal .scale near)))
+    (let offset (light .sub start))
+    (let distance (sqrt (offset .dot offset)))
+    (let to_light (offset .scale (/ 1.0 distance)))
+    (let facing (normal .dot to_light))
+    (var shade 0.1)
+    (var shine 0.0)
+    (if (&& (> facing 0.0) (! (in_shadow? start to_light distance)))
+      (set shade (+ 0.1 (* 0.9 facing)))
+      (set shine (normal .dot ((to_light .sub along) .unit)))
+      (repeat 6
+        (set shine (* shine shine)))
+      (set shine (* 0.6 shine)))
+    (let surface ((base .scale shade) .add (vec shine shine shine)))
+    (set color (color .add (surface .scale (* weight (- 1.0 mirror)))))
+    (set weight (* weight mirror))
+    (set along (along .sub (normal .scale (* 2.0 (along .dot normal)))))
+    (set from start))
+  color)
+
+(fn level [c]
+  # A channel as 0 to 255, with a gamma of 2.
+  ($to_int (floor (+ (* 255.0 (sqrt (if (< c 1.0) c else 1.0))) 0.5))))
+
+(fn render [width, height, out]
+  (let aspect (/ (* 1.0 width) height))
+  (var at 0)
+  (for y in ($range 0 height)
+    (let up (- 1.0 (/ (* 2.0 (+ y 0.5)) height)))
+    (for x in ($range 0 width)
+      (let across (* (- (/ (* 2.0 (+ x 0.5)) width) 1.0) aspect))
+      (let c (trace eye ((vec across (- up 0.1) 1.8) .unit)))
+      (out .set at (level c/x))
+      (out .set (+ at 1) (level c/y))
+      (out .set (+ at 2) (level c/z))
+      (set at (+ at 3)))))
+
+(fn main [args]
+  (run args render))

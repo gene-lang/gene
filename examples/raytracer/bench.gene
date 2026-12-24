@@ -1,0 +1,81 @@
+# Renders the same picture with every ray tracer here and compares the times.
+#
+#   bin/gene run examples/raytracer/bench.gene [WIDTH HEIGHT]
+#
+# Each program prints the milliseconds of every frame it renders; the table has
+# the median. Startup and compilers are outside the times, warming up is not,
+# so the fast ones render more frames. A language that is not installed is left
+# out. Every picture must have the same bytes as the first.
+(let here ($fs/path/parent this_mod/.path))
+(let root ($fs/path/normalize ($fs/path/join here "../..")))
+(let others ($fs/path/join here "others"))
+(let out ($fs/path/join root "build/raytracer"))
+
+(type Entry ^props {^name Str ^command (List Str) ^frames Int})
+
+(fn gene_program [file]
+  [($os/executable_path) "run" ($fs/path/join here file)])
+
+(fn other [command, file]
+  [command ($fs/path/join others file)])
+
+(let entries [
+  (Entry ^name "C (clang -O2)" ^command [($fs/path/join out "raytracer")] ^frames 15)
+  (Entry ^name "Java" ^command (other "java" "Raytracer.java") ^frames 15)
+  (Entry ^name "JavaScript (Bun)" ^command (other "bun" "raytracer.mjs") ^frames 15)
+  (Entry ^name "JavaScript (Node)" ^command (other "node" "raytracer.mjs") ^frames 15)
+  (Entry ^name "Ruby" ^command (other "ruby" "raytracer.rb") ^frames 3)
+  (Entry ^name "Lua" ^command (other "lua" "raytracer.lua") ^frames 3)
+  (Entry ^name "Python" ^command (other "python3" "raytracer.py") ^frames 3)
+  (Entry ^name "Gene, numbers only (JIT)" ^command (gene_program "raytracer_fast.gene") ^frames 15)
+  (Entry ^name "Gene" ^command (gene_program "raytracer.gene") ^frames 3)])
+
+(fn build_c []
+  (let built
+    ($os/exec ($fs/path/join root "tools/with_c_sdk") "clang" "-O2" "-ffp-contract=off"
+      ($fs/path/join others "raytracer.c") "-o" ($fs/path/join out "raytracer") "-lm"))
+  (if (!= built/status 0) ($println "C was not built:" built/stderr)))
+
+(fn median [times]
+  (let sorted ($order/sort times))
+  (sorted .get (/ ($size sorted) 2)))
+
+(fn run_entry [entry, width, height]
+  # The median milliseconds and the picture's digest, or nil.
+  (let picture ($fs/path/join out "picture.ppm"))
+  (let ran
+    (try
+      ($os/exec entry/command... ($to_str width) ($to_str height)
+        ($to_str entry/frames) picture)
+    catch OsError
+      nil))
+  (if (! ran)
+    ($println "Not installed:" entry/name)
+    (return nil))
+  (if (!= ran/status 0)
+    ($println entry/name "failed:" ran/stderr)
+    (return nil))
+  (let lines ($filter ($str/split ran/stdout "\n") (fn [line] (!= line ""))))
+  (let times ($map lines (fn [line] ($to_float ($json/parse line)))))
+  {^name entry/name ^ms (median times)
+   ^digest ($crypto/sha256 ($fs/read_bytes picture))})
+
+(fn main [args]
+  (let [width height]
+    (if (== ($size args) 2) ($map args $parse/parse_int) else [640 360]))
+  ($fs/make_dir out)
+  (build_c)
+  (let results [])
+  (for entry in entries
+    (let result (run_entry entry width height))
+    (if result
+      (results .push result)))
+  (let first (results .get 0))
+  ($println $"${width} x ${height}")
+  (for r in ($order/sort_by results (fn [r] r/ms))
+    (let times ($to_str (/ ($math/round (/ (* 10.0 r/ms) first/ms)) 10.0)))
+    ($println
+      ($str/pad_end r/name 26)
+      ($str/pad_start $"${(/ ($math/round (* 10.0 r/ms)) 10.0)} ms" 12)
+      ($str/pad_start $"${times}x" 10)
+      (if (== r/digest first/digest) "same picture" else "DIFFERENT PICTURE"))))

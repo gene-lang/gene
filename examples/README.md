@@ -40,6 +40,12 @@ demonstrate.
 | --- | --- |
 | [native](native/README.md) | The experimental `typed_native` C backend calling SQLite, and the AOT Fibonacci benchmark. |
 
+## Comparisons
+
+| Example | Shows |
+| --- | --- |
+| [raytracer](raytracer/README.md) | A ray tracer in Gene and six other languages that draw the same picture, and what each takes. |
+
 ## Applications
 
 These are full packages with their own tests (`bin/gene test` from their

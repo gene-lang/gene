@@ -1,0 +1,47 @@
+# The scene, and what both Gene ray tracers do around it: read the arguments,
+# time the frames, and write the picture.
+(import $math/sqrt)
+
+(type Vec ^props {^x Float ^y Float ^z Float}
+  (message add [b]
+    (vec (+ self/x b/x) (+ self/y b/y) (+ self/z b/z)))
+  (message sub [b]
+    (vec (- self/x b/x) (- self/y b/y) (- self/z b/z)))
+  (message scale [k]
+    (vec (* self/x k) (* self/y k) (* self/z k)))
+  (message dot [b]
+    (+ (+ (* self/x b/x) (* self/y b/y)) (* self/z b/z)))
+  (message unit []
+    (self .scale (/ 1.0 (sqrt (self .dot self))))))
+
+(fn vec [x, y, z]
+  (Vec ^x x ^y y ^z z))
+
+(type Sphere ^props {^center Vec ^radius Float ^color Vec ^mirror Float})
+
+(let near 0.0001)
+(let far 1e30)
+(let bounces 5)
+(let eye (vec 0.0 1.4 -5.0))
+(let light (vec -4.0 6.0 -4.0))
+(let spheres [
+  (Sphere ^center (vec 0.0 1.0 0.0) ^radius 1.0 ^color (vec 0.9 0.9 0.9) ^mirror 0.8)
+  (Sphere ^center (vec -2.1 0.7 0.4) ^radius 0.7 ^color (vec 0.9 0.2 0.15) ^mirror 0.2)
+  (Sphere ^center (vec 2.0 0.8 0.5) ^radius 0.8 ^color (vec 0.15 0.35 0.9) ^mirror 0.3)
+  (Sphere ^center (vec -0.8 0.35 -1.6) ^radius 0.35 ^color (vec 0.95 0.75 0.1) ^mirror 0.1)
+  (Sphere ^center (vec 0.9 0.3 -1.7) ^radius 0.3 ^color (vec 0.2 0.8 0.3) ^mirror 0.1)
+  (Sphere ^center (vec 0.4 2.6 2.5) ^radius 0.9 ^color (vec 0.7 0.3 0.8) ^mirror 0.4)])
+
+(fn run [args, render]
+  # `render` fills a (Buffer U8) with the red, green and blue of each pixel.
+  # Prints the milliseconds each frame took.
+  (let [width height runs] ($map [args/0 args/1 args/2] $parse/parse_int))
+  (let pixels ($buffer U8 ($list/fill (* width height 3) 0)))
+  (repeat runs
+    (let began ($os/monotonic_ms))
+    (render width height pixels)
+    ($println (- ($os/monotonic_ms) began)))
+  ($fs/write_bytes args/3
+    ($binary/concat [
+      ($binary/from_str $"P6\n${width} ${height}\n255\n")
+      ($binary/pack_le pixels)])))
