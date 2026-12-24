@@ -93,26 +93,34 @@ proc opName*(form: Value): string =
     failAsm("an instruction takes no named operands", form)
   form.head.symVal
 
-proc intOf*(value: Value, form: Value): int64 =
-  ## An integer literal of up to 64 bits. An unsigned one past int64 keeps its
-  ## bits, so `0xffffffffffffffff` is -1.
+proc intOf*(value: Value, form: Value, unsigned: var bool): int64 =
+  ## An integer literal of up to 64 bits. One past int64 keeps its bits and
+  ## sets `unsigned`: it is a value only a 64-bit operand can hold.
+  unsigned = false
   if value.kind != vkInt: failAsm("expected an integer, got " & value.print(), form)
   if value.tryIntVal(result): return
   let text = value.print()
   var bits: BiggestUInt
   try:
     if text[0] != '-' and parseBiggestUInt(text, bits) == text.len:
+      unsigned = true
       return cast[int64](bits)
   except ValueError: discard
   failAsm("integer does not fit 64 bits: " & text, form)
 
+proc intOf*(value: Value, form: Value): int64 =
+  var unsigned: bool
+  result = intOf(value, form, unsigned)
+  if unsigned: failAsm("integer is out of range: " & value.print(), form)
+
 proc dataWord*(value: Value, bytes: int, form: Value): uint64 =
   ## A literal of `bytes` bytes, signed or unsigned.
-  let number = intOf(value, form)
+  var unsigned: bool
+  let number = intOf(value, form, unsigned)
   if bytes < 8:
     let bits = bytes * 8
-    if number < -(1'i64 shl (bits - 1)) or number >= (1'i64 shl bits):
-      failAsm("value does not fit " & $bytes & " byte(s): " & $number, form)
+    if unsigned or number < -(1'i64 shl (bits - 1)) or number >= (1'i64 shl bits):
+      failAsm("value does not fit " & $bytes & " byte(s): " & value.print(), form)
   cast[uint64](number)
 
 proc put*(code: var seq[uint8], value: uint64, bytes: int) =

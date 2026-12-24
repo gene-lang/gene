@@ -28,7 +28,7 @@ proc parseAsmParams*(params: Value): seq[AsmParam] =
   var i = 0
   var ints, floats = 0
   while i < items.len:
-    if items[i].kind != vkSymbol:
+    if items[i].kind != vkSymbol or items[i].symVal.len == 0:
       failAsm("asm parameter must be a name", items[i])
     let name = items[i].symVal
     if i + 2 >= items.len or items[i + 1].kind != vkSymbol or

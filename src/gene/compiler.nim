@@ -5417,7 +5417,8 @@ proc compileVar(c: var Compiler, node: Value, immutable = false) =
       compileFn(c, body[valueIndex], inferredName = body[0].symVal)
     elif body[0].kind == vkSymbol and body[valueIndex].kind == vkNode and
         body[valueIndex].head.isSymbol("asm") and
-        not body[valueIndex].props.hasKey("private"):
+        not (body[valueIndex].body.len > 0 and
+             body[valueIndex].body[0].kind == vkSymbol):
       compileAsm(c, body[valueIndex], inferredName = body[0].symVal)
     else:
       compileExpr(c, body[valueIndex])
@@ -5843,7 +5844,8 @@ proc compileFexpr(c: var Compiler, node: Value) =
     params.add item
   let proto = buildFunctionProto(c, name, newList(params), body, idx + 1,
                                  checksErrors = errorRow.checks,
-                                 errorTypeCount = errorRow.count)
+                                 errorTypeCount = errorRow.count,
+                                 jit = node.jitMarker)
   proto.isSyntaxFn = true
   proto.publicErrorInterface = definesName and node.bits in c.staticTopLevelImpls and
     not node.declarationIsPrivate
@@ -10568,85 +10570,98 @@ proc compileModuleRefGet(c: var Compiler, node: Value, structural: bool) =
                    opRefGetStructural else: opRefGet,
                  name = name)
 
+proc namesFunction(fallback: Value): bool =
+  ## A name or a path of names, which reading cannot run anything.
+  if fallback.kind == vkSymbol: return true
+  let segments = fallback.pathSymbolSegments
+  if segments.len == 0: return false
+  for segment in segments:
+    if segment.startsWith("."): return false
+  true
+
 proc compileAsm(c: var Compiler, node: Value, inferredName: string) =
   ## `(asm f [a : I64] : I64 ^arm64 [...] ^x86_64 [...] ^else g)`. Every
-  ## section is assembled, so a mistake in one shows on any machine; the bytes
-  ## for this one become an `ffi/machine_code` call. `^else [...]` is a body
-  ## instead of a function. Code without access to
-  ## `ffi` therefore cannot run asm either.
+  ## section is assembled, so a mistake in one shows on any machine, and the
+  ## bytes of all go to `ffi/machine_code`, which picks where the program runs:
+  ## a build may be for another machine than its compiler's. Code without
+  ## access to `ffi` therefore cannot run asm either. `^else [...]` is a body
+  ## instead of a function.
   let body = node.body
-  var name = inferredName
-  var at = 0
   if body.len > 0 and body[0].kind == vkSymbol:
-    name = body[0].symVal
-    at = 1
-  if at >= body.len or body[at].kind != vkList:
+    # `(let f (asm [...] ...))`, which comes back here with the name.
+    var props = initPropTable()
+    for key, value in node.props:
+      if key != "private": props[key] = value
+    let unnamed = newNode(node.head, props = props, body = body[1 .. ^1],
+                          meta = node.meta)
+    if c.sourceLocs != nil: c.sourceLocs[][unnamed.bits] = c.currentLoc
+    compileVar(c, newNode(newSym("let"), body = @[body[0], unnamed]),
+               immutable = true)
+    return
+  if body.len == 0 or body[0].kind != vkList:
     raise newException(GeneError,
       "asm requires a parameter list, as in (asm add [a : I64] : I64 ...)")
-  if at + 2 >= body.len or not body[at + 1].isSymbol(":"):
+  if body.len < 3 or not body[1].isSymbol(":"):
     raise newException(GeneError,
       "asm requires a result type after its parameters, as in : I64")
-  if body.len > at + 3:
+  if body.len > 3:
     raise newException(GeneError,
       "asm takes its instructions by CPU, as in ^arm64 [...]")
-  var fallback = NIL
-  var hasFallback, hasSection = false
-  for key, value in node.props:
-    case key
-    of "else":
-      fallback = value
-      hasFallback = true
-    of "private":
-      if at == 0:
-        raise newException(GeneError, "^private declaration requires a name")
-    else:
-      if key notin AsmCpus:
-        raise newException(GeneError, "asm does not know ^" & key &
-          "; it takes ^" & AsmCpus.join(", ^") & " and ^else")
-      hasSection = true
+  var hasSection = false
+  for key, _ in node.props:
+    if key == "private":
+      raise newException(GeneError, "^private declaration requires a name")
+    if key == "else": continue
+    if key notin AsmCpus:
+      raise newException(GeneError, "asm does not know ^" & key &
+        "; it takes ^" & AsmCpus.join(", ^") & " and ^else")
+    hasSection = true
   if not hasSection:
     raise newException(GeneError,
       "asm requires a section for a CPU: ^" & AsmCpus.join(" or ^"))
-  var code = NIL
-  let savedLoc = c.currentLoc
+  var codes = initPropTable()
   try:
-    let params = parseAsmParams(body[at])
-    discard parseAsmType(body[at + 2], "asm result", isResult = true)
+    let params = parseAsmParams(body[0])
+    discard parseAsmType(body[2], "asm result", isResult = true)
     for cpu in AsmCpus:
       if not node.props.hasKey(cpu): continue
-      let bytes = assembleFor(cpu, node.props[cpu], params)
-      if cpu == asmHostCpu:
-        var hex = newStringOfCap(bytes.len * 2)
-        for b in bytes: hex.add b.toHex
-        code = newStr(hex)
+      var hex = ""
+      for b in assembleFor(cpu, node.props[cpu], params): hex.add b.toHex
+      codes[cpu] = newStr(hex)
   except AsmError as error:
     if error.form.kind != vkNil:
       c.currentLoc = c.sourceLocFor(error.form)
       raise newException(GeneError, error.msg & "\n  in " & error.form.print())
     raise newException(GeneError, error.msg)
-  c.currentLoc = savedLoc
-  if hasFallback and fallback.kind == vkList:
-    # A body, for a function of the same signature.
-    if fallback.listItems.len == 0:
-      raise newException(GeneError, "asm ^else needs an expression in its body")
-    fallback = newNode(newSym("fn"),
-      body = @[body[at], body[at + 1], body[at + 2]] & fallback.listItems)
-    if c.sourceLocs != nil: c.sourceLocs[][fallback.bits] = savedLoc
-  let primitive = newNode(newSym("path"),
-    body = @[newSym("gene"), newSym("ffi"), newSym("machine_code")])
-  proc quoted(value: Value): Value = newNode(newSym("quote"), body = @[value])
-  var value =
-    if code.kind == vkNil and hasFallback: fallback
-    else:
-      newNode(primitive, body = @[newStr(name), newStr(asmHostCpu), code,
-                                  quoted(body[at]), quoted(body[at + 2])])
-  if code.kind != vkNil and hasFallback:
-    # Evaluated though unused, so that a misspelled name shows on every machine.
+  let hasFallback = node.props.hasKey("else")
+  let fallback = node.props.getOrDefault("else", NIL)
+  if hasFallback and fallback.namesFunction:
+    # Read on every machine, so that a misspelled name shows on each.
     compileExpr(c, fallback)
     discard c.emit(opPop)
-  if at == 1:
-    compileVar(c, newNode(newSym("let"), body = @[body[0], value]), immutable = true)
-  else: compileExpr(c, value)
+  proc quoted(value: Value): Value = newNode(newSym("quote"), body = @[value])
+  var doc = node.meta.getOrDefault("doc", NIL)
+  if doc.kind != vkString: doc = NIL
+  let primitive = newNode(newSym("path"),
+    body = @[newSym("gene"), newSym("ffi"), newSym("machine_code")])
+  compileExpr(c, newNode(primitive, body = @[
+    newStr(inferredName), quoted(newMap(codes)), quoted(body[0]),
+    quoted(body[2]), newBool(hasFallback), doc]))
+  if not hasFallback: return
+  let present = c.emitJump(opJumpIfPresentOrPop)
+  if fallback.kind == vkList:
+    if fallback.listItems.len == 0:
+      raise newException(GeneError, "asm ^else needs an expression in its body")
+    if inferredName.len > 0 and c.useLocalSlots:
+      discard c.reserveLocal(inferredName)       # it may call itself
+    let fn = newNode(newSym("fn"),
+      body = @[body[0], body[1], body[2]] & fallback.listItems, meta = node.meta)
+    if c.sourceLocs != nil: c.sourceLocs[][fn.bits] = c.currentLoc
+    compileFn(c, fn, inferredName = inferredName)
+    # What the name holds is not always that function.
+    c.ordinaryFnNames.del(inferredName)
+  else: compileExpr(c, fallback)
+  c.patchJump(present)
 
 proc compileJitForm(c: var Compiler, node: Value) =
   ## `($jit e)` is `e`. The instruction ahead of its code lets the VM run that

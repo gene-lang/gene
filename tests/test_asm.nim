@@ -89,6 +89,11 @@ suite "asm encoders":
         ("arm64", "(frob x0)", "no instruction"),
         ("arm64", "(b missing)", "label is not defined"),
         ("arm64", "(word 0x1ffffffff)", "does not fit 4 byte"),
+        ("arm64", "(negs v0.4s v1.4s)", "not vectors"),
+        ("arm64", "(mov w0 0xFFFFFFFFFFFFFFFF)", "does not fit a w register"),
+        ("arm64", "(add w0 w1 0xFFFFFFFFFFFFFFFF)", "does not fit add"),
+        ("arm64", "(ldr x0 [x1 0xFFFFFFFFFFFFFFF8])", "out of range"),
+        ("arm64", "(word 0xFFFFFFFFFFFFFFFF)", "does not fit 4 byte"),
         ("arm64", "7", "written (name operand ...)"),
         ("x86_64", "(add rax ecx)", "differ in size"),
         ("x86_64", "(add rax 0x1ffffffff)", "32 bits"),
@@ -101,9 +106,35 @@ suite "asm encoders":
         ("x86_64", "(shl rax rcx)", "by a constant or by cl"),
         ("x86_64", "(mov ah 1)", "does not take ah"),
         ("x86_64", "(sete eax)", "writes a byte"),
+        ("x86_64", "(mov eax 0xFFFFFFFFFFFFFFFF)", "does not fit 32 bits"),
+        ("x86_64", "(add cl 0xFFFFFFFFFFFFFF80)", "does not fit 8 bits"),
+        ("x86_64", "(dword 0xFFFFFFFFFFFFFFFF)", "does not fit 4 byte"),
+        ("x86_64", "(movaps (byte [rdi]) xmm0)", "reaches 16 bytes"),
+        ("x86_64", "(movups xmm0 (qword [rdi]))", "reaches 16 bytes"),
+        ("x86_64", "(addps xmm0 (word [rdi]))", "reaches 16 bytes"),
+        ("x86_64", "(addss xmm0 (qword [rdi]))", "reaches 4 bytes"),
+        ("x86_64", "(pslld xmm0 (dword [rdi]))", "reaches 16 bytes"),
         ("x86_64", "(jmp missing)", "label is not defined")]:
       checkpoint cpu & " " & form
       check message in bytesOf(cpu, form)
+
+  test "all 64 bits of a literal reach a 64-bit operand":
+    check bytesOf("arm64", "(mov x0 0xFFFFFFFFFFFFFFFF)") ==
+      bytesOf("arm64", "(mov x0 -1)")
+    check bytesOf("x86_64", "(mov rax 0x9E3779B97F4A7C15)") ==
+      "48b8157c4a7fb979379e"
+    check bytesOf("x86_64", "(qword 0xFFFFFFFFFFFFFFFE)") == "feffffffffffffff"
+
+  test "a size may repeat what the instruction reaches":
+    for (sized, plain) in [
+        ("(addss xmm0 (dword [rdi]))", "(addss xmm0 [rdi])"),
+        ("(movsd (qword [rdi]) xmm0)", "(movsd [rdi] xmm0)"),
+        ("(cvtss2sd xmm0 (dword [rdi]))", "(cvtss2sd xmm0 [rdi])"),
+        ("(cvtsd2ss xmm0 (qword [rdi]))", "(cvtsd2ss xmm0 [rdi])"),
+        ("(movhps xmm0 (qword [rdi]))", "(movhps xmm0 [rdi])"),
+        ("(cvttsd2si rax (qword [rdi]))", "(cvttsd2si rax [rdi])")]:
+      checkpoint sized
+      check bytesOf("x86_64", sized) == bytesOf("x86_64", plain)
 
   test "labels are distances from the right place":
     check bytesOf("arm64", "(b here) (nop) (label here)") == "020000141f2003d5"
@@ -142,10 +173,28 @@ suite "asm declarations":
       checkpoint source
       check message in outcome(source)
 
+  test "an empty name from a macro is refused, not fatal":
+    for form in ["[%s : I64] : I64 ^arm64 [(ret)]",
+                 "[a : I64] : I64 ^arm64 [(mov x0 (lane %s 1)) (ret)]",
+                 "[a : I64] : I64 ^arm64 [(mov x0 %s) (ret)]",
+                 "[a : I64] : I64 ^x86_64 [(mov rax %s) (ret)]"]:
+      checkpoint form
+      check "error" in outcome("(macro m [] (let s ($to_sym \"\")) `(asm " & form & ")) (m)")
+
+  test "the compiled call holds the code for every CPU":
+    let chunk = compileSource(add)
+    let artifact = ExecutableGir(entryIdentity: "asm",
+      modules: @[CompiledModule(identity: "asm", chunk: chunk,
+        macroExports: initTable[string, MacroDef](),
+        compileInterface: newCompileNamespaceInterface())])
+    let bundle = encodeExecutableGir(artifact)
+    check "0000018BC0035FD6" in bundle       # add x0, x0, x1; ret
+    check "488D0437C3" in bundle             # lea rax, [rdi + rsi]; ret
+
   test "an instruction is not a call of a macro with its name":
     check "error" notin outcome(
       "(macro add [a b c] `(panic \"called\")) " &
-      "(asm f [a : I64] : I64 ^arm64 [(add x0 a 1) (ret)] ^else (fn [a] a)) 1")
+      "(asm f [a : I64] : I64 ^arm64 [(add x0 a 1) (ret)] ^else [a]) 1")
 
   test "the formatter keeps one instruction to a line":
     let source = dot.strip & "\n"
@@ -240,7 +289,7 @@ when asmHostCpu.len > 0:
         "`(asm [n : I64] : I64 ^arm64 [(mov x9 0) %steps... (mov x0 x9) (ret)] " &
         "^x86_64 [(imul rax n %count) (ret)])) (let f (times 7)) (f 6)") == "42"
 
-    test "^else is for other machines, and is evaluated on all":
+    test "^else runs on other machines only":
       let other = if asmHostCpu == "arm64": "x86_64" else: "arm64"
       check outcome("(asm f [a : I64] : I64 ^" & other &
         " [(ret)] ^else (fn [a] (* a 2))) (f 4)") == "8"
@@ -248,6 +297,26 @@ when asmHostCpu.len > 0:
         outcome("(asm f [a : I64] : I64 ^" & other & " [(ret)])")
       check "undefined symbol: misspelt" in outcome("(asm f [a : I64] : I64 " &
         "^arm64 [(ret)] ^x86_64 [(ret)] ^else misspelt)")
+      # Anything but a name is compiled and not run.
+      let same = "^arm64 [(ret)] ^x86_64 [(mov rax a) (ret)] "
+      check outcome("(asm f [a : I64] : I64 " & same & "^else (panic \"ran\")) (f 7)") == "7"
+      check outcome("(var ran 0) (asm f [a : I64] : I64 " & same &
+        "^else (do (set ran 1) (fn [a] a))) (f 7) ran") == "0"
+
+    test "@doc is kept":
+      check outcome("(asm @doc \"adds\" f [a : I64] : I64 " &
+        "^arm64 [(ret)] ^x86_64 [(ret)]) (let s ($runtime/signature f)) s/doc") == "\"adds\""
+
+    test "names inside a function are its own":
+      # Slots, not names, hold these.
+      let other = if asmHostCpu == "arm64": "x86_64" else: "arm64"
+      check outcome("(fn outer [k] (asm fact [n : I64] : I64 ^" & other &
+        " [(ret)] ^else [(if (< n 2) 1 else (* n (fact (- n 1))))]) (fact k)) (outer 5)") == "120"
+      check outcome("(fn outer [k] (let g (asm [n : I64] : I64 ^" & other &
+        " [(ret)] ^else [(if (< n 2) 1 else (* n (g (- n 1))))])) (g k)) (outer 5)") == "120"
+      check outcome("(fn outer [k] (asm f [a : I64] : I64 " &
+        "^arm64 [(add x0 a 1) (ret)] ^x86_64 [(lea rax [a + 1]) (ret)] " &
+        "^else [(f a)]) (f k)) [(outer 5) (outer 6)]") == "[6 7]"
 
     test "^else takes a body for the same signature":
       let other = if asmHostCpu == "arm64": "x86_64" else: "arm64"

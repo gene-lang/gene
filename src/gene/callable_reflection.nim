@@ -207,6 +207,7 @@ proc describeCallable*(target: Value, lookup: ReflectionTypeLookup,
     props["category"] = newSym("native")
     props["origin"] = newSym("native_declared")
     props["name"] = newStr(target.ffiCallableName)
+    props["doc"] = target.ffiCallableDoc
     for typ in target.ffiCallableParamTypes:
       positional.add parameter("", "", typ, true, false, nil, lookup)
     minimum = positional.len

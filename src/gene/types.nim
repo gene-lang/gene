@@ -1234,6 +1234,7 @@ type
 
   FfiCallableData = ref object of GeneObjectData
     machine: MachineCodeSlot   ## of an `asm` function, which has no library
+    doc: Value                 ## of an `asm` function: its `@doc`, a Str, or nil
     name: string
     symbol: string
     address: pointer
@@ -6557,6 +6558,9 @@ proc ffiCallableMachine*(v: Value): lent MachineCodeSlot =
   ## nil unless `v` is an `asm` function.
   ffiCallableData(v).machine
 
+proc ffiCallableDoc*(v: Value): Value =
+  ffiCallableData(v).doc
+
 proc ffiCallableSymbol*(v: Value): lent string =
   ffiCallableData(v).symbol
 
@@ -11220,9 +11224,10 @@ proc newFfiCallable*(name, symbol: string, address: pointer, library: Value,
                             releaseAddress: releaseAddress))
 
 proc newMachineCallable*(name: string, machine: MachineCodeSlot,
-                         paramTypes: seq[Value], returnType: Value): Value =
+                         paramTypes: seq[Value], returnType: Value,
+                         doc = NIL): Value =
   boxObject(FfiCallableData(objKind: okFfiCallable, name: name,
-                            machine: machine, library: NIL,
+                            machine: machine, doc: doc, library: NIL,
                             paramTypes: paramTypes, returnType: returnType))
 
 proc classifyNativeFastKind*(name: string): NativeFastKind =

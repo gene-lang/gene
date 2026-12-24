@@ -16,6 +16,7 @@ type
     num: int
     size: int                ## bytes, of okReg and of okMem when written
     imm: int64
+    unsigned: bool           ## of okImm: past int64, held as its bits
     name: string             ## of okName, and of an okMem that is a label
     base, index: int         ## of okMem, or -1
     scale: int
@@ -210,7 +211,10 @@ proc parseMem(a: Asm, items: openArray[Value]): Opnd =
 
 proc operand(a: Asm, value: Value): Opnd =
   case value.kind
-  of vkInt: return Opnd(kind: okImm, imm: intOf(value, a.form))
+  of vkInt:
+    result = Opnd(kind: okImm)
+    result.imm = intOf(value, a.form, result.unsigned)
+    return
   of vkSymbol:
     if a.register(value, result): return
     if value.symVal in ["ah", "bh", "ch", "dh"]:
@@ -300,8 +304,10 @@ proc instruction(a: var Asm, prefix, size: int, opcode: openArray[int],
 proc immediate(a: var Asm, value: int64, size: int) =
   a.code.put(cast[uint64](value), min(size, 4))
 
-proc checkImmediate(a: Asm, value: int64, size: int): int64 =
-  ## `value` as the sign-extended constant an instruction of `size` holds.
+proc checkImmediate(a: Asm, o: Opnd, size: int): int64 =
+  ## `o` as the sign-extended constant an instruction of `size` holds.
+  let value = o.imm
+  if o.unsigned and size < 8: a.bad("immediate does not fit " & $(size * 8) & " bits")
   case size
   of 1:
     if value < -128 or value > 255: a.bad("immediate does not fit a byte: " & $value)
@@ -325,7 +331,7 @@ proc arithmetic(a: var Asm, digit: int) =
   let wide = if size == 1: 0 else: 1
   let (d, n) = (a.ops[0], a.ops[1])
   if n.kind == okImm and d.kind in {okReg, okMem}:
-    let value = a.checkImmediate(n.imm, size)
+    let value = a.checkImmediate(n, size)
     if size > 1 and value.fits8:
       a.instruction(0, size, [0x83], digit, d)
       a.put int(value)
@@ -353,7 +359,7 @@ proc move(a: var Asm) =
       a.put 0x48 or (if d.num >= 8: 1 else: 0), 0xB8 or (d.num and 7)
       a.code.put(cast[uint64](n.imm), 8)
       return
-    let value = a.checkImmediate(n.imm, size)
+    let value = a.checkImmediate(n, size)
     if size == 8:
       a.instruction(0, 8, [0xC7], 0, d)
     else:
@@ -363,7 +369,7 @@ proc move(a: var Asm) =
       a.put (if size == 1: 0xB0 else: 0xB8) or (d.num and 7)
     a.immediate(value, size)
   elif n.kind == okImm and d.kind == okMem:
-    let value = a.checkImmediate(n.imm, size)
+    let value = a.checkImmediate(n, size)
     a.instruction(0, size, [0xC6 + wide], 0, d)
     a.immediate(value, size)
   elif n.kind == okReg and d.kind in {okReg, okMem}:
@@ -378,7 +384,7 @@ proc test(a: var Asm) =
   let wide = if size == 1: 0 else: 1
   let (d, n) = (a.ops[0], a.ops[1])
   if n.kind == okImm and d.kind in {okReg, okMem}:
-    let value = a.checkImmediate(n.imm, size)
+    let value = a.checkImmediate(n, size)
     if d.kind == okReg and d.num == 0:
       if size == 2: a.put 0x66
       if size == 8: a.put 0x48
@@ -427,7 +433,7 @@ proc multiply(a: var Asm) =
     a.instruction(0, size, [0x0F, 0xAF], d.num, n)
     return
   if a.ops[2].kind != okImm: a.badOperands
-  let value = a.checkImmediate(a.ops[2].imm, size)
+  let value = a.checkImmediate(a.ops[2], size)
   if value.fits8:
     a.instruction(0, size, [0x6B], d.num, n)
     a.put int(value)
@@ -498,8 +504,26 @@ proc xmm(a: Asm, i: int): int =
   if a.ops[i].kind != okXmm: a.badOperands
   a.ops[i].num
 
+proc accessSize(name: string): int =
+  ## How many bytes an SSE instruction reads or writes in memory.
+  case name
+  of "cvtsd2ss", "cvtps2pd", "cvtdq2pd", "movlps", "movhps", "movlpd", "movhpd",
+     "cvttsd2si", "cvtsd2si": 8
+  of "cvtss2sd", "cvttss2si", "cvtss2si": 4
+  else:
+    if name.endsWith("ss"): 4
+    elif name.endsWith("sd"): 8
+    else: 16
+
+proc checkAccess(a: Asm, o: Opnd) =
+  ## A size written on an address must be the instruction's own.
+  if o.kind == okMem and o.size != 0 and o.size != accessSize(a.name):
+    a.bad(a.name & " reaches " & $accessSize(a.name) & " bytes of memory, not " &
+      $o.size)
+
 proc xmmOrMem(a: Asm, i: int): Opnd =
   if a.ops[i].kind notin {okXmm, okMem}: a.badOperands
+  a.checkAccess(a.ops[i])
   a.ops[i]
 
 proc byteAt(a: Asm, i: int): int =
@@ -518,6 +542,7 @@ proc sseMove(a: var Asm, move: (int, int, int)) =
     if a.name[3] in {'l', 'h'} and n.kind != okMem: a.badOperands
     a.sse(prefix, load, a.ops[0].num, n)
   elif a.ops[0].kind == okMem and store >= 0:
+    a.checkAccess(a.ops[0])
     a.sse(prefix, store, a.xmm(1), a.ops[0])
   else: a.badOperands
 

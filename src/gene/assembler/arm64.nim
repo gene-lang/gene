@@ -27,6 +27,7 @@ type
     index: int               ## of okLane
     count: int               ## of okTable
     imm: int64
+    unsigned: bool           ## of okImm: past int64, held as its bits
     float: float
     name: string
     mode: MemMode            ## of okMem, whose base is `num`
@@ -106,7 +107,8 @@ proc parseRegister(name: string, o: var Opnd): bool =
 
 proc isRegisterName*(name: string): bool =
   var o: Opnd
-  parseRegister(name, o) or (name[0] == 'v' and suffixNumber(name, 1, 32) >= 0)
+  parseRegister(name, o) or
+    (name.startsWith('v') and suffixNumber(name, 1, 32) >= 0)
 
 proc resolved(a: Asm, name: string): string = a.regs.getOrDefault(name, name)
 
@@ -156,7 +158,10 @@ proc parseMem(a: Asm, items: openArray[Value]): Opnd =
 
 proc operand(a: Asm, value: Value): Opnd =
   case value.kind
-  of vkInt: return Opnd(kind: okImm, imm: intOf(value, a.form))
+  of vkInt:
+    result = Opnd(kind: okImm)
+    result.imm = intOf(value, a.form, result.unsigned)
+    return
   of vkFloat: return Opnd(kind: okFloat, float: value.floatVal)
   of vkSymbol:
     if a.register(value, result): return
@@ -185,7 +190,7 @@ proc operand(a: Asm, value: Value): Opnd =
         if value.body[0].kind == vkSymbol:
           let text = value.body[0].symVal
           let size = if text.len > 2: "bhsd".find(text[^1]) else: -1
-          if text[0] == 'v' and size >= 0 and text[^2] == '.':
+          if text.startsWith('v') and size >= 0 and text[^2] == '.':
             let number = suffixNumber(text[0 ..< ^2], 1, 32)
             let index = intOf(value.body[1], a.form)
             if number >= 0:
@@ -217,7 +222,7 @@ proc isWide(a: Asm, i = 0): bool =
 proc immIn(a: Asm, i: int, low, high: int64): int64 =
   let o = a.ops[i]
   if o.kind != okImm: a.badOperands
-  if o.imm < low or o.imm > high:
+  if o.unsigned or o.imm < low or o.imm > high:
     a.bad("immediate " & $o.imm & " is not between " & $low & " and " & $high)
   o.imm
 
@@ -262,6 +267,7 @@ proc addSub(a: var Asm, subtract, flags: bool) =
   var sub = subtract
   if a.ops[2].kind == okImm:
     var value = a.ops[2].imm
+    if a.ops[2].unsigned: a.bad("immediate does not fit " & a.name)
     if value < -0xFFFFFF or value > 0xFFFFFF:
       a.bad("immediate " & $value & " does not fit " & a.name &
         "; move it into a register")
@@ -336,9 +342,10 @@ proc bitmask(value: uint64, wide: bool, fields: var uint32): bool =
         ((if size == 64: uint32(ones - 1) else: imms) and 0x3F) shl 10
       return true
 
-proc immediateBits(a: Asm, value: int64, wide: bool): uint64 =
+proc immediateBits(a: Asm, i: int, wide: bool): uint64 =
+  let value = a.ops[i].imm
   if wide: return cast[uint64](value)
-  if value < int64(low(int32)) or value > int64(high(uint32)):
+  if a.ops[i].unsigned or value < int64(low(int32)) or value > int64(high(uint32)):
     a.bad("immediate does not fit a w register: " & $value)
   cast[uint64](value) and 0xFFFFFFFF'u64
 
@@ -348,7 +355,7 @@ proc logical(a: var Asm, opc: uint32, invert: bool) =
   let wide = a.isWide
   if a.ops[2].kind == okImm:
     if extra.kind.len > 0: a.badOperands
-    var bits = a.immediateBits(a.ops[2].imm, wide)
+    var bits = a.immediateBits(2, wide)
     if invert: bits = if wide: not bits else: (not bits) and 0xFFFFFFFF'u64
     var fields: uint32
     if not bitmask(bits, wide, fields):
@@ -408,7 +415,7 @@ proc bitfieldOp(a: var Asm, base: uint32, insert: bool) =
   else:
     a.bitfield(base, wide, a.reg(0, wide), a.reg(1, wide), first, first + width - 1)
 
-proc extend(a: var Asm, base: uint32, last: int, fromW = true) =
+proc extend(a: var Asm, base: uint32, last: int) =
   a.need(2)
   let wide = a.isWide
   if base == Ubfm and wide: a.bad(a.name & " writes a w register")
@@ -452,7 +459,7 @@ proc move(a: var Asm) =
       a.put sf(wide) or 0x2A0003E0'u32 or a.reg(1, wide) shl 16 or a.reg(0, wide)
     return
   if a.ops[1].kind != okImm: a.badOperands
-  let bits = a.immediateBits(a.ops[1].imm, wide)
+  let bits = a.immediateBits(1, wide)
   let parts = if wide: 4 else: 2
   for i in 0 ..< parts:
     if (bits and not (0xFFFF'u64 shl (16 * i))) == 0:
@@ -1040,7 +1047,10 @@ proc encode(a: var Asm) =
     a.ops.insert(a.zeroOperand(0), 0)
     a.addSub(name == "cmp", true)
   of "neg", "negs":
-    if vector: a.vectorTwo(0x2E20B800'u32, Ints); return
+    if vector:
+      if name == "negs": a.bad("negs takes registers, not vectors")
+      a.vectorTwo(0x2E20B800'u32, Ints)
+      return
     if a.ops.len < 2: a.need(2)
     if a.ops[1].kind != okReg: a.badOperands
     a.ops.insert(a.zeroOperand(0), 1)

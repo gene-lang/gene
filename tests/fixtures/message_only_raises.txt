@@ -30,7 +30,7 @@
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
-# 838	src/gene/vm.nim
+# 839	src/gene/vm.nim
 # 4	src/gene_wasi.nim
 #
 src/gene.nim	--package-root is not a directory: 
@@ -1819,8 +1819,9 @@ src/gene/vm.nim	ffi/bind parameter types must be a list
 src/gene/vm.nim	ffi/bind release symbol is only valid for C/OwnedPtr results
 src/gene/vm.nim	ffi/bind release symbol must not be empty
 src/gene/vm.nim	ffi/bind symbol must not be empty
-src/gene/vm.nim	ffi/machine_code code must not be empty
-src/gene/vm.nim	ffi/machine_code expects 5 arguments, got 
+src/gene/vm.nim	ffi/machine_code code is not whole instructions
+src/gene/vm.nim	ffi/machine_code code must be a map by CPU
+src/gene/vm.nim	ffi/machine_code expects 4..6 arguments, got 
 src/gene/vm.nim	ffi/machine_code parameters must be a list
 src/gene/vm.nim	ffi/machine_code: 
 src/gene/vm.nim	ffi/open expects 1 argument, got 

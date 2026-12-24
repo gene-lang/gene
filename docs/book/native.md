@@ -167,11 +167,13 @@ and convert its arguments.
 - A `Buffer` arrives as the address of its first element. It is lent, not
   copied, so what the code writes is there afterwards.
 - Every list is checked when the form compiles, so a mistake in the `x86_64`
-  one also shows on an Arm machine. Only the one for this machine is kept.
+  one also shows on an Arm machine. The machine that runs the program picks
+  its own, so a build for another machine works there.
 - `^else` holds Gene code for any other CPU: a list is the body of a function
   with the same parameters and result, and anything else is an expression that
-  gives the function, such as its name. Without `^else`, defining the function
-  there raises `NativeLibraryError`.
+  gives the function, such as its name. Neither runs where there is a list for
+  the CPU. Without `^else`, defining the function elsewhere raises
+  `NativeLibraryError`.
 
 This adds up the products of two buffers, four numbers at a time. `n` is a
 multiple of 4, and at least 4:

@@ -808,13 +808,15 @@ proc breakAsm(v: Value, indent: int): string =
     result.add " " & (if i == paramIdx: formatParamList(item) else: oneLine(item))
   addProps(result, v.meta, "@")
   for key, value in v.props:
+    if value.kind == vkBool:
+      result.add (if value.boolVal: " ^^" else: " ^!") & propKeyText(key)
+  for key, value in v.props:
+    if value.kind == vkBool: continue
     result.add "\n" & pad
     if value.kind == vkList and not value.listImmutable:
       result.add "^" & propKeyText(key) & " ["
       for item in value.listItems: result.add "\n" & pad & "  " & fmtValue(item, indent + 4)
       result.add "\n" & pad & "]"
-    elif value.kind == vkBool:
-      result.add (if value.boolVal: "^^" else: "^!") & propKeyText(key)
     else: result.add "^" & propKeyText(key) & " " & fmtValue(value, indent + 2)
   result.add "\n" & repeat(' ', indent) & ")"
 

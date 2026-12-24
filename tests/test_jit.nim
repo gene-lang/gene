@@ -837,6 +837,7 @@ suite "JIT":
       check decoded.modules[0].chunk.functions[0].interpretOnly
       check not decoded.modules[0].chunk.functions[1].interpretOnly
     check "marked ^!jit" in outcome("(fn ^!jit f [n] ($jit (+ n 1))) (f 1)", true)
+    check "marked ^!jit" in outcome("(fn ^!jit f! [x] ($jit (+ 1 2))) (f! 1)", true)
     check outcome("(fn ^!jit f [n] ((fn [m] ($jit (+ m 1))) n)) (f 1)", true) == "2"
 
   test "switched off, nothing is compiled":

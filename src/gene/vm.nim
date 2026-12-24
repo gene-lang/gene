@@ -10149,39 +10149,45 @@ proc biFfiBind(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
                  args[3], releaseName, releaseAddress)
 
 proc biFfiMachineCode(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
-  ## What an `asm` form compiles to.
-  if args.len != 5:
+  ## What an `asm` form compiles to. `optional` asks for nil, not an error,
+  ## when there is no code for this machine.
+  if args.len notin 4..6:
     raise newException(GeneError,
-      "ffi/machine_code expects 5 arguments, got " & $args.len)
+      "ffi/machine_code expects 4..6 arguments, got " & $args.len)
   requireStr("ffi/machine_code name", args[0])
-  requireStr("ffi/machine_code cpu", args[1])
   let name = args[0].strVal
-  if asmHostCpu.len == 0 or args[2].kind == vkNil or args[1].strVal != asmHostCpu:
+  if args[1].kind != vkMap:
+    raise newException(GeneError, "ffi/machine_code code must be a map by CPU")
+  let hex = if asmHostCpu.len > 0: args[1].mapEntries.getOrDefault(asmHostCpu, NIL)
+            else: NIL
+  if hex.kind == vkNil:
+    if args.len > 4 and args[4].isTruthy: return NIL
     raiseBuiltinError("NativeLibraryError", "asm function '" & name &
       "' has no code for this machine" &
       (if asmHostCpu.len > 0: " (" & asmHostCpu & ")" else: ""))
-  requireStr("ffi/machine_code code", args[2])
-  if args[3].kind != vkList:
+  requireStr("ffi/machine_code code", hex)
+  if args[2].kind != vkList:
     raise newException(GeneError, "ffi/machine_code parameters must be a list")
   var params: seq[AsmParam]
   var ret: AsmType
   var code: string
   try:
-    params = parseAsmParams(args[3])
-    ret = parseAsmType(args[4], "asm result", isResult = true)
-    code = parseHexStr(args[2].strVal)
+    params = parseAsmParams(args[2])
+    ret = parseAsmType(args[3], "asm result", isResult = true)
+    code = parseHexStr(hex.strVal)
   except AsmError, ValueError:
     raise newException(GeneError, "ffi/machine_code: " & getCurrentExceptionMsg())
-  if code.len == 0:
-    raise newException(GeneError, "ffi/machine_code code must not be empty")
+  if code.len == 0 or (asmHostCpu == "arm64" and code.len mod 4 != 0):
+    raise newException(GeneError, "ffi/machine_code code is not whole instructions")
   let machine = newMachineCode(code, params, ret)
   if machine == nil:
     raiseBuiltinError("NativeLibraryError",
       "asm function '" & name & "': the system gives no executable memory")
   var paramTypes: seq[Value]
-  let items = args[3].listItems
+  let items = args[2].listItems
   for i in 0 ..< params.len: paramTypes.add items[3 * i + 2]
-  newMachineCallable(name, machine, paramTypes, args[4])
+  let doc = if args.len > 5 and args[5].kind == vkString: args[5] else: NIL
+  newMachineCallable(name, machine, paramTypes, args[3], doc)
 
 proc biFfiLibraryClose(args: openArray[Value]): Value {.nimcall.} =
   requireOne("ffi/Library/close", args)
@@ -20084,6 +20090,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
     if shared: return false
     if proto.interpretOnly:
       proto.jit.phase = jpNever
+      proto.jit.loopPhase = jpNever
       return false
     # A function marked `^^jit` compiles at its first call. When that fails,
     # its body tries once more by itself and gives the warning (tryJitRegion).

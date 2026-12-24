@@ -49,6 +49,7 @@
     (jl done)
     (push rbx)
     (push r12)
+    (sub rsp 8) # calls need rsp a multiple of 16
     (mov rbx n)
     (lea n [rbx - 1])
     (call fib)
@@ -56,6 +57,7 @@
     (lea n [rbx - 2])
     (call fib)
     (add rax r12)
+    (add rsp 8)
     (pop r12)
     (pop rbx)
     (label done)
