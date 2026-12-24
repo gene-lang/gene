@@ -229,8 +229,10 @@ functions. It works on `Int`, `Float`, `Bool`, `nil`, and `Str`, and it can read
 them out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
 A `Str` can be passed, returned, kept in a variable, and compared with `==` and
 `!=`; anything else done to one is the interpreter's.
+`(b .get i)` and `(b .len)` compile for a `Buffer` of a fixed-width number type,
+such as `F32`.
 It can send messages to instances whose bodies are of the same kind. A function
-that makes a string, that makes or changes a List, a Map, or an instance, or that
+that makes a string, that makes or changes a List, a Map, a Buffer, or an instance, or that
 assigns an outer variable stays interpreted.
 
 Type annotations are optional. The kinds come from the arguments of the call

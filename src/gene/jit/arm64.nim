@@ -366,25 +366,67 @@ proc readField(a: var Asm, s: FnState, inst: IrInst) =
     a.findField(s, inst, s.bailLabel, absent)
     a.bindLabel(absent)
 
-proc readItem(a: var Asm, s: FnState, inst: IrInst) =
-  a.payload(0, a.intIn(s, inst.a, Scratch0))
-  a.ldr(1, 0, layout.listItems)                          # length
-  a.ldr(2, 0, layout.listItems + 8)
-  if inst.b.kind == okImm:
-    a.loadImm(3, inst.b.imm)
-    if inst.b.imm < 0: a.rrr(0x8B000000'u32, 3, 3, 1)
+proc itemIndex(a: var Asm, s: FnState, given: Opnd) =
+  ## The index `given`, below the length in x1, to x3.
+  if given.kind == okImm:
+    a.loadImm(3, given.imm)
+    if given.imm < 0: a.rrr(0x8B000000'u32, 3, 3, 1)
   else:
     # A negative index counts from the end.
-    let index = a.intIn(s, inst.b, Scratch1)
+    let index = a.intIn(s, given, Scratch1)
     a.rrr(0x8B000000'u32, 3, index, 1)                   # add
     a.put 0xF100001F'u32 or uint32(index) shl 5          # cmp index, #0
     a.put 0x9A80B000'u32 or uint32(index) shl 16 or 3'u32 shl 5 or 3'u32 # csel lt
   a.rrr(0xEB00001F'u32, 0, 3, 1)
   a.jumpIf(ccHs, s.bailLabel)
+
+proc readItem(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(1, 0, layout.listItems)                          # length
+  a.ldr(2, 0, layout.listItems + 8)
+  a.itemIndex(s, inst.b)
   a.addImm(2, 2, 8)
   let d = s.destination(inst.dst, Scratch0)
   a.put 0xF8607800'u32 or 3'u32 shl 16 or 2'u32 shl 5 or uint32(d) # ldr d,[x2,x3,lsl 3]
   a.finish(s, inst.dst, d)
+
+proc readBuffer(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(1, 0, layout.bufLength)
+  a.itemIndex(s, inst.b)
+  a.ldr(2, 0, layout.bufItems + 8)
+  a.addImm(2, 2, 8)
+  let storage = storageOf(inst.heap)
+  # A load from [x2, x3, lsl #scale], extended to 64 bits.
+  template load(base: uint32, t: int) =
+    a.put base or 3'u32 shl 16 or 2'u32 shl 5 or uint32(t)
+  if storage in {bskF32, bskF64}:
+    let d = s.destination(inst.dst, FScratch0)
+    if storage == bskF64: load(0xFC607800'u32, d)
+    else:
+      load(0xBC607800'u32, d)
+      a.rrr(0x1E22C000'u32, d, d, 0)                     # fcvt d, s
+    a.finish(s, inst.dst, d)
+    return
+  let d = s.destination(inst.dst, Scratch0)
+  load((case storage
+        of bskI8: 0x38A07800'u32
+        of bskU8: 0x38607800'u32
+        of bskI16: 0x78A07800'u32
+        of bskU16: 0x78607800'u32
+        of bskI32: 0xB8A07800'u32
+        of bskU32: 0xB8607800'u32
+        else: 0xF8607800'u32), d)
+  if storage == bskU64:
+    a.put 0xF100001F'u32 or uint32(d) shl 5              # cmp d, #0
+    a.jumpIf(ccLt, s.bailLabel)
+  a.finish(s, inst.dst, d)
+
+proc checkByte(a: var Asm, s: FnState, offset, wanted: int) =
+  ## Bail unless the byte at x0 + offset is `wanted`.
+  a.put 0x39400000'u32 or uint32(offset) shl 10 or 5'u32 # ldrb w5, [x0, ..]
+  a.put 0xF100001F'u32 or uint32(wanted) shl 10 or 5'u32 shl 5 # cmp x5
+  a.jumpIf(ccNe, s.bailLabel)
 
 proc checkType(a: var Asm, s: FnState, inst: IrInst) =
   a.payload(0, a.intIn(s, inst.a, Scratch0))
@@ -435,8 +477,13 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
                      of jkStr: layout.strTag
+                     of bufferKinds: layout.objectTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
+    if inst.heap in bufferKinds:
+      a.payload(0, n)
+      a.checkByte(s, layout.objKind, layout.bufferObject)
+      a.checkByte(s, layout.bufStorage, ord(storageOf(inst.heap)))
     let d = s.destination(inst.dst, Scratch0)
     a.movReg(d, n)
     a.finish(s, inst.dst, d)
@@ -572,12 +619,13 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         let held = a.intIn(s, inst.a, Scratch0)
         a.ldr(Scratch1, ContextReg, 16)
         a.str(held, Scratch1, int(inst.b.imm) * 8)
-    of irSize:
+    of irSize, irBufLen:
       a.payload(0, a.intIn(s, inst.a, Scratch0))
       let d = s.destination(inst.dst, Scratch0)
-      a.ldr(d, 0, layout.listItems)
+      a.ldr(d, 0, (if inst.op == irSize: layout.listItems else: layout.bufLength))
       a.finish(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
+    of irBufItem: a.readBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:

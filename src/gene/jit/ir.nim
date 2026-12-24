@@ -22,11 +22,15 @@ type
     ## "more than one kind": the bottom and top of the inference lattice.
     ## A List, a Map and an instance are held as the bits of their value,
     ## uncounted: nothing changes or frees anything while compiled code runs.
-    ## A Str is held the same way.
+    ## A Str and a packed Buffer are held the same way. There is a kind for each
+    ## way a Buffer packs its items, in the order of `BufferStorageKind`, so
+    ## that reading one checks nothing about its type.
     ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
     ## loop, never results.
     jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkStr,
-    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkMixed
+    jkBufI8, jkBufU8, jkBufI16, jkBufU16, jkBufI32, jkBufU32, jkBufI64, jkBufU64,
+    jkBufF32, jkBufF64,
+    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1), nil (0), and heap values and Strs (their bits)
@@ -57,6 +61,9 @@ type
     irItem         ## dst = item b of the List a; bails out of range
     irField        ## dst = entry `key` of a, a Map or an instance; bails if absent
     irNoField      ## bails if a has an entry `key`
+    irBufLen       ## dst = length of the Buffer a
+    irBufItem      ## dst = item b of the Buffer a, of the kind `heap`; bails out
+                   ## of range, and for a U64 past int64
     irCheckType    ## bails unless a, an instance, is of the type `key`
     irUnboxInt, irUnboxFloat, irUnboxBool
     irUnboxNil     ## only checks a
@@ -99,14 +106,15 @@ type
 
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
-    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irStrCmp, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
+    irFAdd, irFSub, irFMul, irFDiv, irCmp, irFCmp, irStrCmp, irBufLen, irBufItem, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
     irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}
   heapKinds* = {jkList, jkMap, jkNode}
     ## Kinds that say too little by themselves: what is in them is learned from
     ## a sample.
-  addressKinds* = heapKinds + {jkStr}
+  bufferKinds* = {jkBufI8 .. jkBufF64}
+  addressKinds* = heapKinds + bufferKinds + {jkStr}
     ## Kinds held as the bits of a value someone else owns.
   irEnds* = {irJmp, irRet, irTailCall, irBail}
     ## Control never continues at the next instruction.
@@ -116,6 +124,12 @@ proc classOf*(kind: JitKind): RegClass {.inline.} =
 
 proc reg*(r: VReg): Opnd {.inline.} = Opnd(kind: okReg, reg: r)
 proc imm*(v: int64): Opnd {.inline.} = Opnd(kind: okImm, imm: v)
+
+proc itemKind*(buffer: JitKind): JitKind {.inline.} =
+  if buffer in {jkBufF32, jkBufF64}: jkFloat else: jkInt
+
+proc storageOf*(buffer: JitKind): BufferStorageKind {.inline.} =
+  BufferStorageKind(ord(buffer) - ord(jkBufI8) + ord(bskI8))
 
 iterator uses*(inst: IrInst): VReg =
   if inst.a.kind == okReg: yield inst.a.reg

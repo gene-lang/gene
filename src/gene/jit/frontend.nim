@@ -218,8 +218,8 @@ const
   MaxSlots = 64
   MaxStack = 24
   MaxParams = 8
-  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkRange}
-  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkMixed, jkNone}
+  opaqueKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange}
+  unplacedKinds = {jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkMixed, jkNone}
     ## Operands that are in no register.
   passableOps = {opLoadName, opLoadNativeFast,
     opCallName0, opCallName1, opCallNameN, opCallLocal0,
@@ -308,6 +308,11 @@ proc kindOf*(v: Value): JitKind =
   of vkMap: (if layout.valid and v.isPropMap: jkMap else: jkMixed)
   of vkNode: (if layout.valid and v.isNodeValue: jkNode else: jkMixed)
   of vkString: (if layout.strings: jkStr else: jkMixed)
+  of vkBuffer:
+    let storage = v.bufferStorageKind
+    if layout.buffers and storage != bskValues:
+      JitKind(ord(jkBufI8) + ord(storage) - ord(bskI8))
+    else: jkMixed
   else: jkMixed
 
 proc inWords(kind: JitKind): string =
@@ -320,6 +325,7 @@ proc inWords(kind: JitKind): string =
   of jkMap: "a Map"
   of jkNode: "an instance"
   of jkStr: "a Str"
+  of bufferKinds: "a Buffer"
   else: "something else"
 
 proc plainKeys(chunk: Chunk, at: int): seq[Value] =
@@ -779,8 +785,8 @@ proc truthOf(kind: JitKind): Truth =
   of jkNone: tkUnknown
   of jkBool: tkTested
   of jkNil: tkFalse
-  of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode, jkStr: tkTrue
-  of jkRangeFn, jkSizeFn, jkGetFn, jkRange, jkMixed:
+  of jkInt, jkFloat, jkFunc, jkList, jkMap, jkNode, jkStr, bufferKinds: tkTrue
+  of jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkRange, jkMixed:
     reject("a test of a value of more than one kind", false)
 
 proc isComparison(kind: NativeFastKind): bool =
@@ -790,7 +796,7 @@ proc binaryKind(op: NativeFastKind, a, b: JitKind): JitKind =
   if jkMixed in {a, b}: reject("arithmetic on a value of more than one kind", false)
   if ({a, b} * opaqueKinds) != {}: reject("an operator on a function", false)
   if op in {nfkEq, nfkNe}:
-    if a == b and a in heapKinds: reject("compares two of " & inWords(a), false)
+    if a == b and a in heapKinds + bufferKinds: reject("compares two of " & inWords(a), false)
     return jkBool
   if jkNone in {a, b}: return (if op.isComparison: jkBool else: jkNone)
   for kind in [a, b]:
@@ -1008,6 +1014,10 @@ proc asName(b: var Builder, key: StackKind): StackKind =
 proc readKind(b: var Builder, base: StackKind, key: StackKind): Reading =
   ## What reading `key`, which `asName` has seen, from a value like `base`'s
   ## sample gives.
+  if base.kind in bufferKinds:
+    if key.kind != jkInt: reject("reads an item by something other than an Int", false)
+    result.kind.kind = itemKind(base.kind)
+    return
   b.reads = true
   if base.kind in heapKinds and base.sample == 0: return
   let held = ownedValueFromBits(base.sample)
@@ -1230,6 +1240,7 @@ proc inferOnce(b: var Builder, index: int) =
       if pending: falls = false
       else:
         for key in keys:
+          if current.kind in bufferKinds: reject("reads a Buffer through a path", false)
           current = b.readKind(current, b.asName(key)).kind
           if current.kind == jkNone: break
         # When the sample has nothing there the code bails: nothing follows.
@@ -1254,6 +1265,11 @@ proc inferOnce(b: var Builder, index: int) =
         if op.why == "size" and receiver.kind == jkList: push jkSizeFn
         elif op.why == "get": push jkGetFn
         else: reject("sends ." & op.why & " to " & inWords(receiver.kind), false)
+        st.stack.add receiver
+      of bufferKinds:
+        if op.why == "len": push jkLenFn
+        elif op.why == "get": push jkGetFn
+        else: reject("sends ." & op.why & " to a Buffer", false)
         st.stack.add receiver
       else: reject("sends ." & op.why & " to " & inWords(receiver.kind), false)
     of skSizeFn:
@@ -1311,6 +1327,11 @@ proc inferOnce(b: var Builder, index: int) =
         if args[0].kind notin {jkNone, jkList}:
           reject("takes the $size of something other than a List", false)
         b.reads = true
+        push jkInt
+        flow(i + 1, st)
+        continue
+      if callee.kind == jkLenFn:
+        if args.len != 1: reject "sends .len with an argument"
         push jkInt
         flow(i + 1, st)
         continue
@@ -1575,6 +1596,10 @@ proc readPath(t: var Translator, b: var Builder, base: StackKind, held: Opnd,
     if next.kind.kind == jkNone:
       t.emit IrInst(op: irBail, dst: -1)
       return
+    if current.kind in bufferKinds:
+      t.pushResult(next.kind.kind, IrInst(op: irBufItem, a: source,
+                                          b: indexes[at], heap: current.kind))
+      return
     let raw = t.newReg(rcInt)
     if current.kind == jkList:
       t.emit IrInst(op: irItem, dst: raw, a: source, b: indexes[at])
@@ -1760,6 +1785,11 @@ proc translate(b: var Builder, index: int): IrFunction =
         discard t.stack.pop
         t.pushResult(jkInt, IrInst(op: irSize, a: list.opnd))
         continue
+      if op.kind == skCallStack and t.stack[first - 1].kind == jkLenFn:
+        let buffer = t.stack.pop
+        discard t.stack.pop
+        t.pushResult(jkInt, IrInst(op: irBufLen, a: buffer.opnd))
+        continue
       var args: seq[Opnd]
       var kinds: seq[JitKind]
       for at in first ..< t.stack.len:
@@ -1811,7 +1841,10 @@ proc translate(b: var Builder, index: int): IrFunction =
         t.stack.add Operand(kind: jkFunc,
                             proto: b.protoIndex(found.proto, found.up))
       else:
-        t.stack.add Operand(kind: (if op.why == "size": jkSizeFn else: jkGetFn))
+        t.stack.add Operand(kind: (case op.why
+                                   of "size": jkSizeFn
+                                   of "len": jkLenFn
+                                   else: jkGetFn))
       t.stack.add receiver
     of skForList: t.push(jkInt, imm(0))
     of skPresent:
@@ -1935,7 +1968,7 @@ proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
                           entry = true)
   result = b.finish()
   # A frame's return does more for a heap value than hand it over.
-  if start.slots.len == 0 and result.functions[0].ret in heapKinds:
+  if start.slots.len == 0 and result.functions[0].ret in heapKinds + bufferKinds:
     reject("returns " & inWords(result.functions[0].ret), false)
 
 proc buildRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,

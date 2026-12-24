@@ -76,12 +76,12 @@ const
 
 const dataForms = [
   # The same names, holding other kinds, other orders, or nothing.
-  "{^s \"abcdefgh\" ^strs [\"a\" \"abcdefgh\" \"\"] ^ints [3 -1 7 2] ^floats [0.5 -2.0 3.25] ^flags [true false] ^p (P ^x 5 ^y 1.5) ^grid [[1 2] [3 4] [5 6]] ^rows [{^a 1 ^b 2} {^a 5 ^b 3} {^b 4 ^a -9}]}",
-  "{^strs [($to_str \"abcd\" \"efgh\")] ^s ($to_str \"abcdefghijklmno\" \"pq\") ^grid [[9] [8 7] [6]] ^rows [{^a 4 ^c 1} {^a 3} {^a 2 ^c 5}] ^p (P ^y -0.0 ^x -4) ^flags [false] ^floats [1.0 2.0] ^ints [140737488355327 1 2]}",
-  "{^s \"\" ^strs [\"é\" \"b\"] ^ints [1 2 3] ^floats [1.0 2.0] ^flags [true false] ^p {^y 2.5 ^x 6} ^grid [[1 2] [3 4] [5]] ^rows [{^a 1 ^b nil} {^b 2 ^a 7} {^a 0}]}",
-  "{^s 5 ^strs [\"a\" 1] ^ints [1 2.5 3] ^floats [1.0 2] ^flags [nil true] ^p (Q ^z 0 ^y 2.0 ^x 3) ^grid [[1 2.0] [3 4]] ^rows [{^a 1.5}]}",
-  "{^s \"a\" ^strs [] ^ints [] ^floats [] ^flags [] ^p {^x 1 ^y 2.0} ^grid [] ^rows []}",
-  "{^s nil ^strs [nil] ^ints [100000000000000000000 1] ^floats [1.0] ^flags [true] ^p nil ^grid [[] [1]] ^rows [{}] }"]
+  "{^bi ($buffer I32 [5 -7 70000 2]) ^bf ($buffer F32 [0.5 -2.25]) ^s \"abcdefgh\" ^strs [\"a\" \"abcdefgh\" \"\"] ^ints [3 -1 7 2] ^floats [0.5 -2.0 3.25] ^flags [true false] ^p (P ^x 5 ^y 1.5) ^grid [[1 2] [3 4] [5 6]] ^rows [{^a 1 ^b 2} {^a 5 ^b 3} {^b 4 ^a -9}]}",
+  "{^bf ($buffer F64 [1e300 -0.0 3.5]) ^bi ($buffer I32 [-1 2147483647]) ^strs [($to_str \"abcd\" \"efgh\")] ^s ($to_str \"abcdefghijklmno\" \"pq\") ^grid [[9] [8 7] [6]] ^rows [{^a 4 ^c 1} {^a 3} {^a 2 ^c 5}] ^p (P ^y -0.0 ^x -4) ^flags [false] ^floats [1.0 2.0] ^ints [140737488355327 1 2]}",
+  "{^bi ($buffer I64 [9223372036854775807 -9223372036854775808 3]) ^bf ($buffer F32 [1.5]) ^s \"\" ^strs [\"é\" \"b\"] ^ints [1 2 3] ^floats [1.0 2.0] ^flags [true false] ^p {^y 2.5 ^x 6} ^grid [[1 2] [3 4] [5]] ^rows [{^a 1 ^b nil} {^b 2 ^a 7} {^a 0}]}",
+  "{^bi ($buffer U64 [18446744073709551615 1]) ^bf ($buffer F64 [0.1]) ^s 5 ^strs [\"a\" 1] ^ints [1 2.5 3] ^floats [1.0 2] ^flags [nil true] ^p (Q ^z 0 ^y 2.0 ^x 3) ^grid [[1 2.0] [3 4]] ^rows [{^a 1.5}]}",
+  "{^bi ($buffer U8 []) ^bf ($buffer F32 []) ^s \"a\" ^strs [] ^ints [] ^floats [] ^flags [] ^p {^x 1 ^y 2.0} ^grid [] ^rows []}",
+  "{^bi [1 2] ^bf ($buffer I8 [-5]) ^s nil ^strs [nil] ^ints [100000000000000000000 1] ^floats [1.0] ^flags [true] ^p nil ^grid [[] [1]] ^rows [{}] }"]
 
 proc expr(g: var Gen, kind: Kind, depth: int): string
 
@@ -105,7 +105,10 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
     inc g.fresh
     case kind
     of kInt:
-      case g.r.rand(10)
+      case g.r.rand(13)
+      of 11: return "(?? (d/bi .get " & $g.r.rand(-4 .. 4) & ") 6)"
+      of 12: return "(d/bi .len)"
+      of 13: return "(do (var sum" & n & " 0) (for i" & n & " in ($range 0 (d/bi .len)) (set sum" & n & " (// (+ sum" & n & " (d/bi .get i" & n & ")) 1000003))) sum" & n & ")"
       of 0: return "d/p/x"
       of 9: return "(d/p .sum " & sub(kInt) & ")"
       of 10: return "(+ (d/ints .get 0) (d/ints .size))"
@@ -118,7 +121,8 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       of 7: return "(do (var sum" & n & " 0) (for item" & n & " in d/ints (set sum" & n & " (+ sum" & n & " item" & n & "))) (// sum" & n & " 1000003))"
       else: return "(do (var sum" & n & " 0) (for line" & n & " in d/grid (for item" & n & " in line" & n & " (if (> item" & n & " 5) (break)) (set sum" & n & " (+ sum" & n & " item" & n & ")))) sum" & n & ")"
     of kFloat:
-      return g.r.sample(["d/p/y", "(d/p .scaled)", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)"])
+      return g.r.sample(["d/p/y", "(d/p .scaled)", "d/floats/0", "d/floats/-1", "(+ d/p/y d/floats/0)",
+        "(d/bf .get 0)", "(d/bf .get -1)"])
     of kBool:
       return g.r.sample(["d/flags/0", "(! d/flags/-1)", "(== d/p nil)",
         "(== d/rows/0/b nil)", "(if d/rows/0/b true else false)",
@@ -519,6 +523,35 @@ const strPrograms = [
   "(fn ^^jit f [a b] (< a b)) [(f \"a\" \"b\") (f \"b\" \"a\") (f 1 2)]",
   "(fn ^^jit f [a] (+ a 1)) [(f 1) (try (f \"a\") catch Throwable \"failed\")]"]
 
+const bufferPrograms = [
+  # Every packing, at its edges, from both ends and past them.
+  "(fn ^^jit f [b] (var t 0) (for i in ($range 0 (b .len)) (set t (+ t (b .get i)))) t) [(f ($buffer I8 [-128 127 3])) (f ($buffer U8 [255 0 7])) (f ($buffer I16 [-32768 32767])) (f ($buffer U16 [65535 1])) (f ($buffer I32 [-2147483648 2147483647 5])) (f ($buffer U32 [4294967295 1])) (f ($buffer I64 [-9223372036854775808 9223372036854775807 9])) (f ($buffer U64 [9223372036854775807])) (f ($buffer U64 [])) (f ($buffer F32 [0.1 -2.5 3.4e38])) (f ($buffer F64 [0.1 1e300 -0.0]))]",
+  "(fn ^^jit f [b i] (b .get i)) (var out []) (for b in [($buffer I8 [-1 2 -3]) ($buffer U8 [200 2 3]) ($buffer I16 [-1 2 -300]) ($buffer U16 [40000 2 3]) ($buffer I32 [-1 2 -70000]) ($buffer U32 [4000000000 2 3]) ($buffer I64 [-1 140737488355328 3]) ($buffer U64 [18446744073709551615 2 9223372036854775808]) ($buffer F32 [0.1 -0.0 1.5]) ($buffer F64 [0.1 -0.0 1e-300])] (for i in ($range -5 5) (out .push (f b i)))) out",
+  "(fn ^^jit f [b] [(b .get 0)]) (fn ^^jit g [b] (+ (b .get 0) (b .get -1) (b .len))) [(g ($buffer U16 [1 2 3])) (g ($buffer C/UInt8 [9])) (g ($buffer C/Double [1.5 2.5])) (try (g ($buffer I8 [])) catch Throwable \"failed\")]",
+  # Items that are not packed stay the interpreter's.
+  "(fn ^^jit f [b] (b .get 0)) [(f ($buffer Int [7])) (f ($buffer Str [\"a\"])) (f ($buffer Bool [true])) (f ($buffer U8 [7])) (f [5]) (f {})]",
+  # Written between runs; a run that writes is not compiled.
+  "(fn ^^jit f [b] (b .get 1)) (let b ($buffer F64 [1.0 2.0])) (var out []) (repeat i in 5 (b .set 1 (* i 1.5)) (out .push (f b))) out",
+  "(fn ^^jit f [b] (b .set 0 5) (b .get 0)) (let b ($buffer I32 [1])) [(f b) (b .get 0)]",
+  # Passed on, held in data and variables, around a region, and typed.
+  "(fn at [b i] (b .get i)) (fn ^^jit f [x y] (var t 0.0) (for i in ($range 0 (x .len)) (set t (+ t (* (at x i) (at y i))))) t) (f ($buffer F32 [1.0 2.0 3.0]) ($buffer I16 [4 5 6]))",
+  "(fn ^^jit f [m i] (+ (m/b .get i) ((m/bs .get 1) .get i))) [(f {^b ($buffer U8 [1 2]) ^bs [0 ($buffer I32 [10 20])]} 1) (f {^b ($buffer U8 [1 2]) ^bs [($buffer I32 [1 2]) ($buffer I32 [10 20])]} 1) (f {^b ($buffer U8 [1 2]) ^bs [($buffer I32 [1 2]) ($buffer U32 [10 20])]} 0) (f {^b [1 2] ^bs [1 [3 4]]} 0)]",
+  "(let b ($buffer I32 [3 4 5])) (var t 0) (repeat i in 3 ($jit (set t (+ (* t 10) (b .get i))))) t",
+  "(var a ($buffer U8 [1])) (var b ($buffer U8 [2])) (repeat i in 3 ($jit (do (let t a) (set a b) (set b t)))) [(a .get 0) (b .get 0)]",
+  "(fn f [b : (Buffer F32) i : Int] : Float (* (b .get i) 2.0)) (let b ($buffer F32 [1.25])) (repeat i in 700 (f b 0)) [(f b 0) (try (f ($buffer F64 [1.0]) 0) catch Throwable \"failed\") (try (f ($buffer C/Float [1.0]) 0) catch Throwable \"failed\")]",
+  "(fn f [n b] (var t 0) (repeat i in n (set t (+ t (b .get (// i 3))))) t) (let b ($buffer I64 [1 2 3])) [(f 900 b) (f 9 b)]",
+  # Wrong keys and messages, truth, and equality.
+  "(fn ^^jit f [b k] (b .get k)) [(f ($buffer U8 [1 2]) 1.0) (try (f ($buffer U8 [1 2]) \"a\") catch Throwable \"failed\")]",
+  "(fn ^^jit f [b] b/0) [(try (f ($buffer U8 [1])) catch Throwable \"failed\") (f [3])]",
+  "(fn ^^jit f [b] ($size b)) [(try (f ($buffer U8 [1])) catch Throwable \"failed\") (f [3])]",
+  "(fn ^^jit f [b] (b .size)) [(try (f ($buffer U8 [1])) catch Throwable \"failed\") (f [3])]",
+  "(fn ^^jit f [b] (b .len)) [(f ($buffer U8 [1])) (try (f [3]) catch Throwable \"failed\")]",
+  "(fn ^^jit f [b] (b .len 1)) (try (f ($buffer U8 [1])) catch Throwable \"failed\")",
+  "(fn ^^jit f [b] (b .get 0 1)) (try (f ($buffer U8 [1])) catch Throwable \"failed\")",
+  "(fn ^^jit f [b] (var t 0) (for x in b (set t (+ t x))) t) (try (f ($buffer U8 [1])) catch Throwable \"failed\")",
+  "(fn ^^jit f [a b] (if a (== a b) else 0)) (let b ($buffer U8 [1])) [(f b b) (f b ($buffer U8 [1])) (f b 1)]",
+  "(fn ^^jit f [c a b] (if c a else b)) (let b ($buffer U8 [4])) ((f true b b) .get 0)"]
+
 const readPrograms = [
   # Fields of instances and Maps, and items, by constant and computed keys.
   "(type P ^props {^x Int ^y Float}) (fn ^^jit f [p] (* p/x p/y)) [(f (P ^x 2 ^y 1.5)) (f {^y 2.0 ^x 3}) (f (P ^y 4.0 ^x 5))]",
@@ -585,6 +618,17 @@ suite "JIT":
           "(fn f [m] (== m/kind \"on\")) (f {^kind \"on\"})"]:
         checkpoint source
         check phasesAt(1, source.replace("(fn f", "(fn ^^jit f")) == @[jpReady]
+
+  test "Buffers: every packing, bounds and places to hold one":
+    for source in bufferPrograms: check agrees(source)
+    when jitSupported:
+      for kind in ["I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64"]:
+        let item = if kind[0] == 'F': "1.0" else: "1"
+        let zero = if kind[0] == 'F': "0.0" else: "0"
+        let source = "(fn ^^jit f [b n] (var t " & zero & ") (for i in ($range 0 n) (set t (+ t (b .get i) (b .len)))) t) " &
+          "(f ($buffer " & kind & " [" & item & " " & item & "]) 2)"
+        checkpoint source
+        check phasesAt(1, source) == @[jpReady]
 
   test "message sends agree":
     for source in sendPrograms: check agrees(source)

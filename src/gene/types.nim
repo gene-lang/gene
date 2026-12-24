@@ -12072,12 +12072,17 @@ type HeapLayout* = object
   ## Where compiled code finds what it reads, in bytes from the start of a
   ## heap object, and the tags of the values it tests.
   valid*: bool             ## a List, a Map and an instance read back right
-  strings*: bool           ## and so does a Str
+  strings*, buffers*: bool ## and so does a Str, a packed Buffer
   listItems*, mapEntries*, nodeProps*, nodeHead*, nodeConstructing*: int
   strText*: int            ## its length, then a pointer to a block whose bytes
                            ## follow one word
+  objKind*, bufStorage*: int
+                           ## one byte each: what an object is, and how a
+                           ## Buffer holds its items
+  bufLength*, bufItems*: int
+  bufferObject*: int       ## the `objKind` of a Buffer
   tagShift*: int
-  strTag*, intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
+  objectTag*, strTag*, intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
 
 proc heapLayout*(): HeapLayout =
   ## Measured on real objects rather than assumed, and tried out once. A seq is
@@ -12118,6 +12123,26 @@ proc heapLayout*(): HeapLayout =
     result.strings = true
     for i, c in "layout of a Str":
       if bytes[i] != c: result.strings = false
+  let buffer = newPackedBuffer(NIL, bskI16, 2)
+  buffer.setBufferItem(0, newInt(-3))
+  buffer.setBufferItem(1, newInt(4))
+  let b {.cursor.} = cast[BufferData](objData(buffer))
+  result.objectTag = OBJECT_TAG
+  result.bufferObject = ord(okBuffer)
+  result.objKind = cast[int](addr b.objKind) - payload(buffer)
+  result.bufStorage = cast[int](addr b.storage) - payload(buffer)
+  result.bufLength = cast[int](addr b.length) - payload(buffer)
+  result.bufItems = cast[int](addr b.packed) - payload(buffer)
+  result.buffers = sizeof(ObjKind) == 1 and sizeof(BufferStorageKind) == 1 and
+    sizeof(b.packed) == 16 and buffer.bits shr TAG_SHIFT == OBJECT_TAG and
+    result.bufLength mod 8 == 0 and result.bufItems mod 8 == 0 and
+    result.objKind in 0 ..< 4096 and result.bufStorage in 0 ..< 4096 and
+    word(payload(buffer) + result.bufLength) == 2 and
+    word(payload(buffer) + result.bufItems) == 4
+  if result.buffers:
+    let packed = cast[ptr UncheckedArray[int16]](
+      int(word(payload(buffer) + result.bufItems + 8)) + 8)
+    result.buffers = packed[0] == -3 and packed[1] == 4
   let items = int(word(payload(list) + result.listItems + 8))
   result.valid = word(payload(list) + result.listItems) == 2 and
     word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits and

@@ -519,12 +519,10 @@ proc readField(a: var Asm, s: FnState, inst: IrInst) =
     a.findField(s, inst, s.bailLabel, absent)
     a.bindLabel(absent)
 
-proc readItem(a: var Asm, s: FnState, inst: IrInst) =
-  a.payloadTo(s, inst.a, RAX)
-  a.load(RCX, RAX, layout.listItems)                     # length
-  a.load(RDX, RAX, layout.listItems + 8)
-  a.intTo(s, inst.b, RSI)
-  if inst.b.kind != okImm or inst.b.imm < 0:
+proc itemIndex(a: var Asm, s: FnState, given: Opnd) =
+  ## The index `given`, below the length in rcx, to rsi.
+  a.intTo(s, given, RSI)
+  if given.kind != okImm or given.imm < 0:
     # A negative index counts from the end.
     let positive = a.newLabel
     a.test(RSI)
@@ -533,10 +531,60 @@ proc readItem(a: var Asm, s: FnState, inst: IrInst) =
     a.bindLabel(positive)
   a.rr(0x3B, RSI, RCX)
   a.jumpIf(ccAe, s.bailLabel)
+
+proc readItem(a: var Asm, s: FnState, inst: IrInst) =
+  a.payloadTo(s, inst.a, RAX)
+  a.load(RCX, RAX, layout.listItems)                     # length
+  a.load(RDX, RAX, layout.listItems + 8)
+  a.itemIndex(s, inst.b)
   let d = s.destination(inst.dst, RAX)
   a.rex(true, d, RSI, RDX)                               # mov d, [rdx+rsi*8+8]
   a.put 0x8B, uint8(0x44 or (d and 7) shl 3), uint8(0xC0 or RSI shl 3 or RDX), 8
   a.keepInt(s, inst.dst, d)
+
+proc readBuffer(a: var Asm, s: FnState, inst: IrInst) =
+  a.payloadTo(s, inst.a, RAX)
+  a.load(RCX, RAX, layout.bufLength)
+  a.load(RDX, RAX, layout.bufItems + 8)
+  a.itemIndex(s, inst.b)
+  let storage = storageOf(inst.heap)
+  template item(d, scale: int) =                         # [rdx + rsi*scale + 8]
+    a.put uint8(0x44 or (d and 7) shl 3),
+          uint8(scale shl 6 or RSI shl 3 or RDX), 8
+  if storage in {bskF32, bskF64}:
+    let d = s.destination(inst.dst, FScratch0)
+    if storage == bskF32: a.fzero(d)
+    a.put (if storage == bskF64: 0xF2'u8 else: 0xF3'u8)
+    a.rex(false, d, RSI, RDX)
+    a.put 0x0F, (if storage == bskF64: 0x10'u8 else: 0x5A'u8) # movsd, cvtss2sd
+    item(d, (if storage == bskF64: 3 else: 2))
+    a.keepFloat(s, inst.dst, d)
+    return
+  let d = s.destination(inst.dst, RAX)
+  a.rex(storage in {bskI8, bskI16, bskI32, bskI64, bskU64}, d, RSI, RDX)
+  case storage
+  of bskI8: a.put 0x0F, 0xBE                             # movsx
+  of bskU8: a.put 0x0F, 0xB6                             # movzx
+  of bskI16: a.put 0x0F, 0xBF
+  of bskU16: a.put 0x0F, 0xB7
+  of bskI32: a.put 0x63                                  # movsxd
+  else: a.put 0x8B
+  item(d, (case bufferElementBytes(storage)
+           of 1: 0
+           of 2: 1
+           of 4: 2
+           else: 3))
+  if storage == bskU64:
+    a.test(d)
+    a.jumpIf(ccS, s.bailLabel)
+  a.keepInt(s, inst.dst, d)
+
+proc checkByte(a: var Asm, s: FnState, offset, wanted: int) =
+  ## Bail unless the byte at rdi + offset is `wanted`.
+  a.put 0x80                                             # cmp byte [..], imm8
+  a.modMem(7, RDI, offset)
+  a.put uint8(wanted)
+  a.jumpIf(ccNe, s.bailLabel)
 
 proc checkType(a: var Asm, s: FnState, inst: IrInst) =
   a.payloadTo(s, inst.a, RAX)
@@ -591,8 +639,15 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
                      of jkStr: layout.strTag
+                     of bufferKinds: layout.objectTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
+    if inst.heap in bufferKinds:
+      a.movReg(RDI, n)
+      a.shiftLeft(RDI, 64 - layout.tagShift)
+      a.shiftRight(RDI, 64 - layout.tagShift)
+      a.checkByte(s, layout.objKind, layout.bufferObject)
+      a.checkByte(s, layout.bufStorage, ord(storageOf(inst.heap)))
     a.keepInt(s, inst.dst, n)
 
 proc indexed(a: var Asm, op: uint8, reg, base, index: int, wide = true) =
@@ -701,12 +756,13 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.fsave(a.floatIn(s, inst.a, FScratch0), RCX, int(inst.b.imm) * 8)
       else:
         a.save(a.intIn(s, inst.a, RAX), RCX, int(inst.b.imm) * 8)
-    of irSize:
+    of irSize, irBufLen:
       a.payloadTo(s, inst.a, RAX)
       let d = s.destination(inst.dst, RAX)
-      a.load(d, RAX, layout.listItems)
+      a.load(d, RAX, (if inst.op == irSize: layout.listItems else: layout.bufLength))
       a.keepInt(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
+    of irBufItem: a.readBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
