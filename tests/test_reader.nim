@@ -222,6 +222,19 @@ suite "reader — sugars":
     check_read("$\"\"\"\\${x}\"\"\"", "((path gene to_str) \"${x}\")")
     check_read("$\"\\\\${x}\"", "((path gene to_str) \"\\\\\" x)")
     expect ReadError: discard read("\"\\${x}\"")
+  test "the formatter escapes a dollar only before an opener":
+    for (source, formatted) in [
+        ("($to_str \"$\" \"abc\")", "$\"$abc\""),
+        ("($to_str \"$\" \"{x}\")", "$\"\\${x}\""),
+        ("($to_str \"$\" \"\" \"(x)\")", "$\"\\$(x)\""),
+        ("($to_str \"$\" \"\")", "$\"$\"")]:
+      check formatSource(source).strip == formatted
+      # What it means is what the joined text was.
+      var joined = ""
+      for part in read(source).body: joined.add part.strVal
+      var again = ""
+      for part in read(formatted).body: again.add part.strVal
+      check again == joined
   test "plain string runs keep later positions exact":
     let single = lexAll("\"ab\\ncd\" x")
     check (single[1].line, single[1].col) == (1, 10)

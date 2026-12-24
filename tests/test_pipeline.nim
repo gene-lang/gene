@@ -460,6 +460,11 @@ suite "pipeline — prepared lazy invocation":
     check warnings("(let name 1) $\"hi ${name}\"") == 0
     check warnings("(let name 1) $\"\\${name}\"") == 0
     check warnings("(let name 1) (quote (a \"${name}\"))") == 0
+    # In a List or a Map inside an interpolation, too.
+    check warnings("(let name 1) $\"${[\"hi ${name}\"]}\"") == 1
+    check warnings("(let name 1) $\"${{^a \"hi ${name}\"}}\"") == 1
+    check warnings("(let name 1) $\"${{{1 : \"hi ${name}\"}}}\"") == 1
+    check warnings("(let name 1) $\"${[name]} \\${name}\"") == 0
 
   test "discarded lazy stages produce migration diagnostics":
     let discarded = compileSource("([1 2] => + 1) nil")

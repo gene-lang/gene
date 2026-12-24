@@ -216,6 +216,11 @@ proc resugarInterp(v: Value): string =
       if '\n' in item.strVal or '\r' in item.strVal or '\0' in item.strVal: return ""
   if not sawStr: return ""
   var sb = "$\""
+  proc startsOpening(index: int): bool =
+    ## Whether the text from part `index` on starts with a `{` or a `(`.
+    for i in index ..< v.body.len:
+      if v.body[i].kind != vkString: return false
+      if v.body[i].strVal.len > 0: return v.body[i].strVal[0] in {'{', '('}
   for index, item in v.body:
     if item.kind == vkString:
       let text = item.strVal
@@ -225,7 +230,7 @@ proc resugarInterp(v: Value): string =
           # The last `$` of a part may meet the text of a following part.
           let opens =
             if i + 1 < text.len: text[i + 1] in {'{', '('}
-            else: index + 1 < v.body.len and v.body[index + 1].kind == vkString
+            else: startsOpening(index + 1)
           sb.add(if opens: "\\$" else: "$")
         of '"': sb.add "\\\""
         of '\\': sb.add "\\\\"

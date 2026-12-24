@@ -11577,6 +11577,9 @@ proc compileExpr(c: var Compiler, node: Value, allowModDecl = false,
         error.loc = c.currentLoc
     c.currentLoc = savedLoc
     c.inToStrCall = savedInToStrCall
+  # Only a string that is itself an operand of the call is exempt, not one in a
+  # List or a Map there.
+  if node.kind != vkString: c.inToStrCall = false
   case node.kind
   of vkSymbol:
     if node.symVal.isDotMessageDescriptor:
