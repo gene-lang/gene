@@ -282,7 +282,8 @@ Warning: this $jit body stays interpreted: uses $println (line 14)
 
 `(fn ^^jit f [n] …)` does the same for a whole function at its first call, with
 the function named in the warning
-([Compiling a function](functions.md#compiling-a-function)).
+([Compiling a function](functions.md#compiling-a-function)). `(fn ^!jit f [n]
+…)` keeps a function interpreted.
 
 Some reasons show only while the program runs, such as a variable that holds a
 string. There is no warning when everything is interpreted on request, by

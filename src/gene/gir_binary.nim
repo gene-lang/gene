@@ -16,7 +16,7 @@ import std/[algorithm, sets, strutils, tables]
 import ./[gir, gir_codec, printer, reader, types]
 
 const
-  GirBinaryFormat* = 51
+  GirBinaryFormat* = 52
   girMagic = "GENEGIR\0"
   maxDepth = 2000
   maxMaskWords = 8

@@ -679,6 +679,11 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
 
 proc decode(proto: FunctionProto): Decoded =
   if proto.chunk == nil: reject "no bytecode"
+  if proto.interpretOnly:
+    # Compiled code calls only what is compiled with it, so this keeps a caller
+    # interpreted too.
+    reject "calls " & (if proto.name.len > 0: "`" & proto.name & "`"
+                       else: "a function") & ", which is marked ^!jit"
   if proto.isGenerator or proto.isSyntaxFn or proto.isMacroBody:
     reject "not an ordinary function"
   if proto.typeParams.len != 0: reject "generic"

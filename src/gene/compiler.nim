@@ -88,6 +88,7 @@ type
     inStatementFn: bool
     inFunction: bool
     inJitForm: bool          # within `($jit e)`
+    interpretOnly: bool      # in the body of a function marked `^!jit`
     inGenerator: bool
     loopDepth: int
     repeatBindings: bool # shared-scope chunks reentered by an enclosing loop
@@ -1041,6 +1042,7 @@ proc childCompiler(c: Compiler): Compiler =
            unitSource: c.unitSource,
            selfAvailable: c.selfAvailable,
            allowYield: c.allowYield, inFunction: c.inFunction, inJitForm: c.inJitForm,
+           interpretOnly: c.interpretOnly,
            generatorFnNames: c.generatorFnNames,
            inGenerator: c.inGenerator,
            ffiLibraryNames: c.ffiLibraryNames,
@@ -4656,12 +4658,17 @@ proc generatorMarker(node: Value): bool =
     raise newException(GeneError, "^generator requires a literal Bool")
   flag.boolVal
 
-proc jitMarker(node: Value): bool =
-  ## `(fn ^^jit f ...)`: compile the function at its first call.
-  let flag = node.props.getOrDefault("jit", FALSE)
+type JitMark = enum
+  jmNone       ## no mark: compiled once it is hot
+  jmFirstCall  ## `^^jit`: compiled at the first call
+  jmNever      ## `^!jit`: always interpreted
+
+proc jitMarker(node: Value): JitMark =
+  if not node.props.hasKey("jit"): return jmNone
+  let flag = node.props["jit"]
   if flag.kind != vkBool:
     raise newException(GeneError, "^jit requires a literal Bool")
-  flag.boolVal
+  if flag.boolVal: jmFirstCall else: jmNever
 
 proc incompatibleGeneratorResult(c: Compiler, annotation: Value,
                                   typeParams: seq[string], depth = 0): bool =
@@ -4731,7 +4738,7 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
                         tailBody = true,
                         aotSelfRepr = AotRepr(),
                         generator = false,
-                        jit = false): FunctionProto =
+                        jit = jmNone): FunctionProto =
   var start = bodyStart
   var returnType = NIL
   if start < body.len and body[start].isSymbol(":"):
@@ -4818,6 +4825,7 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
     fnCompiler.selfReserved = true
   fnCompiler.allowYield = true
   fnCompiler.inFunction = true
+  fnCompiler.interpretOnly = jit == jmNever
   fnCompiler.inGenerator = generator
   if "self" in specs.positional or specs.rest == "self" or
       specs.namedRest == "self":
@@ -4832,12 +4840,12 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
       flowForms.add body[i]
   fnCompiler.prepareStaticImports(flowForms)
   fnCompiler.reserveProtocolBindingsFor(flowForms)
-  if jit:
+  if jit == jmFirstCall:
     # The whole body is one region, whatever way the function is called. Its
     # calls stay in tail position, for when it runs interpreted.
     discard fnCompiler.emit(opJitRegion, flag = true)
   compileBodyFrom(fnCompiler, body, start, tail = tailBody)
-  if jit:
+  if jit == jmFirstCall:
     fnCompiler.chunk.instructions[0].intArg = fnCompiler.chunk.instructions.len
   if generator and start < body.len:
     fnCompiler.warnDiscardedPipeline(body[^1])
@@ -5052,7 +5060,8 @@ proc buildFunctionProto(c: Compiler, name: string, paramList: Value,
         fastBindRequiredNamed = false
         break
   result = FunctionProto(name: name, sourceLoc: c.currentLoc,
-                          receiverSelfAnnotation: receiverSelfAnnotation,
+                         interpretOnly: jit == jmNever,
+                         receiverSelfAnnotation: receiverSelfAnnotation,
                          typeParams: typeParams,
                          params: specs.positional,
                          localNames: fnCompiler.localNames,
@@ -5811,7 +5820,7 @@ proc compileFexpr(c: var Compiler, node: Value) =
   let body = node.body
   if node.generatorMarker:
     raise newException(GeneError, "a fexpr cannot be a generator")
-  if node.jitMarker:
+  if node.jitMarker == jmFirstCall:
     raise newException(GeneError, "a fexpr cannot be ^^jit")
   var idx = 0
   var name = ""
@@ -9961,7 +9970,7 @@ proc compileType(c: var Compiler, node: Value) =
     elif item.kind == vkNode and item.head.isSymbol("ctor"):
       if item.generatorMarker:
         raise newException(GeneError, "a constructor cannot be a generator")
-      if item.jitMarker:
+      if item.jitMarker == jmFirstCall:
         raise newException(GeneError, "a constructor cannot be ^^jit")
       if ctorNode.kind != vkNil:
         raise newException(GeneError, "type " & name & " defines more than one ctor")
@@ -9987,7 +9996,8 @@ proc compileType(c: var Compiler, node: Value) =
                                 checksErrors = errorRow.checks,
                                 errorTypeCount = errorRow.count,
                                 immutableSelf = true,
-                                tailBody = false)
+                                tailBody = false,
+                                jit = ctorNode.jitMarker)
     if ctorNode.props.hasKey("errors"):
       ctorFn.signatureErrorExprs = ctorNode.props["errors"].listItems
   var messages: seq[ImplMessageProto]
@@ -10644,6 +10654,9 @@ proc compileJitForm(c: var Compiler, node: Value) =
   if node.props.len != 0 or node.body.len != 1 or node.body.hasValueSpread:
     raise newException(GeneError,
       "$jit takes one expression; use (do ...) for several")
+  if c.interpretOnly:
+    raise newException(GeneError,
+      "$jit cannot be used in a function marked ^!jit")
   var region = 0
   for inst in c.chunk.instructions:
     if inst.op == opJitRegion: inc region

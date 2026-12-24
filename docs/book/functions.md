@@ -198,6 +198,29 @@ marked too; a constructor or a fexpr cannot.
 Hot functions are compiled without the mark, so it is for one that should be
 fast from its first call, or whose author wants to know when it is not.
 
+`^!jit` keeps a function interpreted, however hot it gets:
+
+```gene runnable
+(fn ^!jit slow_sum [n]
+  (var sum 0)
+  (for i in ($range 0 n) (set sum (+ sum i)))
+  sum)
+(slow_sum 1000)
+# 499500
+```
+
+It is for comparing the interpreter with compiled code, or for getting around
+a fault in the JIT; it makes nothing faster. Compiled code calls only
+functions compiled with it, so a function or loop that calls this one stays
+interpreted too. The functions it calls are compiled as usual. `$jit` inside
+it is an error.
+
+| Mark | Compiled |
+| --- | --- |
+| `^^jit` | at the first call |
+| none | once it is hot |
+| `^!jit` | never |
+
 ## Documenting a function
 
 `@doc` attaches a description to a function, and `$runtime/signature`

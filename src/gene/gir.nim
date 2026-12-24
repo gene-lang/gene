@@ -516,6 +516,7 @@ type
     preparedPipelineItem*: bool
     fastBindPositionalScalars*: bool # use trailing flag padding; preserve existing hot offsets
     smallIntLeafEligible*: bool # derived from the final body, never serialized
+    interpretOnly*: bool     # marked `^!jit`; `^^jit` is in the body (wantsJit)
     selfParentSlot*: int
     nativeOp*: NativeCompileOp
     nativeParamIndex*: int

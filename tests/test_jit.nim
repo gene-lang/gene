@@ -1,5 +1,5 @@
-import gene/[types, compiler, vm, printer, gir, gir_binary, jit]
-import std/[os, random, strutils, unittest]
+import gene/[types, compiler, vm, printer, gir, gir_binary, gir_codec, jit]
+import std/[os, random, strutils, tables, unittest]
 
 template withHotWork(work: int, body: untyped) =
   ## Compile after `work` calls and iterations. A low number moves the point
@@ -777,6 +777,67 @@ suite "JIT":
       withHotWork(1): discard run(chunk, newGlobalScope())
       check chunk.functions[0].jit.phase == jpReady
       check JitCode(chunk.functions[0].jit.code).params == @[jkFloat]
+
+    test "a function marked ^!jit is never compiled, however it is reached":
+      proc compiledNothing(source: string): bool =
+        ## Whatever is hot in `source`, no function or loop of it has code.
+        let chunk = compileSource(source)
+        when defined(geneJitStats):
+          let before = jitEntries
+        withHotWork(1): discard run(chunk, newGlobalScope())
+        when defined(geneJitStats):
+          if jitEntries != before: return false
+        for fn in chunk.functions:
+          if fn.jit.code != nil or fn.jit.loopCode != nil: return false
+        true
+      const slow = "(fn ^!jit slow [n] (if (< n 2) n else (+ (slow (- n 1)) (slow (- n 2))))) "
+      for source in [
+          slow & "(slow 15)",
+          "(fn ^!jit f [n] (var s 0) (for i in ($range 0 n) (set s (+ s i))) s) (f 900) (f 900)",
+          "(fn ^!jit f [n] (var s 0) (while (< s n) (set s (+ s 1))) s) (f 900) (f 900)",
+          # Code that would call it, from a function, a running loop, or a send.
+          slow & "(fn g [n] (+ 1 (slow n))) (repeat i in 40 (g 5))",
+          slow & "(fn g [n] (var s 0) (for i in ($range 0 n) (set s (+ s (slow 5)))) s) (g 900)",
+          "(type P ^props {^x Int} (message twice ^!jit [] (* 2 self/x))) " &
+            "(fn g [p] (+ 1 (p .twice))) (let p (P ^x 4)) (repeat i in 40 (g p))",
+          "(let f (fn ^!jit [x] (if (> x 1) (* x 2) else x))) (repeat i in 40 (f i))"]:
+        checkpoint source
+        check compiledNothing(source)
+        check agrees(source)
+      # Without the mark the same shapes do compile.
+      check not compiledNothing(slow.replace("^!jit ", "") & "(slow 15)")
+      # The mark is one function's: neither those it calls nor those in it.
+      let chunk = compileSource("(fn sq [x] (if (> x 0) (* x x) else 0)) " &
+        "(fn ^!jit f [n] (var s 0) (repeat i in n (set s (+ s (sq i)))) s) (f 300)")
+      withHotWork(1): discard run(chunk, newGlobalScope())
+      check chunk.functions[0].jit.phase == jpReady
+      check chunk.functions[1].jit.code == nil
+
+    test "a caller of a ^!jit function says why it is interpreted":
+      var warnings: seq[string]
+      resetJitWarnings()
+      jitWarningSink = proc (text: string) {.gcsafe, raises: [].} =
+        {.cast(gcsafe).}: warnings.add text
+      defer: jitWarningSink = nil
+      check outcome("(fn ^!jit f [x] (if (> x 1) x else 0)) ($jit (+ 1 (f 4)))", true) == "5"
+      check warnings.len == 1
+      if warnings.len == 1:
+        check "stays interpreted: calls `f`, which is marked ^!jit" in warnings[0]
+
+  test "^!jit is kept in a build artifact, and refuses $jit within":
+    let chunk = compileSource("(fn ^!jit f [n] n) (fn g [n] n)")
+    check chunk.functions[0].interpretOnly
+    check not chunk.functions[1].interpretOnly
+    let artifact = ExecutableGir(entryIdentity: "jit",
+      modules: @[CompiledModule(identity: "jit", chunk: chunk,
+        macroExports: initTable[string, MacroDef](),
+        compileInterface: newCompileNamespaceInterface())])
+    for decoded in [decodeExecutableGirBinary(encodeExecutableGirBinary(artifact)),
+                    decodeExecutableGir(encodeExecutableGir(artifact))]:
+      check decoded.modules[0].chunk.functions[0].interpretOnly
+      check not decoded.modules[0].chunk.functions[1].interpretOnly
+    check "marked ^!jit" in outcome("(fn ^!jit f [n] ($jit (+ n 1))) (f 1)", true)
+    check outcome("(fn ^!jit f [n] ((fn [m] ($jit (+ m 1))) n)) (f 1)", true) == "2"
 
   test "switched off, nothing is compiled":
     let saved = jitEnabled

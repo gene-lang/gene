@@ -20082,6 +20082,9 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   let shared = proto.chunk == nil or proto.chunk.spawnPublished
   if proto.jit.phase == jpCold:
     if shared: return false
+    if proto.interpretOnly:
+      proto.jit.phase = jpNever
+      return false
     # A function marked `^^jit` compiles at its first call. When that fails,
     # its body tries once more by itself and gives the warning (tryJitRegion).
     if not proto.wantsJit:
@@ -20157,6 +20160,9 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
   ## (`base ..< height`), as compiled code, and give the function's result. False means nothing has changed and the interpreter
   ## goes on from the header. The caller has checked that no budget runs.
   proto.jit.heat = 0                        # what a failure waits for again
+  if proto.interpretOnly:
+    if not chunk.spawnPublished: proto.jit.loopPhase = jpNever
+    return false
   if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
       chunk.spawnPublished or scope.slotMirror or scope.parent == nil or
       scope.strictErrorLease != nil or proto.boundExecutionPolicy != nil or
@@ -20405,7 +20411,7 @@ proc jitLoopFuel(chunk: Chunk): int {.inline.} =
   let owner {.cursor.} = chunk.owner
   # A loop in a block with a scope of its own cannot be entered (tryJitLoop).
   if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever or
-      owner.chunk != chunk: high(int)
+      owner.interpretOnly or owner.chunk != chunk: high(int)
   else: max(1, int(jitHotWork - owner.jit.heat))
 
 when defined(geneFastLoopTests):

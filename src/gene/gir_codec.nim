@@ -19,7 +19,7 @@ import ./[gir, printer, reader, types]
 # Explicit Path splices now preserve text as keys, including in opMakeSelector.
 # Path operators (`*, `?, `!, `.msg, `?.msg) are Sym segments, Str is always a
 # literal key, and opPathSplice was removed.
-const GirArtifactFormat* = 51
+const GirArtifactFormat* = 52
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.
