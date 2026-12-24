@@ -124,6 +124,7 @@ task test, "Run the test suite":
   exec "nim c -r --path:src --hints:off tests/test_native_async_abi.nim"
   exec "nim c -r --path:src --hints:off tests/test_release_crypto.nim"
   exec "nim c -r --path:src --hints:off tests/test_digest.nim"
+  exec "nim c -r --path:src --hints:off tests/test_asm.nim"
   exec "nim c -r --path:src --hints:off tests/test_keyindex.nim"
   exec "nim c -r --path:src --hints:off tests/test_scope_discipline.nim"
   exec "nim c -r --path:src --hints:off tests/test_call_shapes.nim"

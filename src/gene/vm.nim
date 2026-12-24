@@ -11,6 +11,7 @@ import ./io_lifecycle
 import ./pending_exception
 import ./coverage
 import ./jit
+import ./assembler
 when defined(geneAtomicGenerationRetirementProbe):
   import ./retirement_native_gate
 import ./ext/logging
@@ -10147,6 +10148,41 @@ proc biFfiBind(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} 
   newFfiCallable(symbol, symbol, address, args[0], args[2].listItems,
                  args[3], releaseName, releaseAddress)
 
+proc biFfiMachineCode(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
+  ## What an `asm` form compiles to.
+  if args.len != 5:
+    raise newException(GeneError,
+      "ffi/machine_code expects 5 arguments, got " & $args.len)
+  requireStr("ffi/machine_code name", args[0])
+  requireStr("ffi/machine_code cpu", args[1])
+  let name = args[0].strVal
+  if asmHostCpu.len == 0 or args[2].kind == vkNil or args[1].strVal != asmHostCpu:
+    raiseBuiltinError("NativeLibraryError", "asm function '" & name &
+      "' has no code for this machine" &
+      (if asmHostCpu.len > 0: " (" & asmHostCpu & ")" else: ""))
+  requireStr("ffi/machine_code code", args[2])
+  if args[3].kind != vkList:
+    raise newException(GeneError, "ffi/machine_code parameters must be a list")
+  var params: seq[AsmParam]
+  var ret: AsmType
+  var code: string
+  try:
+    params = parseAsmParams(args[3])
+    ret = parseAsmType(args[4], "asm result", isResult = true)
+    code = parseHexStr(args[2].strVal)
+  except AsmError, ValueError:
+    raise newException(GeneError, "ffi/machine_code: " & getCurrentExceptionMsg())
+  if code.len == 0:
+    raise newException(GeneError, "ffi/machine_code code must not be empty")
+  let machine = newMachineCode(code, params, ret)
+  if machine == nil:
+    raiseBuiltinError("NativeLibraryError",
+      "asm function '" & name & "': the system gives no executable memory")
+  var paramTypes: seq[Value]
+  let items = args[3].listItems
+  for i in 0 ..< params.len: paramTypes.add items[3 * i + 2]
+  newMachineCallable(name, machine, paramTypes, args[4])
+
 proc biFfiLibraryClose(args: openArray[Value]): Value {.nimcall.} =
   requireOne("ffi/Library/close", args)
   requireFfiLibrary("ffi/Library/close", args[0])
@@ -11946,6 +11982,8 @@ proc buildBuiltins(app: Application): Scope {.startupRegistration.} =
                                              acceptsNamed = false))
     ffiScope.define("bind", builtinNativeCallFn("ffi/bind", biFfiBind,
                                              acceptsNamed = false))
+  ffiScope.define("machine_code", builtinNativeCallFn("ffi/machine_code",
+                                    biFfiMachineCode, acceptsNamed = false))
   # The FFI type surface joins the same `ffi` namespace as the
   # operations, rather than sitting beside it under an uppercase name.
   ffiScope.define("Callable", ffiTypeValue("Callable"))
@@ -33481,8 +33519,99 @@ proc ffiAotSliceArg*(where, label: string, value: Value):
     raiseTypeError(where, label, value, nil)
   (value.cSliceAddress, csize_t(value.cSliceLen))
 
+proc asmStorage(kind: AsmKind): BufferStorageKind =
+  case kind
+  of akI8: bskI8
+  of akI16: bskI16
+  of akI32: bskI32
+  of akI64: bskI64
+  of akU8: bskU8
+  of akU16: bskU16
+  of akU32: bskU32
+  of akU64: bskU64
+  of akF32: bskF32
+  of akF64: bskF64
+  of akBool, akNil, akBuffer: bskValues
+
+proc applyMachineCode(callee: Value, args: openArray[Value],
+                      named: NamedArgs, dispatchScope: Scope): Value =
+  ## Buffers are passed by address, without a copy: `args` holds them for as
+  ## long as the code runs.
+  let code {.cursor.} = MachineCode(callee.ffiCallableMachine)
+  template fail(message: string) =
+    raise newException(GeneError,
+      "asm function '" & callee.ffiCallableName & "' " & message)
+  if named.len != 0: fail("does not accept named arguments")
+  if args.len != code.params.len:
+    fail("expects " & $code.params.len & " argument(s), got " & $args.len)
+  var ints: array[MaxAsmInts, uint64]
+  var floats: array[MaxAsmFloats, float64]
+  var intCount, floatCount = 0
+  for i, param in code.params:
+    let arg {.cursor.} = args[i]
+    template mismatch() =
+      raiseTypeError("parameter '" & param.name & "'", $param.typ, arg,
+                     dispatchScope)
+    template signed(kind: typedesc) =
+      var value: int64
+      if not arg.tryIntVal(value) or value < int64(low(kind)) or
+          value > int64(high(kind)):
+        mismatch
+      ints[intCount] = cast[uint64](value)
+    case param.typ.kind
+    of akI8: signed(int8)
+    of akI16: signed(int16)
+    of akI32: signed(int32)
+    of akI64: signed(int64)
+    of akU8: signed(uint8)
+    of akU16: signed(uint16)
+    of akU32: signed(uint32)
+    of akU64:
+      var value: int64
+      if arg.tryIntVal(value):
+        if value < 0: mismatch
+        ints[intCount] = uint64(value)
+      else:
+        if arg.kind != vkInt or intCompare(arg, newInt(0)) < 0 or
+            intCompare(arg, newIntFromDecimal($high(uint64))) > 0:
+          mismatch
+        ints[intCount] = uint64(parseBiggestUInt(arg.intToString))
+    of akBool:
+      if arg.kind != vkBool: mismatch
+      ints[intCount] = uint64(ord(arg.boolVal))
+    of akF32:
+      if arg.kind != vkFloat or not arg.floatInF32Range: mismatch
+      floats[floatCount] =
+        cast[float64](uint64(cast[uint32](float32(arg.floatVal))))
+    of akF64:
+      if arg.kind != vkFloat: mismatch
+      floats[floatCount] = arg.floatVal
+    of akBuffer:
+      if arg.kind != vkBuffer or
+          arg.bufferStorageKind != asmStorage(param.typ.elem):
+        mismatch
+      ints[intCount] = cast[uint64](arg.bufferPackedAddress)
+    of akNil: discard
+    if param.typ.kind.isFloat: inc floatCount else: inc intCount
+  let bits = code.invoke(ints, floats)
+  case code.ret.kind
+  of akI8: newInt(int64(cast[int8](bits and 0xFF)))
+  of akI16: newInt(int64(cast[int16](bits and 0xFFFF)))
+  of akI32: newInt(int64(cast[int32](bits and 0xFFFFFFFF'u64)))
+  of akI64: newInt(cast[int64](bits))
+  of akU8: newInt(int64(bits and 0xFF))
+  of akU16: newInt(int64(bits and 0xFFFF))
+  of akU32: newInt(int64(bits and 0xFFFFFFFF'u64))
+  of akU64: ffiCUInt64Value(bits)
+  of akBool: newBool((bits and 0xFF) != 0)
+  of akF32: newFloat(float64(cast[float32](uint32(bits and 0xFFFFFFFF'u64))))
+  of akF64: newFloat(cast[float64](bits))
+  of akNil, akBuffer: NIL
+
 proc applyFfiCallable(callee: Value, args: openArray[Value],
                       named: NamedArgs, dispatchScope: Scope): Value =
+  if callee.ffiCallableMachine != nil:
+    return applyMachineCode(callee, args, named, dispatchScope)
   template ffiPointerResult(label, address, releaseAddress: untyped): untyped =
     ffiPointerResult(label, address, releaseAddress,
                      callee.ffiCallableLibrary)

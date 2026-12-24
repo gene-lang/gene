@@ -7,6 +7,13 @@
   @for "gene/ffi/bind"
   nil)
 
+(fn machine_code [name : Str, cpu : Str, code, params, result]
+  ^errors [NativeLibraryError]
+  @doc "Makes machine code callable. This is what an `asm` form compiles to: `code` is the hex digits of its bytes for `cpu`, or nil when the form has none for this machine, which raises NativeLibraryError. Write `asm` rather than calling this."
+  @see ["book/native/writing_assembly"]
+  @for "gene/ffi/machine_code"
+  nil)
+
 (fn open [path : Str]
   ^errors [NativeLibraryError]
   @doc "Loads the shared library at a path and returns it, for `$ffi/bind`."

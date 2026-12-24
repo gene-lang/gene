@@ -4,6 +4,7 @@ import std/[algorithm, monotimes, os, sets, strutils, tables]
 import ./[clause_syntax, digest, equality, execution_limits, gir, import_spec, printer,
           reader, types]
 import ./error_analysis
+import ./assembler
 export gir.MacroDef, gir.MacroDefault, gir.MacroParam, gir.MacroNamedParam
 
 type
@@ -334,7 +335,7 @@ const CoreSpecialFormNames* = [
   "env", "eval", "import", "mod", "match", "while", "loop", "repeat",
   "for", "map_for", "break", "continue", "yield", "return", "try", "scope",
   "supervisor", "spawn", "await", "fail", "panic", "type", "alias", "enum",
-  "protocol", "impl", "derive", "import_impl", "web_module"
+  "protocol", "impl", "derive", "import_impl", "web_module", "asm"
 ]
 
 proc emit(c: var Compiler, op: OpCode, intArg = 0, name = "",
@@ -651,7 +652,7 @@ proc normalizedMacroTree(c: Compiler, value: Value): Value =
   if normalized.bits != value.bits: return c.normalizedMacroTree(normalized)
   if value.kind != vkNode or ownsResultBindings(value) or
       (value.head.kind == vkSymbol and value.head.symVal in
-        ["quote", "quasiquote", "fn", "macro", "scope"]):
+        ["quote", "quasiquote", "fn", "asm", "macro", "scope"]):
     return value
   var body: seq[Value]
   var changed = false
@@ -976,6 +977,7 @@ proc emitConst(c: var Compiler, value: Value) =
   discard c.emit(opPushConst, c.chunk.addConst(value))
 
 proc compileFn(c: var Compiler, node: Value, inferredName = "")
+proc compileAsm(c: var Compiler, node: Value, inferredName = "")
 
 proc emitJump(c: var Compiler, op: OpCode): int =
   c.emit(op, -1)
@@ -1330,7 +1332,7 @@ proc collectParameterAliases(c: var Compiler, forms: openArray[Value], first = 0
     let form = forms[i]
     if form.kind == vkNode and form.body.len > 0 and form.body[0].kind == vkSymbol and
         form.head.kind == vkSymbol and form.head.symVal in
-          ["alias", "type", "enum", "protocol", "fn", "let", "var", "const"]:
+          ["alias", "type", "enum", "protocol", "fn", "asm", "let", "var", "const"]:
       c.parameterAliases.del(form.body[0].symVal)
   for i in first ..< forms.len:
     let form = forms[i]
@@ -3425,6 +3427,7 @@ proc expandMacroTree(c: var Compiler, unit: SourceUnit, value: Value,
         else: body.add cleanup.expandMacroTree(unit, value.body[i], loc, locs, provenance)
         inc i
       return newNode(value.head, value.props, body, value.meta, value.nodeImmutable)
+    if value.head.isSymbol("asm"): return value  # instructions are not calls
     if value.head.isSymbol("fn") or value.head.isSymbol("message") or
         value.head.isSymbol("ctor") or value.head.isSymbol("derive"):
       var parameterIndex = 0
@@ -5403,6 +5406,10 @@ proc compileVar(c: var Compiler, node: Value, immutable = false) =
     if body[0].kind == vkSymbol and body[valueIndex].kind == vkNode and
         body[valueIndex].head.isSymbol("fn"):
       compileFn(c, body[valueIndex], inferredName = body[0].symVal)
+    elif body[0].kind == vkSymbol and body[valueIndex].kind == vkNode and
+        body[valueIndex].head.isSymbol("asm") and
+        not body[valueIndex].props.hasKey("private"):
+      compileAsm(c, body[valueIndex], inferredName = body[0].symVal)
     else:
       compileExpr(c, body[valueIndex])
   else:
@@ -6436,7 +6443,7 @@ proc collectDeclaredUnitNames(c: Compiler, form: Value,
   if form.kind != vkNode or form.head.kind != vkSymbol:
     return
   case form.head.symVal
-  of "var", "let", "const", "fn", "macro", "type", "enum", "protocol",
+  of "var", "let", "const", "fn", "asm", "macro", "type", "enum", "protocol",
      "ns", "alias", "web_module":
     let name = form.declaredName
     if name.len > 0:
@@ -6460,7 +6467,7 @@ proc collectRuntimeDeclaredUnitNames(c: Compiler, form: Value,
   if form.kind != vkNode or form.head.kind != vkSymbol:
     return
   case form.head.symVal
-  of "var", "let", "const", "fn", "type", "enum", "protocol", "ns",
+  of "var", "let", "const", "fn", "asm", "type", "enum", "protocol", "ns",
      "alias", "web_module":
     let name = form.declaredName
     if name.len > 0:
@@ -10551,6 +10558,86 @@ proc compileModuleRefGet(c: var Compiler, node: Value, structural: bool) =
                    opRefGetStructural else: opRefGet,
                  name = name)
 
+proc compileAsm(c: var Compiler, node: Value, inferredName: string) =
+  ## `(asm f [a : I64] : I64 ^arm64 [...] ^x86_64 [...] ^else g)`. Every
+  ## section is assembled, so a mistake in one shows on any machine; the bytes
+  ## for this one become an `ffi/machine_code` call. `^else [...]` is a body
+  ## instead of a function. Code without access to
+  ## `ffi` therefore cannot run asm either.
+  let body = node.body
+  var name = inferredName
+  var at = 0
+  if body.len > 0 and body[0].kind == vkSymbol:
+    name = body[0].symVal
+    at = 1
+  if at >= body.len or body[at].kind != vkList:
+    raise newException(GeneError,
+      "asm requires a parameter list, as in (asm add [a : I64] : I64 ...)")
+  if at + 2 >= body.len or not body[at + 1].isSymbol(":"):
+    raise newException(GeneError,
+      "asm requires a result type after its parameters, as in : I64")
+  if body.len > at + 3:
+    raise newException(GeneError,
+      "asm takes its instructions by CPU, as in ^arm64 [...]")
+  var fallback = NIL
+  var hasFallback, hasSection = false
+  for key, value in node.props:
+    case key
+    of "else":
+      fallback = value
+      hasFallback = true
+    of "private":
+      if at == 0:
+        raise newException(GeneError, "^private declaration requires a name")
+    else:
+      if key notin AsmCpus:
+        raise newException(GeneError, "asm does not know ^" & key &
+          "; it takes ^" & AsmCpus.join(", ^") & " and ^else")
+      hasSection = true
+  if not hasSection:
+    raise newException(GeneError,
+      "asm requires a section for a CPU: ^" & AsmCpus.join(" or ^"))
+  var code = NIL
+  let savedLoc = c.currentLoc
+  try:
+    let params = parseAsmParams(body[at])
+    discard parseAsmType(body[at + 2], "asm result", isResult = true)
+    for cpu in AsmCpus:
+      if not node.props.hasKey(cpu): continue
+      let bytes = assembleFor(cpu, node.props[cpu], params)
+      if cpu == asmHostCpu:
+        var hex = newStringOfCap(bytes.len * 2)
+        for b in bytes: hex.add b.toHex
+        code = newStr(hex)
+  except AsmError as error:
+    if error.form.kind != vkNil:
+      c.currentLoc = c.sourceLocFor(error.form)
+      raise newException(GeneError, error.msg & "\n  in " & error.form.print())
+    raise newException(GeneError, error.msg)
+  c.currentLoc = savedLoc
+  if hasFallback and fallback.kind == vkList:
+    # A body, for a function of the same signature.
+    if fallback.listItems.len == 0:
+      raise newException(GeneError, "asm ^else needs an expression in its body")
+    fallback = newNode(newSym("fn"),
+      body = @[body[at], body[at + 1], body[at + 2]] & fallback.listItems)
+    if c.sourceLocs != nil: c.sourceLocs[][fallback.bits] = savedLoc
+  let primitive = newNode(newSym("path"),
+    body = @[newSym("gene"), newSym("ffi"), newSym("machine_code")])
+  proc quoted(value: Value): Value = newNode(newSym("quote"), body = @[value])
+  var value =
+    if code.kind == vkNil and hasFallback: fallback
+    else:
+      newNode(primitive, body = @[newStr(name), newStr(asmHostCpu), code,
+                                  quoted(body[at]), quoted(body[at + 2])])
+  if code.kind != vkNil and hasFallback:
+    # Evaluated though unused, so that a misspelled name shows on every machine.
+    compileExpr(c, fallback)
+    discard c.emit(opPop)
+  if at == 1:
+    compileVar(c, newNode(newSym("let"), body = @[body[0], value]), immutable = true)
+  else: compileExpr(c, value)
+
 proc compileJitForm(c: var Compiler, node: Value) =
   ## `($jit e)` is `e`. The instruction ahead of its code lets the VM run that
   ## code as machine code; it is not in tail position, since it ends here.
@@ -10619,6 +10706,8 @@ proc ownsResultBindings(value: Value): bool =
         return value.body.len > 1 and
           value.body[0].kind in {vkSymbol, vkNode} and
           value.body[1].kind == vkList
+      of "asm":
+        return value.body.len > 0 and value.body[0].kind == vkSymbol
       of "if", "if_not", "if_present", "for", "map_for", "while", "loop",
          "repeat", "match", "try":
         return false # headers and bodies own their declarations
@@ -10663,7 +10752,7 @@ proc resultCanUseFrameSlots(c: Compiler, value: Value): bool =
       # A skipped short-circuit operand must never observe a previous
       # iteration's slot. Use a fresh environment for conditional declarations.
       if head in ["&&", "||", "??"] and ownsResultBindings(value): return false
-      if head in ["fn", "macro", "type", "protocol", "enum", "alias", "ns",
+      if head in ["fn", "asm", "macro", "type", "protocol", "enum", "alias", "ns",
           "impl", "import", "import_impl", "env", "eval", "try", "match",
           "for", "map_for", "scope", "supervisor", "spawn", "await", "yield"] or
           head.endsWith("!") or (c.hasMacros and c.macros.hasKey(head)):
@@ -10789,11 +10878,11 @@ proc compileNode(c: var Compiler, node: Value, allowModDecl: bool,
         "alias such as [" & name & " : other_name]")
   if node.props.hasKey("private"):
     if h.kind != vkSymbol or h.symVal notin
-        ["var", "let", "const", "fn", "macro", "type", "alias", "enum",
+        ["var", "let", "const", "fn", "asm", "macro", "type", "alias", "enum",
          "protocol", "ns", "web_module"]:
       raise newException(GeneError,
         "^private is only valid on a named declaration " &
-        "(let, var, const, fn, macro, type, alias, enum, protocol, ns, " &
+        "(let, var, const, fn, asm, macro, type, alias, enum, protocol, ns, " &
         "web_module)")
     if node.declarationIsPrivate:
       if node.bits notin c.staticTopLevelImpls:
@@ -10904,6 +10993,9 @@ proc compileNode(c: var Compiler, node: Value, allowModDecl: bool,
     of "fn!":
       raise newException(GeneError,
         "fn! was removed; define a named fexpr with fn: (fn name! [syntax...] body...)")
+    of "asm":
+      compileAsm(c, node)
+      return
     of "macro":
       compileMacro(c, node)
       return

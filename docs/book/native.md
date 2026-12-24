@@ -1,7 +1,7 @@
 # Native code, builds, and deployment
 
-This chapter builds and installs applications, calls C libraries, and runs
-code you do not trust.
+This chapter builds and installs applications, calls C libraries, writes
+functions in assembly, and runs code you do not trust.
 
 ## Building a package
 
@@ -131,6 +131,118 @@ To read the changed values, pack `octets` again and unpack the result as
 `F32`. The original `samples` and `raw` stay unchanged. The pointer expires
 when the native call returns. Copy any data needed by a later GPU operation
 into storage the native library owns before returning.
+
+## Writing assembly
+
+`asm` defines a function in machine instructions, with a list of them for
+each CPU:
+
+```gene runnable
+(asm add [a : I64, b : I64] : I64
+  ^arm64 [
+    (add x0 a b)
+    (ret)
+  ]
+  ^x86_64 [
+    (lea rax [a + b])
+    (ret)
+  ]
+)
+(add 1 2)
+# 3
+```
+
+It reads like `fn`, and the name is optional: `(let add (asm [a : I64] …))`.
+It suits a loop over a large buffer, or an instruction Gene has no function
+for. Ordinary code gains nothing from it, because each call still has to check
+and convert its arguments.
+
+- A parameter's name stands for the register it arrives in: `x0` to `x5` and
+  `d0` to `d7` on `arm64`, `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` and `xmm0` to
+  `xmm7` on `x86_64`. An `F32` on `arm64` is an `s` register. The result leaves
+  in `x0` or `d0`, or in `rax` or `xmm0`.
+- Types are required: `I8` to `I64`, `U8` to `U64`, `F32`, `F64`, `Bool`, a
+  `(Buffer T)` of the numeric ones as a parameter, and `Nil` as a result. Up
+  to six integers and buffers and eight floats fit.
+- A `Buffer` arrives as the address of its first element. It is lent, not
+  copied, so what the code writes is there afterwards.
+- Every list is checked when the form compiles, so a mistake in the `x86_64`
+  one also shows on an Arm machine. Only the one for this machine is kept.
+- `^else` holds Gene code for any other CPU: a list is the body of a function
+  with the same parameters and result, and anything else is an expression that
+  gives the function, such as its name. Without `^else`, defining the function
+  there raises `NativeLibraryError`.
+
+This adds up the products of two buffers, four numbers at a time. `n` is a
+multiple of 4, and at least 4:
+
+```gene
+(asm dot [xs : (Buffer F32), ys : (Buffer F32), n : I64] : F32
+  ^arm64 [
+    (movi v0.4s 0)
+    (label loop)
+    (ldr q1 (post xs 16))
+    (ldr q2 (post ys 16))
+    (fmla v0.4s v1.4s v2.4s)
+    (subs n n 4)
+    (b.gt loop)
+    (faddp v0.4s v0.4s v0.4s)
+    (faddp s0 v0.2s)
+    (ret)
+  ]
+  ^else [
+    (var sum 0.0)
+    (for i in ($range 0 n)
+      (set sum (+ sum (* (xs .get i) (ys .get i)))))
+    sum
+  ]
+)
+```
+
+Operands come in the order of the CPU's own manual, destination first, and
+without commas or `#`:
+
+| Meaning | Written as |
+| --- | --- |
+| Label, and a jump to it | `(label loop)`, `(b.gt loop)`, `(jg loop)` |
+| Address on `arm64` | `[x1]`, `[x1 8]`, `[x1 x2 lsl 3]` |
+| Address, then a step; a step, then the address | `(post x1 16)`, `(pre x1 -16)` |
+| One lane of a vector | `(lane v0.s 1)` |
+| Address on `x86_64` | `[rdi + rcx * 8 - 16]`, or `[table]` for a label |
+| Address of a given size | `(byte [rdi])`, `(word …)`, `(dword …)`, `(qword …)` |
+| Data | `(word 7 42)` on `arm64`; `(byte …)` to `(qword …)` on `x86_64` |
+
+`asm` knows the instructions every CPU of its kind has: integer, floating
+point, and 128-bit vectors (NEON and SSE2). Write a newer one, such as AVX, as
+data, after checking that the CPU has it.
+
+A list is part of the source, not a value. To build one, write a macro that
+returns the whole form:
+
+```gene runnable
+(macro times [count]
+  (let steps [])
+  (for i in ($range 0 count)
+    (steps .push `(add x9 x9 n)))
+  `(asm [n : I64] : I64
+    ^arm64 [(mov x9 0) %steps... (mov x0 x9) (ret)]
+    ^x86_64 [(imul rax n %count) (ret)]))
+(let seven_times (times 7))
+(seven_times 6)
+# 42
+```
+
+> **Watch out:** nothing checks what the instructions do. A wrong address can
+> crash the process or damage its memory, and so can returning without
+> restoring a register the caller owns: `x19` to `x29`, `sp` and `d8` to `d15`,
+> or `rbx`, `rbp`, `rsp` and `r12` to `r15`. A buffer's length is not passed,
+> so pass it yourself.
+
+> **Watch out:** writing the same CPU twice in one form is not an error. The
+> last list is used.
+
+Code loaded without the `ffi` namespace cannot define `asm` functions, and the
+web profile has none.
 
 ## Running code you do not trust
 

@@ -99,6 +99,9 @@
   {^for "gene/Bool"
    ^doc "The type of `true` and `false`."
    ^see ["book/overview/a_first_program" "book/types/inheritance"]}
+  {^for "gene/Buffer"
+   ^doc "A mutable sequence of a fixed length and one element type, such as `(Buffer F32)`; `$buffer` makes one, and numeric elements are packed."
+   ^see ["book/native/exchanging_numeric_buffers" "book/native/writing_assembly"]}
   {^for "gene/ContractViolation"
    ^doc "The Fault raised when a function raises an error its `^errors` row does not cover; the original error is its cause."
    ^see ["book/errors/declaring_errors"]}
@@ -114,6 +117,9 @@
   {^for "gene/Int"
    ^doc "An integer of arbitrary precision."
    ^see ["book/values/numbers" "book/names/bindings"]}
+  {^for "gene/NativeLibraryError"
+   ^doc "The Error raised when native code is not available: a library or symbol that cannot be loaded, or an `asm` function with no code for this CPU."
+   ^see ["book/native/calling_c_libraries" "book/native/writing_assembly"]}
   {^for "gene/Nil"
    ^doc "The type of `nil`, the only absent value."
    ^see ["book/web/browser_code_in_a_server"]}

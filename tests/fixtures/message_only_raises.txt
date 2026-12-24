@@ -6,7 +6,7 @@
 # 1	src/gene/aot_checked.nim
 # 1	src/gene/callable_reflection.nim
 # 1	src/gene/clause_syntax.nim
-# 415	src/gene/compiler.nim
+# 424	src/gene/compiler.nim
 # 11	src/gene/error_runtime.nim
 # 22	src/gene/events.nim
 # 1	src/gene/execution_limits.nim
@@ -30,7 +30,7 @@
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
-# 833	src/gene/vm.nim
+# 838	src/gene/vm.nim
 # 4	src/gene_wasi.nim
 #
 src/gene.nim	--package-root is not a directory: 
@@ -80,6 +80,8 @@ src/gene/compiler.nim	<expr context & " return type " & label & " requires ^rele
 src/gene/compiler.nim	<expr context & " return type has unsupported C wrapper type " & l>
 src/gene/compiler.nim	<expr context & " return type is missing")>
 src/gene/compiler.nim	<expr context & " return type must follow `:`")>
+src/gene/compiler.nim	<expr error.msg & "\n  in " & error.form.print())>
+src/gene/compiler.nim	<expr error.msg)>
 src/gene/compiler.nim	<expr form & " requires a name or pattern")>
 src/gene/compiler.nim	<expr if allowOffsets:>
 src/gene/compiler.nim	<expr kind & " '" & name & "' must start uppercase; lowercase name>
@@ -102,6 +104,7 @@ src/gene/compiler.nim	^native_entry requires a named typed_native function
 src/gene/compiler.nim	^override belongs on the impl, not on a protocol message
 src/gene/compiler.nim	^override requires a literal Bool
 src/gene/compiler.nim	^private declaration requires a name
+src/gene/compiler.nim	^private declaration requires a name
 src/gene/compiler.nim	^private declarations must be unconditional module/namespace forms
 src/gene/compiler.nim	^private is only valid on a named declaration 
 src/gene/compiler.nim	^private must be Bool
@@ -121,6 +124,12 @@ src/gene/compiler.nim	an optional dot descriptor guards a message send; Paths ar
 src/gene/compiler.nim	an optional dot descriptor guards a message send; Paths are 
 src/gene/compiler.nim	an optional dot send short-circuits an absent receiver, but super 
 src/gene/compiler.nim	an optional dot send short-circuits an absent receiver, but super 
+src/gene/compiler.nim	asm ^else needs an expression in its body
+src/gene/compiler.nim	asm does not know ^
+src/gene/compiler.nim	asm requires a parameter list, as in (asm add [a : I64] : I64 ...)
+src/gene/compiler.nim	asm requires a result type after its parameters, as in : I64
+src/gene/compiler.nim	asm requires a section for a CPU: ^
+src/gene/compiler.nim	asm takes its instructions by CPU, as in ^arm64 [...]
 src/gene/compiler.nim	await expects one Task
 src/gene/compiler.nim	backed enum variant '
 src/gene/compiler.nim	bare wildcard import requires module-loader compilation: 
@@ -1689,6 +1698,7 @@ src/gene/vm.nim	ambiguous message '
 src/gene/vm.nim	ambiguous message '
 src/gene/vm.nim	ambiguous message name '
 src/gene/vm.nim	applying message '
+src/gene/vm.nim	asm function '
 src/gene/vm.nim	assoc cannot update index 
 src/gene/vm.nim	assoc_in expects 3 arguments, got 
 src/gene/vm.nim	await cannot suspend inside a native callback; 
@@ -1808,6 +1818,10 @@ src/gene/vm.nim	ffi/bind parameter types must be a list
 src/gene/vm.nim	ffi/bind release symbol is only valid for C/OwnedPtr results
 src/gene/vm.nim	ffi/bind release symbol must not be empty
 src/gene/vm.nim	ffi/bind symbol must not be empty
+src/gene/vm.nim	ffi/machine_code code must not be empty
+src/gene/vm.nim	ffi/machine_code expects 5 arguments, got 
+src/gene/vm.nim	ffi/machine_code parameters must be a list
+src/gene/vm.nim	ffi/machine_code: 
 src/gene/vm.nim	ffi/open expects 1 argument, got 
 src/gene/vm.nim	filter expects 1 or 2 arguments, got 
 src/gene/vm.nim	for cannot iterate a Map; use (map_for [key value] in …)

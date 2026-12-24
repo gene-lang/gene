@@ -127,7 +127,7 @@
       "patterns": [
         {
           "name": "keyword.control.gene",
-          "match": "(?:(?<=\\()|(?<=#@))\\s*(fn|var|set|do|if_not|if_present|if|elif|else|match|when|while|loop|repeat|for|in|break|continue|macro|type|enum|ctor|protocol|impl|derive|message|try|catch|ensure|fail|panic|quote|quasiquote|env|eval|mod|ns|import|yield|scope|supervisor|spawn|await|return)(?![^\\s()\\[\\]{},;\"#])"
+          "match": "(?:(?<=\\()|(?<=#@))\\s*(fn|asm|var|set|do|if_not|if_present|if|elif|else|match|when|while|loop|repeat|for|in|break|continue|macro|type|enum|ctor|protocol|impl|derive|message|try|catch|ensure|fail|panic|quote|quasiquote|env|eval|mod|ns|import|yield|scope|supervisor|spawn|await|return)(?![^\\s()\\[\\]{},;\"#])"
         },
         {
           "comment": "Clause markers written flat inside their form: (if c a elif d b else e), (match v when p r), (try x catch E y ensure z), (for x in xs ...).",

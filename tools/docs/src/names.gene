@@ -257,7 +257,7 @@
               (let args ($body value))
               (if (< idx ($size args))
                 (add_binder (args .get idx) locals))))
-          (if (|| (== h "fn") (== h "macro"))
+          (if (|| (== h "fn") (== h "asm") (== h "macro"))
             (let body ($body value))
             (if (> ($size body) 0)
               (if (not ($leaf? (body .get 0)))

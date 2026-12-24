@@ -585,7 +585,8 @@ proc printBody(v: Value): string =
     else:
       "(ffi-library)"
   of vkFfiCallable:
-    "(ffi-callable " & v.ffiCallableName & ")"
+    (if v.ffiCallableMachine != nil: "(asm " else: "(ffi-callable ") &
+      (if v.ffiCallableName.len > 0: v.ffiCallableName else: "_") & ")"
   of vkLogger:
     "(logger " & escapeStr(v.loggerName) & ")"
   of vkEventBus:

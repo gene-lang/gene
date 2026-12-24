@@ -243,7 +243,7 @@ proc declarationPrefixCount(head: string, body: openArray[Value]): int =
     if body.len == 0 or body[0].kind != vkSymbol:
       return 0
     if body.len >= 3 and body[1].isSym(":"): 3 else: 1
-  of "fn", "macro", "message", "ctor":
+  of "fn", "asm", "macro", "message", "ctor":
     var n = 0
     if head != "ctor" and n < body.len and body[n].kind == vkSymbol: inc n
     if n < body.len and body[n].kind == vkList: inc n
@@ -269,7 +269,7 @@ proc headerBodyCount(head: string, body: openArray[Value]): int =
     if body.len >= 3 and body[1].isSym("for"): 3 else: 1
   of "do", "try", "loop", "supervisor":
     0
-  of "fn", "macro", "message", "ctor", "mod", "ns", "type",
+  of "fn", "asm", "macro", "message", "ctor", "mod", "ns", "type",
      "enum", "protocol":
     declarationPrefixCount(head, body)
   else:
@@ -316,7 +316,7 @@ proc paramListIndex(v: Value): int =
     return -1
   if v.head.kind == vkSymbol:
     case v.head.symVal
-    of "fn":
+    of "fn", "asm":
       if v.body.len >= 2 and v.body[0].kind == vkSymbol and v.body[1].kind == vkList:
         return 1
       if v.body.len >= 1 and v.body[0].kind == vkList:
@@ -799,9 +799,30 @@ proc breakFlatMatch(v: Value, indent: int, clauses: MatchClauses): string =
       sb.add "\n" & bodyPad & fmtValue(form, indent + 4)
   sb & ")"
 
+proc breakAsm(v: Value, indent: int): string =
+  ## One instruction to a line, with each section's brackets around them.
+  let pad = repeat(' ', indent + 2)
+  result = "(asm"
+  let paramIdx = paramListIndex(v)
+  for i, item in v.body:
+    result.add " " & (if i == paramIdx: formatParamList(item) else: oneLine(item))
+  addProps(result, v.meta, "@")
+  for key, value in v.props:
+    result.add "\n" & pad
+    if value.kind == vkList and not value.listImmutable:
+      result.add "^" & propKeyText(key) & " ["
+      for item in value.listItems: result.add "\n" & pad & "  " & fmtValue(item, indent + 4)
+      result.add "\n" & pad & "]"
+    elif value.kind == vkBool:
+      result.add (if value.boolVal: "^^" else: "^!") & propKeyText(key)
+    else: result.add "^" & propKeyText(key) & " " & fmtValue(value, indent + 2)
+  result.add "\n" & repeat(' ', indent) & ")"
+
 proc breakNode(v: Value, indent: int): string =
   if v.head.kind == vkSymbol:
     case v.head.symVal
+    of "asm":
+      if not v.nodeImmutable: return breakAsm(v, indent)
     of "import":
       if not v.nodeImmutable: return renderImport(v, indent, true)
     of "if":

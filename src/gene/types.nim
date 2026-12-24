@@ -1229,7 +1229,11 @@ type
     close: FfiLibraryCloseProc
     nativeBorrows: int
 
+  MachineCodeSlot* {.acyclic.} = ref object of RootObj
+    ## The code of an `asm` function (`assembler.MachineCode`), opaque here.
+
   FfiCallableData = ref object of GeneObjectData
+    machine: MachineCodeSlot   ## of an `asm` function, which has no library
     name: string
     symbol: string
     address: pointer
@@ -6549,6 +6553,10 @@ proc ffiCallableData(v: Value): FfiCallableData =
 proc ffiCallableName*(v: Value): lent string =
   ffiCallableData(v).name
 
+proc ffiCallableMachine*(v: Value): lent MachineCodeSlot =
+  ## nil unless `v` is an `asm` function.
+  ffiCallableData(v).machine
+
 proc ffiCallableSymbol*(v: Value): lent string =
   ffiCallableData(v).symbol
 
@@ -8098,6 +8106,15 @@ proc bufferStorageBytes*(v: Value): int =
   let data {.cursor.} = bufferView(v)
   if data.storage == bskValues: data.items.len * sizeof(Value)
   else: data.packed.len
+
+proc bufferPackedAddress*(v: Value): pointer =
+  ## Where packed elements start, for native code that borrows them while the
+  ## caller holds `v`; nil for an empty buffer.
+  checkBuffer(v)
+  let data {.cursor.} = bufferView(v)
+  if data.storage == bskValues:
+    raise newException(FieldDefect, "buffer storage is not packed")
+  if data.packed.len != 0: result = addr data.packed[0]
 
 proc copyPackedBytesOut*[T: byte | char](v: Value, dst: var openArray[T]) =
   checkBuffer(v)
@@ -11201,6 +11218,12 @@ proc newFfiCallable*(name, symbol: string, address: pointer, library: Value,
                             returnType: returnType,
                             releaseName: releaseName,
                             releaseAddress: releaseAddress))
+
+proc newMachineCallable*(name: string, machine: MachineCodeSlot,
+                         paramTypes: seq[Value], returnType: Value): Value =
+  boxObject(FfiCallableData(objKind: okFfiCallable, name: name,
+                            machine: machine, library: NIL,
+                            paramTypes: paramTypes, returnType: returnType))
 
 proc classifyNativeFastKind*(name: string): NativeFastKind =
   case name

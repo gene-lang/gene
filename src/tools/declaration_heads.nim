@@ -57,6 +57,8 @@ const declarationTable* = [
   # Callables.
   DeclHeadInfo(head: "fn", class: dhcDeclaration, kind: dkFn,
     name: dnkFirst, callable: true, symbol: true, exportable: true),
+  DeclHeadInfo(head: "asm", class: dhcDeclaration, kind: dkFn,
+    name: dnkFirst, callable: true, symbol: true, exportable: true),
   DeclHeadInfo(head: "macro", class: dhcDeclaration, kind: dkMacro,
     name: dnkFirst, callable: true, symbol: true, exportable: true),
   DeclHeadInfo(head: "message", class: dhcDeclaration, kind: dkMessage,
