@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ctypes as C
 import io
-import json
 import os
 import pathlib
 import platform
@@ -19,6 +18,7 @@ import time
 import unittest
 import zipfile
 
+from native_sdk import native_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ZIP = ROOT / "src/genex/archive/native/zip.c"
@@ -29,14 +29,7 @@ class ZipValidatorTests(unittest.TestCase):
         if platform.system() not in {"Darwin", "Linux"} or not all(
             shutil.which(tool) for tool in ("cc", "pkg-config")):
             self.skipTest("native C compiler or pkg-config is unavailable")
-        env = dict(os.environ)
-        if platform.system() == "Darwin":
-            sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                              "cli-toolchain.lock.json").read_text())[
-                                  "macosx-arm64"]["sdk_root"]
-            if not pathlib.Path(sdk).is_dir():
-                self.skipTest("pinned macOS SDK is unavailable")
-            env["SDKROOT"] = sdk
+        env = native_environment("cc")
         unicode_flags = subprocess.run(
             ["pkg-config", "--cflags", "--libs", "libutf8proc"],
             env=env, capture_output=True, text=True, check=False)

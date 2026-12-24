@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ctypes as C
-import json
 import os
 import pathlib
 import platform
@@ -14,6 +13,7 @@ import tempfile
 import unittest
 import zlib
 
+from native_sdk import native_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CODEC = ROOT / "src/genex/archive/native/codec.c"
@@ -24,14 +24,7 @@ class ArchiveCodecTests(unittest.TestCase):
     def test_binary_streams_flush_finish_and_crc(self) -> None:
         if platform.system() not in {"Darwin", "Linux"} or not shutil.which("cc"):
             self.skipTest("native C compiler is unavailable")
-        build_env = dict(os.environ)
-        if platform.system() == "Darwin":
-            sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                              "cli-toolchain.lock.json").read_text())[
-                                  "macosx-arm64"]["sdk_root"]
-            if not pathlib.Path(sdk).is_dir():
-                self.skipTest("pinned macOS SDK is unavailable")
-            build_env["SDKROOT"] = sdk
+        build_env = native_environment("cc")
         with tempfile.TemporaryDirectory(prefix="gene-archive-codec-") as tmp:
             library_path = pathlib.Path(tmp) / (
                 "libcodec.dylib" if platform.system() == "Darwin" else

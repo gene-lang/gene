@@ -1,4 +1,4 @@
-import gene/[compiler, native_api, native_managed, types, vm]
+import gene/[c_sdk, compiler, native_api, native_managed, types, vm]
 import std/[dynlib, os, osproc, strtabs, streams, strutils, unittest]
 
 type
@@ -38,11 +38,9 @@ proc buildFixture(): string =
              "tests/fixtures/native_callback_abi_fixture.c", "-o", result]
   when defined(geneNativeAsan): args.add "-fsanitize=address"
   when defined(geneNativeTsan): args.add "-fsanitize=thread"
+  ensureCompatibleMacSdk(compiler)       # when the default cannot link
   let environment = newStringTable(modeCaseSensitive)
   for key, value in envPairs(): environment[key] = value
-  when defined(macosx):
-    let sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
-    if dirExists(sdk): environment["SDKROOT"] = sdk
   let process = startProcess(compiler, getCurrentDir(), args,
                              env = environment,
                              options = {poStdErrToStdOut})

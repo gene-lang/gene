@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 
+from native_sdk import native_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TLS = ROOT / "src/genex/tls"
@@ -34,14 +35,7 @@ class GenexTlsPackageTests(unittest.TestCase):
         if not all(shutil.which(tool) for tool in
                    ("nim", "cc", "pkg-config", "openssl")):
             self.skipTest("Nim, C compiler, pkg-config, or openssl is unavailable")
-        env = dict(os.environ)
-        if platform.system() == "Darwin":
-            sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                              "cli-toolchain.lock.json").read_text())[
-                                  "macosx-arm64"]["sdk_root"]
-            if not pathlib.Path(sdk).is_dir():
-                self.skipTest("pinned macOS SDK is unavailable")
-            env["SDKROOT"] = sdk
+        env = native_environment("cc")
         version = invoke(["pkg-config", "--modversion", "openssl"], env)
         if version.returncode or int(version.stdout.split(".")[0]) < 3:
             self.skipTest("OpenSSL 3 pkg-config metadata is unavailable")

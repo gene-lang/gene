@@ -15,6 +15,7 @@ tests/*
 !tests/test_owned_http_client.py
 !tests/test_genex_package.py
 !tests/test_genex_native_module.py
+!tests/native_sdk.py
 !tests/test_genex_toolchain.py
 !tests/test_genex_libuv_timer.py
 !tests/test_genex_tzdb.py

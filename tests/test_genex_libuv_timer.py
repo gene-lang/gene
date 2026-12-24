@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 
+from native_sdk import native_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TIMER = ROOT / "src/genex/libuv_timer"
@@ -34,14 +35,7 @@ class GenexLibuvTimerTests(unittest.TestCase):
             self.skipTest("native timer target is not supported")
         if not all(shutil.which(tool) for tool in ("nim", "cc", "pkg-config")):
             self.skipTest("Nim, C compiler, or pkg-config is unavailable")
-        env = dict(os.environ)
-        if target == "arm64-macosx":
-            sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                              "cli-toolchain.lock.json").read_text())[
-                                  "macosx-arm64"]["sdk_root"]
-            if not pathlib.Path(sdk).is_dir():
-                self.skipTest("pinned macOS SDK is unavailable")
-            env["SDKROOT"] = sdk
+        env = native_environment("cc")
         version = invoke(["pkg-config", "--modversion", "libuv"], env)
         if version.returncode or not version.stdout.strip().startswith("1.52."):
             self.skipTest("pinned libuv 1.52.x is unavailable")

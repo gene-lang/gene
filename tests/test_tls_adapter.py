@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ctypes as C
-import json
 import os
 import pathlib
 import platform
@@ -20,6 +19,7 @@ import threading
 import time
 import unittest
 
+from native_sdk import native_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TLS = ROOT / "src/genex/tls/native/tls.c"
@@ -33,14 +33,7 @@ class TlsAdapterTests(unittest.TestCase):
         if not all(shutil.which(tool) for tool in
                    ("cc", "pkg-config", "openssl")):
             self.skipTest("C compiler, pkg-config, or openssl is unavailable")
-        env = dict(os.environ)
-        if platform.system() == "Darwin":
-            sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                              "cli-toolchain.lock.json").read_text())[
-                                  "macosx-arm64"]["sdk_root"]
-            if not pathlib.Path(sdk).is_dir():
-                self.skipTest("pinned macOS SDK is unavailable")
-            env["SDKROOT"] = sdk
+        env = native_environment("cc")
         flags = subprocess.run(["pkg-config", "--cflags", "--libs", "openssl"],
                                env=env, capture_output=True, text=True,
                                check=False)

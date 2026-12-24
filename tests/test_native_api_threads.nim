@@ -1,5 +1,5 @@
 import gene/ext/logging
-import gene/[compiler, gir, native_api, native_managed, printer, types, vm]
+import gene/[c_sdk, compiler, gir, native_api, native_managed, printer, types, vm]
 # native_managed installs the owned ingress adapter exercised below.
 import std/[atomics, dynlib, monotimes, os, osproc, strtabs, streams,
             strutils, tables, times]
@@ -50,11 +50,9 @@ proc buildIngressFixture(): string =
              else: @["-shared", "-fPIC"]
   args.add @["-std=c11", "-pthread", "-Isrc/gene",
     "tests/fixtures/native_ingress_fixture.c", "-o", result]
+  ensureCompatibleMacSdk(compiler)       # when the default cannot link
   let environment = newStringTable(modeCaseSensitive)
   for key, value in envPairs(): environment[key] = value
-  when defined(macosx):
-    let pinned = "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
-    if dirExists(pinned): environment["SDKROOT"] = pinned
   let process = startProcess(compiler, getCurrentDir(), args,
                              env = environment,
                              options = {poStdErrToStdOut})

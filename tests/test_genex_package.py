@@ -18,6 +18,8 @@ import threading
 import time
 import unittest
 
+from native_sdk import native_environment
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEBSOCKET = ROOT / "src/genex/websocket"
 
@@ -38,15 +40,11 @@ class GenexPackageTests(unittest.TestCase):
                   "amd64-linux")
         if platform.system() == "Linux" and platform.machine() != "x86_64":
             self.skipTest("Linux fixture currently targets x86_64")
-        build_env = dict(os.environ)
+        build_env = native_environment("cc")
         if platform.system() == "Darwin":
-            sdk_pin = json.loads((ROOT / "tests/profiles/native-app/"
-                                  "cli-toolchain.lock.json").read_text())[
-                                      "macosx-arm64"]["sdk_root"]
             curl_pc = pathlib.Path("/opt/homebrew/opt/curl/lib/pkgconfig")
-            if not pathlib.Path(sdk_pin).is_dir() or not curl_pc.is_dir():
-                self.skipTest("pinned SDK or Homebrew curl is unavailable")
-            build_env["SDKROOT"] = sdk_pin
+            if not curl_pc.is_dir():
+                self.skipTest("Homebrew curl is unavailable")
             build_env["GENE_PKG_CONFIG_PATH"] = str(curl_pc)
             pkg_config_path = str(curl_pc)
         else:

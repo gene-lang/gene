@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import unittest
 
+from native_sdk import native_environment
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE = ROOT / "tests/fixtures/native_module_pkg"
 
@@ -31,13 +33,7 @@ class NativeModulePackageTests(unittest.TestCase):
             self.skipTest("the installed GeneApi fixture is pinned to macOS arm64")
         if not all(shutil.which(tool) for tool in ("nim", "cc")):
             self.skipTest("Nim or a C compiler is unavailable")
-        env = dict(os.environ)
-        sdk = json.loads((ROOT / "tests/profiles/native-app/"
-                          "cli-toolchain.lock.json").read_text())[
-                              "macosx-arm64"]["sdk_root"]
-        if not pathlib.Path(sdk).is_dir():
-            self.skipTest("pinned macOS SDK is unavailable")
-        env["SDKROOT"] = sdk
+        env = native_environment("cc")
         lifetimes = int(os.environ.get("GENE_NATIVE_MODULE_LIFETIMES", "100"))
         atomic = os.environ.get("GENE_NATIVE_MODULE_ATOMIC") == "1"
         self.assertGreater(lifetimes, 0)
