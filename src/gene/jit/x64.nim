@@ -283,11 +283,11 @@ proc moveArgs(a: var Asm, s: FnState, args: openArray[Opnd]) =
                  OverflowAt + 8 * (ints - IntArgs.len))
         inc ints
 
-proc takeParams(a: var Asm, s: FnState) =
+proc takeParams(a: var Asm, s: FnState, params: openArray[VReg]) =
   ## The other side of `moveArgs`: registers first, which frees rax.
   for inRegisters in [true, false]:
     var ints, floats = 0
-    for r in s.fn.params:
+    for r in params:
       if s.fn.classes[r] == rcFloat:
         if floats < FloatArgs:
           if inRegisters: a.keepFloat(s, r, floats)
@@ -836,7 +836,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
   a.bindLabel(entries[index])
   a.prologue(s)
   a.bindLabel(s.bodyLabel)
-  a.takeParams(s)
+  a.takeParams(s, s.fn.params)
   for i, inst in s.fn.code:
     template label(): int = s.labelBase + int(inst.target)
     case inst.op
@@ -924,7 +924,8 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irCall:
       a.moveArgs(s, inst.args)
       a.call(entries[inst.callee])
-      if s.fn.classes[inst.dst] == rcFloat: a.keepFloat(s, inst.dst, 0)
+      if inst.dst < 0: a.takeParams(s, inst.outs)
+      elif s.fn.classes[inst.dst] == rcFloat: a.keepFloat(s, inst.dst, 0)
       else: a.keepInt(s, inst.dst, RAX)
     of irTailCall:
       a.moveArgs(s, inst.args)
@@ -934,7 +935,8 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.epilogue(s)
         a.jump(entries[inst.callee])
     of irRet:
-      if s.fn.ret == jkFloat: a.floatTo(s, inst.a, 0)
+      if s.fn.ret in newKinds: a.moveArgs(s, inst.args)
+      elif s.fn.ret == jkFloat: a.floatTo(s, inst.a, 0)
       else: a.intTo(s, inst.a, RAX)
       a.epilogue(s)
       a.put 0xC3
@@ -969,8 +971,19 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel, fullLabel: 
           a.save(RAX, ContextReg, OverflowAt + 8 * (ints - IntArgs.len))
         inc ints
   a.call(firstLabel)
-  a.load(RCX, ContextReg, InputsAt)
-  if first.ret == jkFloat: a.fsave(0, RCX, 0) else: a.save(RAX, RCX, 0)
+  if first.ret in newKinds:
+    a.load(8, ContextReg, InputsAt)
+    var ints, floats = 0
+    for i, class in first.retClasses:
+      if class == rcFloat:
+        a.fsave(floats, 8, i * 8)
+        inc floats
+      else:
+        a.save(IntArgs[ints], 8, i * 8)
+        inc ints
+  else:
+    a.load(RCX, ContextReg, InputsAt)
+    if first.ret == jkFloat: a.fsave(0, RCX, 0) else: a.save(RAX, RCX, 0)
   a.loadImm(RAX, 0)
   let leave = a.newLabel
   a.bindLabel(leave)

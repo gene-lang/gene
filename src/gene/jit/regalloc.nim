@@ -67,7 +67,9 @@ proc intervals(fn: IrFunction): seq[Interval] =
     for i in starts[b] ..< stop:
       for r in fn.code[i].uses:
         if not kill[b].has(r): gen[b].incl r
-      if fn.code[i].op in irDefs: kill[b].incl fn.code[i].dst
+      if fn.code[i].op in irDefs and fn.code[i].dst >= 0:
+        kill[b].incl fn.code[i].dst
+      for r in fn.code[i].outs: kill[b].incl r
   var changed = true
   while changed:
     changed = false
@@ -101,9 +103,14 @@ proc intervals(fn: IrFunction): seq[Interval] =
     for r in inst.uses:
       touch(r, i)
       all[r].weight += weightAt[i]
-    if inst.op in irDefs:
+    if inst.op in irDefs and inst.dst >= 0:
       touch(inst.dst, i)
       all[inst.dst].weight += weightAt[i]
+    for r in inst.outs:
+      # Written one after another: an unused one may not share with the next.
+      touch(r, i)
+      touch(r, i + 1)
+      all[r].weight += weightAt[i]
   for b in 0 ..< starts.len:
     let stop = if b + 1 < starts.len: starts[b + 1] else: n
     for r in 0 ..< fn.classes.len:

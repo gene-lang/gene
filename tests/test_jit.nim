@@ -49,7 +49,7 @@ proc agrees(source: string): bool =
 # --- Random programs ---------------------------------------------------------
 
 type
-  Kind = enum kInt, kFloat, kBool, kStr
+  Kind = enum kInt, kFloat, kBool, kStr, kInst
   Gen = object
     r: Rand
     vars: seq[tuple[name: string, kind: Kind, settable: bool]]
@@ -57,6 +57,7 @@ type
     fresh: int
     data: bool               ## functions take `d`, one of `dataForms`
     marks: bool              ## wrap some statements in `$jit`
+    insts: bool              ## make, read and pass instances of the type `I`
 
 const
   intEdges = ["0", "1", "-1", "2", "7", "4095", "4096", "-4096", "65536",
@@ -95,6 +96,7 @@ proc leaf(g: var Gen, kind: Kind): string =
   of kFloat: g.r.sample(floatEdges)
   of kBool: g.r.sample(["true", "false"])
   of kStr: g.r.sample(strEdges)
+  of kInst: "(I ^x " & g.leaf(kInt) & " ^y " & g.leaf(kFloat) & ")"
 
 proc expr(g: var Gen, kind: Kind, depth: int): string =
   if depth <= 0: return g.leaf(kind)
@@ -129,6 +131,7 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
         "(== d/s d/strs/-1)", "(!= d/s nil)"])
     of kStr:
       return g.r.sample(["d/s", "d/strs/0", "(d/strs .get -1)", "(?? d/nothing d/s)"])
+    of kInst: discard
   if g.helpers.len > 0 and g.r.rand(7) == 0:
     let helper = g.r.sample(g.helpers)
     if helper.ret == kind:
@@ -136,6 +139,14 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       for p in helper.params: result.add " " & sub(p)
       if g.data: result.add " d"
       return result & ")"
+  if g.insts and kind in {kInt, kFloat} and g.r.rand(4) == 0:
+    let field = if kind == kInt: "x" else: "y"
+    var names: seq[string]
+    for v in g.vars:
+      if v.kind == kInst: names.add v.name
+    if names.len > 0 and g.r.rand(1) == 0:
+      return g.r.sample(names) & "/" & field
+    return "(" & sub(kInst) & " ." & field & "_of)"
   if g.r.rand(6) == 0:
     return "(if " & sub(kBool) & " " & sub(kind) & " else " & sub(kind) & ")"
   case kind
@@ -155,6 +166,13 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
     "(" & g.r.sample(["+", "-", "*"]) & " " &
       (if mixed == 0: sub(kInt) else: sub(kFloat)) & " " &
       (if mixed == 1: sub(kInt) else: sub(kFloat)) & ")"
+  of kInst:
+    case g.r.rand(4)
+    of 0: "(I ^x " & sub(kInt) & " ^y " & sub(kFloat) & ")"
+    of 1: "(I ^y " & sub(kFloat) & " ^x " & sub(kInt) & ")"
+    of 2: "(" & sub(kInst) & " .plus " & sub(kInst) & ")"
+    of 3: "(pair (// " & sub(kInt) & " 4096) " & sub(kFloat) & ")"
+    else: g.leaf(kInst)
   of kStr: "(if " & sub(kBool) & " " & g.leaf(kStr) & " else " & g.leaf(kStr) & ")"
   of kBool:
     if g.r.rand(4) == 0:
@@ -171,6 +189,10 @@ proc expr(g: var Gen, kind: Kind, depth: int): string =
       "(" & g.r.sample(["<", ">", "<=", ">=", "==", "!="]) & " " &
         sub(left) & " " & sub(right) & ")"
 
+proc kinds(g: Gen, some: openArray[Kind]): seq[Kind] =
+  result = @some
+  if g.insts: result.add [kInst, kInst]
+
 proc body(g: var Gen, depth: int, inLoop: bool): string =
   for _ in 0 .. g.r.rand(1 .. 3):
     let started = result.len
@@ -180,7 +202,7 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
           result[started .. ^1].strip & ")\n"
     case g.r.rand(7)
     of 0, 1:
-      let kind = g.r.sample([kInt, kInt, kFloat, kBool, kStr])
+      let kind = g.r.sample(g.kinds([kInt, kInt, kFloat, kBool, kStr]))
       let name = "v" & $g.fresh
       inc g.fresh
       result.add "(var " & name & " " & g.expr(kind, 2) & ")\n"
@@ -238,20 +260,20 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
   if result.len == 0: result = "nil\n"
 
 proc function(g: var Gen, name: string, wide: bool): string =
-  const names: array[Kind, string] = ["Int", "Float", "Bool", "Str"]
+  const names: array[Kind, string] = ["Int", "Float", "Bool", "Str", "I"]
   g.vars = @[]
   g.fresh = 0
   var params: seq[Kind]
   let typed = g.r.rand(1) == 0
   var header = ""
   for i in 0 ..< (if g.r.rand(4) == 0: g.r.rand(5 .. 7) else: g.r.rand(1 .. 4)):
-    let kind = g.r.sample([kInt, kInt, kFloat, kBool, kStr])
+    let kind = g.r.sample(g.kinds([kInt, kInt, kFloat, kBool, kStr]))
     params.add kind
     header.add " p" & $i
     if typed: header.add " : " & names[kind]
     g.vars.add ("p" & $i, kind, true)
   if g.data: header.add " d"
-  let ret = g.r.sample([kInt, kInt, kFloat, kFloat, kBool, kStr])
+  let ret = g.r.sample(g.kinds([kInt, kInt, kFloat, kFloat, kBool, kStr]))
   var text = ""
   if wide:
     # More live values than either register file holds.
@@ -266,6 +288,7 @@ proc function(g: var Gen, name: string, wide: bool): string =
     of kFloat: "2.5"
     of kBool: "false"
     of kStr: "\"early\""
+    of kInst: "(I ^x 3 ^y 0.5)"
   text = text.replace("RESULT", atReturn)
   var final = g.expr(ret, 3)
   if wide and ret in {kInt, kFloat}:
@@ -280,7 +303,12 @@ proc function(g: var Gen, name: string, wide: bool): string =
 
 proc program(seed: int): string =
   var g = Gen(r: initRand(seed), marks: seed mod 2 == 0,
-              data: seed mod 3 == 0)
+              data: seed mod 3 == 0, insts: seed mod 4 == 1)
+  if g.insts:
+    result.add "(type I ^props {^x Int ^y Float} (message x_of [] self/x) (message y_of [] self/y) " &
+      "(message plus [o : I] : I (I ^x (// (+ self/x o/x) 3) ^y (- self/y o/y))))\n" &
+      "(fn pair [a, b] (I ^x a ^y b))\n" &
+      "(let pool [(I ^x 1 ^y 2.0) (I ^y -0.5 ^x 7) (I ^x -3 ^y 1e300)])\n"
   if g.data:
     result.add "(type P ^props {^x Int ^y Float} (message sum [k] (+ (* self/x k) 1)) (message scaled [] (* self/y self/x))) " &
       "(type Q ^props {^x Int ^y Float ^z Int} (message sum [k] (- self/x k)) (message scaled [] self/y))\n"
@@ -296,13 +324,17 @@ proc program(seed: int): string =
         of kInt: g.r.sample(intEdges)
         of kFloat: g.r.sample(floatEdges)
         of kBool: g.r.sample(["true", "false"])
-        of kStr: (if g.r.rand(2) == 0: g.r.sample(strArgs) else: g.r.sample(strEdges)))
+        of kStr: (if g.r.rand(2) == 0: g.r.sample(strArgs) else: g.r.sample(strEdges))
+        of kInst: "pool/" & $g.r.rand(2))
     if g.data:
       # Mostly one shape, so that code compiled for it is also used.
       result.add " " & (if g.r.rand(9) > 0: dataForms[(seed div 3) mod 3]
                        else: g.r.sample(dataForms))
     result.add "))))\n"
-  result.add "out"
+    if target.ret == kInst:
+      # Whether it is one of `pool` or like one shows in what comes after.
+      result.add "(if (!= out/-1 \"failed\") (set out/-1/x (// (+ out/-1/x 1) 1000)))\n"
+  result.add (if g.insts: "[out pool]" else: "out")
 
 const programs = [
   # Int past the small range, past 64 bits, and back.
@@ -495,6 +527,73 @@ const sendPrograms = [
   # The built-in types' messages.
   "(fn ^^jit f [xs i] (+ (xs .size) (?? (xs .get i) 100))) [(f [1 2 3] 0) (f [1 2 3] 2) (f [1 2 3] 3) (try (f [1 2 3] -1) catch Throwable \"failed\") (try (f [1 2 3] -9) catch Throwable \"failed\")]",
   "(fn ^^jit f [m] (+ (m .get \"a\") (?? (m .get \"b\") 5))) [(f {^a 1}) (f {^b 2 ^a 3}) (try (f {^b 1}) catch Throwable \"failed\")]"]
+
+const
+  vecType = "(type V ^props {^x Float ^y Float} (message add [b] (vec (+ self/x b/x) (+ self/y b/y))) (message scale [k] (vec (* self/x k) (* self/y k))) (message dot [b] (+ (* self/x b/x) (* self/y b/y))) (message unit [] (self .scale (/ 1.0 ($math/sqrt (self .dot self)))))) (fn vec [x, y] (V ^x x ^y y)) "
+  typedVec = "(type V ^props {^x Float ^y Float} (message add [b : V] : V (vec (+ self/x b/x) (+ self/y b/y))) (message scale [k : Float] : V (vec (* self/x k) (* self/y k))) (message dot [b : V] : Float (+ (* self/x b/x) (* self/y b/y))) (message unit [] : V (self .scale (/ 1.0 ($math/sqrt (self .dot self)))))) (fn vec [x : Float, y : Float] : V (V ^x x ^y y)) "
+
+  # Compiled whole, `f` ready after its first call.
+  instancePrograms = [
+    # Made, returned, sent to, and held in variables of loops.
+    vecType & "(fn ^^jit f [a, b] ((a .add b) .unit)) [(f (vec 1.0 2.0) (vec 3.0 4.0)) (f (vec 1.0 0.0) (vec 0.0 0.0))]",
+    vecType & "(fn ^^jit f [n] (var at (vec 0.0 0.0)) (repeat i in n (set at (at .add (vec 1.0 (* 0.5 i))))) at) [(f 0) (f 1) (f 9)]",
+    vecType & "(fn ^^jit f [n] (var t 0.0) (for i in ($range 0 n) (let p ((vec (* 1.0 i) 1.0) .scale 0.5)) (set t (+ t (p .dot p)))) t) [(f 0) (f 7)]",
+    typedVec & "(fn ^^jit f [a : V, b : V] : V (let c : V (a .add b)) (c .unit)) [(f (vec 1.0 2.0) (vec 3.0 4.0)) (f (V ^y 1.0 ^x 0.0) (vec 0.0 0.0))]",
+    # Fields in another order come back in the type's.
+    "(type P ^props {^x Int ^y Float}) (fn ^^jit f [n] (P ^y 0.5 ^x n)) [(f 1) (f 2)]",
+    # One inside another, taken apart and put together.
+    "(type A ^props {^n Int}) (type B ^props {^a A ^k Float}) (fn ^^jit f [n] (let b (B ^a (A ^n n) ^k 1.5)) (B ^a (A ^n (+ b/a/n 1)) ^k (* b/k 2.0))) [(f 1) (f 5)]",
+    # Nil or an instance.
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (var best nil) (for i in ($range 0 n) (if (|| (! best) (> (// (* i 7) 5) best/x)) (set best (P ^x (// (* i 7) 5))))) (if best best/x else -1)) [(f 0) (f 1) (f 20)]",
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (if (> n 1) (P ^x n) else nil)) [(f 0) (f 1) (f 2) (f 3)]",
+    # An owned one in some turns and none in others.
+    "(type P ^props {^x Int ^w Float}) (let ps [(P ^x 3 ^w 0.5) (P ^x 1 ^w 2.0) (P ^x 2 ^w 9.0)]) (fn ^^jit f [k] (var best 100) (var found nil) (for p in ps (if (&& (< p/x best) (> p/x k)) (set best p/x) (set found p))) (if found (* found/w 2.0) else 0.0)) [(f 0) (f 1) (f 2) (f 3)]",
+    # Reads of nil the calls do and do not come to.
+    "(fn ^^jit f [n] (let p nil) (if (> n 1) p/x else n)) [(f 0) (try (f 2) catch Throwable \"failed\") (f 1)]",
+    # A module's names defined after the code that uses them.
+    "(fn ^^jit f [n] (let p (make n)) (+ p/x later)) (type P ^props {^x Int}) (fn make [n] (P ^x n)) (let later 10) [(f 1) (f 2)]",
+    # A `return` within loops over a List and a range.
+    "(fn ^^jit f [xs, k] (for x in xs (if (> x k) (return x))) -1) [(f [1 5 9] 4) (f [1 5 9] 10) (f [] 0)]",
+    "(type P ^props {^x Int}) (fn ^^jit f [xs, k] (repeat i in 3 (for x in xs (for y in ($range 0 x) (if (== (+ y i) k) (return (P ^x (* 100 x))))))) (P ^x k)) [(f [1 5 9] 4) (f [1 5 9] 11) (f [] 0)]"]
+
+  # Agree too, but may be left to the interpreter.
+  instanceOthers = [
+    "(type P ^props {^x Int ^s Str ^on Bool ^xs List}) (fn ^^jit f [n s xs] (P ^x n ^s s ^on (> n 1) ^xs xs)) (let xs [1]) (let p (f 1 \"a\" xs)) (xs .push 2) [p (f 2 \"b\" [])]",
+    # The caller's own instance is handed back, not one like it.
+    "(type P ^props {^x Int}) (let p (P ^x 1)) (fn ^^jit f [p] p) (let q (f p)) (set q/x 5) [p q]",
+    # A copy of an argument is not to be taken for the argument.
+    "(type P ^props {^x Int}) (fn ^^jit f [p, k] (var q (P ^x 0)) (if (> k 0) (set q p)) q) (let p (P ^x 1)) (let a (f p 1)) (set a/x 7) (let b (f p 0)) (set b/x 8) [p a b]",
+    "(type A ^props {^n Int}) (type B ^props {^a A}) (fn ^^jit f [a, k] (var c (A ^n 0)) (if k (set c a)) (B ^a c)) (let a (A ^n 1)) (let b (f a true)) (set b/a/n 7) [a b (f a false)]",
+    "(type A ^props {^n Int}) (type B ^props {^a A}) (fn ^^jit f [a] (B ^a a)) (let a (A ^n 1)) (let b (f a)) (set b/a/n 7) [a b]",
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (let p (P ^x n)) (let q p) (set q/x 9) [p q (== p q)]) [(f 1)]",
+    "(type P ^props {^x Int}) (fn ^^jit f [p, n] (== p (P ^x n))) (let p (P ^x 1)) [(f p 1) (f p 2) (f p 1)]",
+    "(type A ^props {^n Int}) (type B ^props {^l A ^r A}) (fn ^^jit f [n] (let a (A ^n n)) (B ^l a ^r a)) (let b (f 1)) (set b/l/n 5) b",
+    # Missing, unknown, optional, defaulted, mistyped and too many fields.
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (P ^y n)) (try (f 1) catch Throwable \"failed\")",
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (P ^x n ^y 2)) (try (f 1) catch Throwable \"failed\")",
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (let p (P ^x n)) p/y) (try (f 1) catch Throwable \"failed\")",
+    "(type P ^props {^x Int ^y Int?}) (fn ^^jit f [n] (let p (P ^x n)) [p p/y (P ^x n ^y n) (P ^x n ^y nil)]) (f 1)",
+    "(type P ^props {^x Int ^y Int?}) (fn ^^jit f [n] (P ^x n)) (fn ^^jit g [n] (let p (P ^x n ^y n)) (+ p/x (?? p/y 5))) [(f 1) (g 1)]",
+    "(type P ^props {^x Float}) (fn ^^jit f [n] (P ^x n)) [(f 1.5) (try (f 1) catch Throwable \"failed\") (try (f nil) catch Throwable \"failed\")]",
+    "(type P ^props {^x Int} (ctor [n] (P ^x (* n 2)))) (fn ^^jit f [n] (P n)) (try (f 1) catch Throwable \"failed\")",
+    "(type P ^props {^x Int} ^body [Int]) (fn ^^jit f [n] (P ^x n 4)) (try (f 1) catch Throwable \"failed\")",
+    "(type P ^props {^a Int ^b Int ^c Int ^d Int ^e Int ^f Int ^g Int}) (fn ^^jit f [n] (P ^a n ^b 1 ^c 2 ^d 3 ^e 4 ^f 5 ^g 6)) (f 0)",
+    # Inherited types, by the name of the parent and of the child.
+    "(type A ^props {^n Int} (message v [] self/n)) (type B : A ^props {^m Int}) (fn take [a : A] : Int (a .v)) (fn ^^jit f [n] (+ (take (B ^n n ^m 1)) (take (A ^n 5)))) [(f 1) (f 2)]",
+    "(type A ^props {^n Int}) (type B : A ^props {^m Int}) (fn take [b : B] : Int b/m) (fn ^^jit f [n] (take (A ^n n))) (try (f 1) catch Throwable \"failed\")",
+    "(type A ^props {^n Int}) (fn make [n] : A? (if (> n 0) (A ^n n) else nil)) (fn ^^jit f [n] (let a (make n)) (if a a/n else 0)) [(f 1) (f 0) (f 2)]",
+    "(type A ^props {^n Int}) (fn make [n] : A (if (> n 0) (A ^n n) else nil)) (fn ^^jit f [n] (let a (make n)) (if a a/n else 0)) [(f 1) (try (f 0) catch Throwable \"failed\") (f 2)]",
+    # Giving up after instances were made.
+    vecType & "(fn ^^jit f [k] (let a (vec k 1.0)) (a .scale (/ 1.0 k))) [(f 2.0) (try (f 0.0) catch Throwable \"failed\") (f 4.0)]",
+    vecType & "(fn ^^jit f [a] (a .unit)) [(f (vec 3.0 4.0)) (try (f (vec 0.0 0.0)) catch Throwable \"failed\") (try (f nil) catch Throwable \"failed\") (try (f {^x 3.0 ^y 4.0}) catch Throwable \"failed\")]",
+    # What a name stands for changes.
+    "(type P ^props {^x Int}) (var make (fn [n] (P ^x n))) (fn ^^jit f [n] (let p (make n)) p/x) (var out []) (repeat i in 30 (if (== i 15) (set make (fn [n] (P ^x (* n 100))))) (out .push (f i))) out",
+    # A tail call, and one deep enough to give up.
+    "(type P ^props {^x Int}) (fn ^^jit f [n p] (if (== n 0) p else (f (- n 1) (P ^x (+ p/x n))))) [(f 0 (P ^x 1)) (f 10 (P ^x 1)) (f 5000 (P ^x 1))]",
+    "(type P ^props {^x Int}) (fn ^^jit f [n] (if (== n 0) (P ^x 0) else (do (let p (f (- n 1))) (P ^x (+ p/x 1))))) [(f 0) (f 3) (f 2000)]",
+    # Regions.
+    vecType & "(var at (vec 1.0 1.0)) (var t 0.0) (repeat i in 9 ($jit (do (let p (at .scale 0.5)) (set t (+ t p/x))))) t",
+    vecType & "(var at (vec 1.0 1.0)) (repeat i in 9 ($jit (set at (at .scale 0.5)))) at"]
 
 const strPrograms = [
   # Equality, by address, by length and by every byte, tested and as a value.
@@ -691,6 +790,48 @@ suite "JIT":
         checkpoint source
         check phasesAt(1, source) == @[jpReady]
 
+  test "instances: made, passed, returned, and told from their copies":
+    for source in instancePrograms:
+      check agrees(source)
+      when jitSupported:
+        checkpoint source
+        let chunk = compileSource(source)
+        withHotWork(1): discard run(chunk, newGlobalScope())
+        for fn in chunk.functions:
+          if fn.name == "f": check fn.jit.phase == jpReady
+    for source in instanceOthers: check agrees(source)
+
+  test "types and functions of another module":
+    let dir = getTempDir() / ("gene_jit_modules_" & $getCurrentProcessId())
+    createDir dir
+    defer: removeDir dir
+    writeFile dir / "vectors.gene", typedVec & "(let origin (vec 0.0 1.0)) (let all [(vec 1.0 2.0) (vec 3.0 4.0)]) (fn bad [k] (/ 1 k))"
+    let source = "(import V vec origin all bad ^from \"./vectors\") " &
+      "(fn ^^jit f [a : V, k] : V (var t origin) (for v in all (set t (t .add (v .scale k)))) (t .add (a .unit))) " &
+      "(fn ^^jit g [k] (+ (bad k) 1)) " &
+      "[(f (vec 3.0 4.0) 2.0) (f (vec 1.0 0.0) 0.5) (g 1) (try (g 0) catch Throwable \"failed\")]"
+    proc result(enabled: bool): tuple[printed: string, compiled: int] =
+      let saved = jitEnabled
+      jitEnabled = enabled
+      defer: jitEnabled = saved
+      let chunk = compileSource(source)
+      result.printed = run(chunk, newGlobalScope(newApplication(dir))).print()
+      for fn in chunk.functions: result.compiled += ord(fn.jit.phase == jpReady)
+    let interpreted = result(false)
+    let compiled = result(true)
+    check interpreted.printed == compiled.printed
+    check interpreted.compiled == 0
+    when jitSupported: check compiled.compiled == 2
+
+  test "a loop fastLoop runs in part is taken over too":
+    when jitSupported:
+      # The nested send has no fast path: every item leaves fastLoop for it.
+      let source = vecType & "(fn f [n] (var t 0.0) (for y in ($range 0 n) (for x in ($range 0 n) (let c (vec (* 1.0 x) 2.0)) (set t (+ t (c .dot ((vec 1.0 0.5) .scale 0.25)))))) t) (f 60)"
+      check agrees(source)
+      let chunk = compileSource(source)
+      withHotWork(50): discard run(chunk, newGlobalScope())
+      check chunk.functions[^1].jit.loopCode != nil
+
   test "message sends agree":
     for source in sendPrograms: check agrees(source)
 
@@ -872,7 +1013,7 @@ suite "JIT":
     # The comparison means nothing if the programs stay interpreted, or if
     # they mostly fail.
     check failed > 0
-    check failed < finished div 4
+    check failed < finished div 3
     when defined(geneJitStats): check jitEntries > finished div 2
     when jitSupported:
       check compiled > count div 3

@@ -25,12 +25,17 @@ type
     ## A Str and a packed Buffer are held the same way. There is a kind for each
     ## way a Buffer packs its items, in the order of `BufferStorageKind`, so
     ## that reading one checks nothing about its type.
+    ## `jkNodeOrNil` is an instance or nil, whose bits are 0. `jkNew` is an
+    ## instance held as its fields, each in a register of its own: one that
+    ## compiled code makes, or a copy of one it was given. `jkNewOrNil` has one
+    ## more register ahead of them, 0 for nil.
     ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
     ## loop, never results.
-    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkStr,
+    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkNodeOrNil, jkStr,
     jkBufI8, jkBufU8, jkBufI16, jkBufU16, jkBufI32, jkBufU32, jkBufI64, jkBufU64,
     jkBufF32, jkBufF64,
-    jkFunc, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn, jkFloorFn, jkToIntFn, jkSetFn, jkRange, jkMixed
+    jkNew, jkNewOrNil,
+    jkFunc, jkType, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn, jkFloorFn, jkToIntFn, jkSetFn, jkRange, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1), nil (0), and heap values and Strs (their bits)
@@ -96,7 +101,8 @@ type
     a*, b*: Opnd
     target*: int32
     callee*: int32
-    args*: seq[Opnd]
+    args*: seq[Opnd]   ## also of an irRet that gives an instance's fields
+    outs*: seq[VReg]   ## of an irCall that gives them, in place of dst
     heap*: JitKind     ## of irField's and irNoField's a, and irUnboxHeap's
     key*: uint64
     hint*: int32       ## where `key` was in the value the compiler looked at
@@ -107,6 +113,7 @@ type
     classes*: seq[RegClass]    ## by VReg
     params*: seq[VReg]
     ret*: JitKind
+    retClasses*: seq[RegClass] ## of an instance's fields, or empty
     labels*: int
 
 const
@@ -119,7 +126,12 @@ const
     ## Kinds that say too little by themselves: what is in them is learned from
     ## a sample.
   bufferKinds* = {jkBufI8 .. jkBufF64}
-  addressKinds* = heapKinds + bufferKinds + {jkStr}
+  addressKinds* = heapKinds + bufferKinds + {jkStr, jkNodeOrNil}
+  newKinds* = {jkNew, jkNewOrNil}
+  instanceKinds* = {jkNode, jkNodeOrNil} + newKinds
+  MaxIntResults* = 5         ## what a result may take: an x86-64 passes them so
+  MaxFloatResults* = 6
+  MaxClassArgs* = 8          ## and a call's arguments
     ## Kinds held as the bits of a value someone else owns.
   irEnds* = {irJmp, irRet, irTailCall, irBail}
     ## Control never continues at the next instruction.

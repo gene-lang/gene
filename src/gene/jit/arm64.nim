@@ -216,6 +216,24 @@ proc moveArgs(a: var Asm, s: FnState, args: openArray[Opnd]) =
       a.movReg(ints, a.intIn(s, arg, ints))
       inc ints
 
+proc takeWords(a: var Asm, s: FnState, regs: openArray[VReg]) =
+  ## Arguments, or the fields of a result, from the registers they come in.
+  var ints, floats = 0
+  for r in regs:
+    let home = s.alloc.homes[r]
+    if s.fn.classes[r] == rcFloat:
+      case home.kind
+      of hkReg: a.fmovReg(home.index, floats)
+      of hkSlot: a.fstr(floats, SP, s.slotOffset(home.index))
+      of hkNone: discard
+      inc floats
+    else:
+      case home.kind
+      of hkReg: a.movReg(home.index, ints)
+      of hkSlot: a.str(ints, SP, s.slotOffset(home.index))
+      of hkNone: discard
+      inc ints
+
 proc saveRestore(a: var Asm, s: FnState, save: bool) =
   var offset = 16
   for r in s.alloc.saved[rcInt]:
@@ -634,21 +652,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
   a.bindLabel(entries[index])
   a.prologue(s)
   a.bindLabel(s.bodyLabel)
-  var ints, floats = 0
-  for r in s.fn.params:
-    let home = s.alloc.homes[r]
-    if s.fn.classes[r] == rcFloat:
-      case home.kind
-      of hkReg: a.fmovReg(home.index, floats)
-      of hkSlot: a.fstr(floats, SP, s.slotOffset(home.index))
-      of hkNone: discard
-      inc floats
-    else:
-      case home.kind
-      of hkReg: a.movReg(home.index, ints)
-      of hkSlot: a.str(ints, SP, s.slotOffset(home.index))
-      of hkNone: discard
-      inc ints
+  a.takeWords(s, s.fn.params)
   for i, inst in s.fn.code:
     template label(): int = s.labelBase + int(inst.target)
     case inst.op
@@ -767,6 +771,9 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irCall:
       a.moveArgs(s, inst.args)
       a.call(entries[inst.callee])
+      if inst.dst < 0:
+        a.takeWords(s, inst.outs)
+        continue
       let home = s.alloc.homes[inst.dst]
       if s.fn.classes[inst.dst] == rcFloat:
         if home.kind == hkReg: a.fmovReg(home.index, 0)
@@ -782,7 +789,8 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.epilogue(s)
         a.jump(entries[inst.callee])
     of irRet:
-      if s.fn.ret == jkFloat: a.fmovReg(0, a.floatIn(s, inst.a, 0))
+      if s.fn.ret in newKinds: a.moveArgs(s, inst.args)
+      elif s.fn.ret == jkFloat: a.fmovReg(0, a.floatIn(s, inst.a, 0))
       else: a.movReg(0, a.intIn(s, inst.a, 0))
       a.epilogue(s)
       a.put 0xD65F03C0'u32                               # ret
@@ -815,7 +823,18 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel, fullLabel: 
       inc ints
   a.call(firstLabel)
   a.ldr(Scratch0, SP, 160)
-  if first.ret == jkFloat: a.fstr(0, Scratch0, 0) else: a.str(0, Scratch0, 0)
+  if first.ret in newKinds:
+    ints = 0
+    floats = 0
+    for i, class in first.retClasses:
+      if class == rcFloat:
+        a.fstr(floats, Scratch0, i * 8)
+        inc floats
+      else:
+        a.str(ints, Scratch0, i * 8)
+        inc ints
+  elif first.ret == jkFloat: a.fstr(0, Scratch0, 0)
+  else: a.str(0, Scratch0, 0)
   a.loadImm(0, 0)
   let leave = a.newLabel
   a.bindLabel(leave)

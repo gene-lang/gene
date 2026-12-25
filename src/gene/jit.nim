@@ -18,8 +18,8 @@ when defined(arm64): import ./jit/arm64
 elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
-  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
-  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds
+  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.JitFits, frontend.JitNames, frontend.JitMade, frontend.ForeignScope, frontend.constructible, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
+  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds, ir.newKinds
 
 const jitSupported* =
   (defined(arm64) or defined(amd64)) and codeMemorySupported and not defined(geneNoJit)
@@ -39,6 +39,9 @@ type
     reads*: bool             ## compiled for the values some object held
     checksArgs*: bool        ## see `JitUnit`
     keys: seq[Value]         ## see `JitUnit`
+    made*: seq[JitMade]      ## see `JitUnit`
+    foreign*: seq[pointer]   ## root scopes of other modules it calls into, by
+                             ## `ForeignScope`; good for its epoch
     sends*: bool
     writes*: bool            ## needs a log of what it writes
     logRoom*: int            ## entries the last run that ran out needed
@@ -47,7 +50,8 @@ type
     misses*: int             ## entries refused in a row, by kind or by guard
 
   JitGuard* = object
-    ## An outer slot the code was compiled against.
+    ## An outer slot the code was compiled against. For a builtin `depth` leads
+    ## to the module that uses it.
     depth*, slot*: int
     isFunction*: bool
     chunk*: Chunk            ## set for a builtin, used at instruction `slot`
@@ -84,10 +88,12 @@ when jitSupported:
     code.sends = unit.sends
     code.writes = unit.writes
     code.keys = unit.keys
+    code.made = unit.made
     code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:
       if dep.chunk != nil:
-        code.deps.add JitGuard(chunk: dep.chunk, slot: dep.slot, name: dep.name)
+        code.deps.add JitGuard(chunk: dep.chunk, depth: dep.depth, slot: dep.slot,
+                                name: dep.name)
         continue
       code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,
         isFunction: dep.refers.kind == jrkFunction, up: dep.refers.up,
@@ -105,19 +111,21 @@ template attempt(body: untyped): JitOutcome =
 
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
                  resolve: JitResolver, isBuiltin: JitBuiltinCheck,
-                 messages: JitMessages, start = JitStart(), samples: seq[uint64] = @[]): JitOutcome =
+                 messages: JitMessages, fits: JitFits, names: JitNames, start = JitStart(),
+                 samples: seq[uint64] = @[]): JitOutcome =
   attempt:
-    assemble(buildUnit(proto, params, resolve, isBuiltin, messages, start, samples),
+    assemble(buildUnit(proto, params, resolve, isBuiltin, messages, fits, names, start, samples),
              JitCode(params: (if start.slots.len > 0: start.slots else: params),
                      start: start.ip, ranges: start.ranges))
 
 proc compileJitRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
                        whole: bool, resolve: JitResolver,
                        isBuiltin: JitBuiltinCheck,
-                       messages: JitMessages): JitOutcome =
+                       messages: JitMessages, fits: JitFits,
+                       names: JitNames): JitOutcome =
   ## The instructions `first ..< stop` of `chunk`, a `$jit` body or, when
   ## `whole`, all of `owner`'s.
   attempt:
     assemble(buildRegion(chunk, first, stop, owner, whole, resolve, isBuiltin,
-                         messages),
+                         messages, fits, names),
              JitCode())

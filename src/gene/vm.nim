@@ -19859,10 +19859,23 @@ proc currentJitStackLimit(): pointer =
         cast[pointer](current - 256 * 1024)
   jitStackLimit
 
-proc jitOuterSlot(scope: Scope, depth, slot: int): ptr Value =
+proc jitRefsPending(scope: Scope): bool {.inline.}
+
+type JitForeign = ref object
+  ## Root scopes of the other modules one compile has met.
+  scopes: seq[pointer]
+
+proc jitBase(scope: Scope, depth: int, foreign: openArray[pointer]): Scope {.inline.} =
+  ## Where `depth` starts: `scope`, or for one from `ForeignScope` on another
+  ## module's root.
+  if depth < ForeignScope: scope
+  else: cast[Scope](foreign[depth div ForeignScope - 1])
+
+proc jitOuterSlot(scope: Scope, depth, slot: int,
+                  foreign: openArray[pointer] = []): ptr Value =
   ## The slot `depth` scopes above `scope`, or nil when it is not defined.
-  var holder {.cursor.} = scope
-  for _ in 0 ..< depth:
+  var holder {.cursor.} = scope.jitBase(depth, foreign)
+  for _ in 0 ..< depth mod ForeignScope:
     if holder == nil: return nil
     holder = holder.parent
   if holder == nil or slot < 0 or slot >= holder.slots.len or
@@ -19870,17 +19883,20 @@ proc jitOuterSlot(scope: Scope, depth, slot: int): ptr Value =
     return nil
   addr holder.slots[slot]
 
-proc jitScopeAt(scope: Scope, up: int): pointer {.inline.} =
-  var holder {.cursor.} = scope
-  for _ in 0 ..< up:
+proc jitScopeAt(scope: Scope, up: int,
+                foreign: openArray[pointer] = []): pointer {.inline.} =
+  var holder {.cursor.} = scope.jitBase(up, foreign)
+  for _ in 0 ..< up mod ForeignScope:
     if holder == nil: return nil
     holder = holder.parent
   cast[pointer](holder)
 
-proc jitCalleeProto(value: Value, scope: Scope, up: var int): FunctionProto =
+proc jitCalleeProto(value: Value, scope: Scope, up: var int,
+                    foreign: JitForeign): FunctionProto =
   ## The prototype compiled code may call `value` through: a plain function
   ## defined in `scope` or, `up` scopes above it, in one around it, so that its
-  ## outer slots can be found from there and it runs in the same module.
+  ## outer slots can be found from there; or one at the top of another module,
+  ## which stays where it is for as long as the dispatch epoch does.
   if value.kind != vkFunction or value.isSyntaxFn or value.fnHasErrorLease:
     return nil
   up = 0
@@ -19889,7 +19905,17 @@ proc jitCalleeProto(value: Value, scope: Scope, up: var int): FunctionProto =
   while holder != nil and cast[pointer](holder) != defining:
     holder = holder.parent
     inc up
-  if holder == nil: return nil
+  if holder == nil:
+    when not dispatchCacheEnabled: return nil
+    let root {.cursor.} = cast[Scope](defining)
+    if root == nil or not root.moduleRoot or not root.loadedModuleBase or
+        root.jitRefsPending or root.application() != scope.application():
+      return nil
+    var at = foreign.scopes.find(defining)
+    if at < 0:
+      at = foreign.scopes.len
+      foreign.scopes.add defining
+    up = (at + 1) * ForeignScope
   let code {.cursor.} = cast[FunctionCode](value.fnCodeAddr)
   if code == nil or not (code of FunctionProto): return nil
   result = FunctionProto(code)
@@ -19939,11 +19965,11 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
     except GeneError:
       false
 
-proc jitResolver(scope: Scope): JitResolver =
+proc jitResolver(scope: Scope, foreign: JitForeign): JitResolver =
   result = proc (depth, slot: int): JitRef =
-    let held = jitOuterSlot(scope, depth, slot)
-    var holder {.cursor.} = scope
-    for _ in 0 ..< depth:
+    let held = jitOuterSlot(scope, depth, slot, foreign.scopes)
+    var holder {.cursor.} = scope.jitBase(depth, foreign.scopes)
+    for _ in 0 ..< depth mod ForeignScope:
       if holder != nil: holder = holder.parent
     if holder != nil and slot >= 0 and slot < holder.slotTypes.len and
         holder.slotTypes[slot].hasTypeBinding:
@@ -19952,33 +19978,86 @@ proc jitResolver(scope: Scope): JitResolver =
     result.found = true
     result.value = held[]
     var up = 0
-    let callee = jitCalleeProto(held[], scope, up)
+    let callee = jitCalleeProto(held[], scope, up, foreign)
     if callee != nil:
       result.kind = jrkFunction
       result.proto = callee
       result.up = up
-    elif kindOf(held[]) != jkMixed or mathFnOf(held[]) != jkNone:
+    elif kindOf(held[]) != jkMixed or mathFnOf(held[]) != jkNone or
+        constructible(held[]):
       result.kind = jrkValue
 
-proc jitBuiltinCheck(scope: Scope): JitBuiltinCheck =
-  result = proc (chunk: Chunk, site: int, name: string): bool =
-    jitIsBuiltin(chunk, site, name, scope)
+proc jitBuiltinCheck(scope: Scope, foreign: JitForeign): JitBuiltinCheck =
+  result = proc (chunk: Chunk, site: int, name: string, up: int): bool =
+    jitIsBuiltin(chunk, site, name, scope.jitBase(up, foreign.scopes))
 
-proc jitMessages(scope: Scope): JitMessages =
-  result = proc (receiver: Value, name: string): JitRef =
+proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
+  result = proc (annotation: Value, up: int, owner: Value, kind: JitKind,
+                 head: Value): bool =
+    proc admits(expr: Value, kind: JitKind): bool =
+      if kind in {jkNodeOrNil, jkNewOrNil}:
+        return admits(expr, jkNil) and admits(expr, jkNode)
+      case expr.kind
+      of vkNil: true
+      of vkSymbol:
+        case expr.symVal
+        of "Any": true
+        of "Int", "Integer": kind == jkInt
+        of "Float", "F64": kind == jkFloat
+        of "Bool": kind == jkBool
+        of "Str", "String": kind == jkStr
+        of "Nil": kind == jkNil
+        of "List": kind == jkList
+        else: false
+      of vkType:
+        if expr.bits in gRefinementTypes:
+          expr.typeName == "F64" and kind == jkFloat
+        else: kind in {jkNode, jkNew} and head.typeInheritsFrom(expr)
+      of vkNode:
+        if expr.props.len != 0 or expr.head.kind != vkSymbol: return false
+        case expr.head.symVal
+        of "?":
+          if expr.body.len == 1 and (kind == jkNil or admits(expr.body[0], kind)):
+            return true
+        of "|":
+          for one in expr.body:
+            if admits(one, kind): return true
+        else: discard
+        false
+      else: false
+    if annotation.kind == vkNil: return true
+    var holder {.cursor.} = scope.jitBase(up, foreign.scopes)
+    for _ in 0 ..< up mod ForeignScope:
+      if holder != nil: holder = holder.parent
+    var where = holder
+    if owner.kind == vkType:
+      for field in owner.borrowedTypeFields:
+        if field.typeExpr.bits == annotation.bits:
+          where = field.typeFieldScope(owner.typeScope)
+          break
+    try: admits(closeTypeExpr(annotation, where), kind)
+    except GeneError: false
+
+proc jitNames(scope: Scope, foreign: JitForeign): JitNames =
+  result = proc (up: int, name: string): int =
+    let holder {.cursor.} = cast[Scope](jitScopeAt(scope, up, foreign.scopes))
+    if holder == nil or not holder.moduleRoot: -1
+    else: holder.slotNames.find(name)
+
+proc jitMessages(scope: Scope, foreign: JitForeign): JitMessages =
+  result = proc (head: Value, name: string): JitRef =
     # A message of the instance's own type, as `fastLoopNodeMessage` finds it.
     # A type that can be freed is left out: its address may come to name
     # another.
     # Without the dispatch epoch nothing says how long an answer holds.
     when not dispatchCacheEnabled: return
-    let head = receiver.head
-    if receiver.nodeConstructing or head.kind != vkType or
+    if head.kind != vkType or
         head.typeContractPending or head.typeIsTransient or name == "has_key?":
       return
     let found = typeDirectMessage(head, name)
     if found.kind != vkFunction: return
     var up = 0
-    let callee = jitCalleeProto(found, scope, up)
+    let callee = jitCalleeProto(found, scope, up, foreign)
     if callee != nil:
       result = JitRef(kind: jrkFunction, found: true, proto: callee, up: up,
                       value: head)
@@ -19987,13 +20066,22 @@ proc jitEpoch(scope: Scope): uint64 {.inline.} =
   when dispatchCacheEnabled: scope.scopeDispatchEpoch()
   else: 0
 
+proc noteEpoch(code: JitCode, scope: Scope, foreign: JitForeign) =
+  code.epoch = scope.jitEpoch
+  code.foreign = foreign.scopes
+  # Another module is there for as long as the epoch lasts.
+  if code.foreign.len > 0: code.sends = true
+
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
                 start = JitStart(),
                 samples: seq[uint64] = @[]): JitOutcome {.noinline.} =
   let started = if jitReport: getMonoTime() else: MonoTime()
-  result = compileJit(proto, kinds, jitResolver(scope),
-                      jitBuiltinCheck(scope), jitMessages(scope), start, samples)
-  if result.code != nil: result.code.epoch = scope.jitEpoch
+  let foreign = JitForeign()
+  result = compileJit(proto, kinds, jitResolver(scope, foreign),
+                      jitBuiltinCheck(scope, foreign),
+                      jitMessages(scope, foreign), jitFits(scope, foreign),
+                      jitNames(scope, foreign), start, samples)
+  if result.code != nil: result.code.noteEpoch(scope, foreign)
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -20016,15 +20104,16 @@ proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
   if code.sends and code.epoch != scope.jitEpoch: return false
   for guard in code.deps:
     if guard.chunk != nil:
-      if not jitIsBuiltin(guard.chunk, guard.slot, guard.name, scope):
+      if not jitIsBuiltin(guard.chunk, guard.slot, guard.name,
+                          scope.jitBase(guard.depth, code.foreign)):
         return false
       continue
-    let held = jitOuterSlot(scope, guard.depth, guard.slot)
+    let held = jitOuterSlot(scope, guard.depth, guard.slot, code.foreign)
     if held == nil: return false
     if guard.isFunction:
       let callee {.cursor.} = held[]
       if callee.kind != vkFunction or callee.fnHasErrorLease or
-          callee.fnScopeAddr != jitScopeAt(scope, guard.up):
+          callee.fnScopeAddr != jitScopeAt(scope, guard.up, code.foreign):
         return false
       let body {.cursor.} = cast[FunctionCode](callee.fnCodeAddr)
       if body == nil or not (body of FunctionProto) or
@@ -20115,6 +20204,33 @@ proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
   of addressKinds: ownedValueFromBits(word)
   else: NIL
 
+proc jitMake(code: JitCode, index: int, words: ptr UncheckedArray[uint64],
+             at: var int): Value =
+  ## An instance from its fields, as its type makes one.
+  template one: untyped = code.made[index]
+  var values: seq[Value]
+  for field in one.fields:
+    if field.kind == jkNil: values.add NIL
+    elif field.kind == jkNew: values.add code.jitMake(field.made, words, at)
+    elif field.kind == jkNewOrNil:
+      let there = words[at] != 0
+      inc at
+      let made = code.jitMake(field.made, words, at)
+      values.add(if there: made else: NIL)
+    else:
+      values.add jitBox(words[at], field.kind)
+      inc at
+  constructTypedInstanceParts(ownedValueFromBits(one.typ), [], one.names,
+                              values, immutable = false)
+
+proc jitResult(code: JitCode, words: ptr UncheckedArray[uint64]): Value =
+  if code.ret notin newKinds: return jitBox(words[0], code.ret)
+  var at = 0
+  if code.ret == jkNewOrNil:
+    if words[0] == 0: return NIL
+    at = 1
+  code.jitMake(code.made.high, words, at)
+
 proc jitSample(value: Value): uint64 {.inline.} =
   if kindOf(value) in heapKinds: value.bits else: 0
 
@@ -20171,7 +20287,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   let code {.cursor.} = cast[JitCode](proto.jit.code)
   let count = code.params.len
   if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
-  var words {.noinit.}: array[JitMaxArgs, uint64]
+  var words {.noinit.}: array[JitMaxArgs + 8, uint64]
   var accepted = true
   for i in 0 ..< count:
     if not jitUnbox(stack[argsStart + i], code.params[i], words[i]):
@@ -20205,7 +20321,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
     return false
   when defined(geneJitStats): inc jitEntries
   if not shared: code.misses = 0
-  value = jitBox(words[0], code.ret)
+  value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
   true
 
 proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
@@ -20284,7 +20400,7 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
   when defined(geneJitStats): inc jitEntries
   # The next call should be compiled from its start.
   proto.jit.heat = jitHotWork
-  value = jitBox(words[0], code.ret)
+  value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
   true
 
 # --- `$jit` -------------------------------------------------------------------
@@ -20395,11 +20511,14 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     let started = if jitReport: getMonoTime() else: MonoTime()
     let owner = if chunk.owner != nil and chunk.owner.chunk == chunk: chunk.owner
                 else: nil
+    let foreign = JitForeign()
     let made = compileJitRegion(chunk, site + 1, inst[].intArg, owner,
                                 inst[].flag and owner != nil,
-                                jitResolver(scope), jitBuiltinCheck(scope),
-                                jitMessages(scope))
-    if made.code != nil: made.code.epoch = scope.jitEpoch
+                                jitResolver(scope, foreign),
+                                jitBuiltinCheck(scope, foreign),
+                                jitMessages(scope, foreign),
+                                jitFits(scope, foreign), jitNames(scope, foreign))
+    if made.code != nil: made.code.noteEpoch(scope, foreign)
     if jitReport:
       let name = (if inst[].flag: "a ^^jit body (" else: "a $jit body (") & loc.sourceName & ":" & $loc.line & ")"
       if made.code != nil:
@@ -20442,7 +20561,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   when defined(geneJitStats): inc jitEntries
   # Everything is owned before anything is stored: a store can drop the object
   # that another of these values was read from.
-  value = jitBox(words[0], code.ret)
+  value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
   var held: seq[Value]
   for i, known in code.variables:
     if known.output in addressKinds: held.add ownedValueFromBits(words[i + 1])
