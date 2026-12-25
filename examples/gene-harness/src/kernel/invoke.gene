@@ -14,7 +14,7 @@
     (let message $err/.message)
     (fail (HarnessError
       ^_msg (if (== ($head $err) Panic) $"plugin panic: ${message}" else message)
-      ^_cause $err))))
+      ^cause $err))))
 
 (fn apply_argument_list [bundle]
   (bundle/callable bundle/args...))
@@ -29,7 +29,7 @@
     when (TaskOutcome/fault fault) (let message fault/.message)
       # The plugin boundary turns a plugin's defect into a HarnessError and keeps
       # the defect as the cause.
-      (fail (HarnessError ^_cause fault
+      (fail (HarnessError ^cause fault
         ^_msg (if (== ($head fault) Panic) $"plugin panic: ${message}" else message)))
     when TaskOutcome/cancelled
       (fail (HarnessError ^_msg "plugin invocation was cancelled or exceeded its deadline"))))

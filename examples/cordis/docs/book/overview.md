@@ -61,6 +61,6 @@ handle) and `hmr.gene` (bounded file watching).
 - Failures raise a `model/CordisError` subtype, such as
   `model/ServiceContractError` for a service key the runtime did not admit, or
   `model/CompositionError` when a manifest or plugin directory is rejected;
-  `_cause` holds the original.
+  `cause` holds the original.
 - Calls run under `model/invocation_limits`: 64 MB and 2000 ms by default.
 - `new_logger` names must be in the `app/*` namespace.

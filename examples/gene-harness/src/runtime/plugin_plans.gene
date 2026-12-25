@@ -39,8 +39,8 @@
   # A cause chain may end in a plain Str.
   (if (== ($head error) Str) (return error))
   (let message ($to_str (?? error/.message error)))
-  # Every Throwable carries the error it wraps in the inherited `_cause`.
-  (let cause error/_cause)
+  # Every Throwable carries the error it wraps in the inherited `cause`.
+  (let cause error/cause)
   (if (|| (>= depth 6) ($absent? cause)) (return message))
   $"${message}: ${(failure_text cause (+ depth 1))}")
 

@@ -3011,7 +3011,7 @@ proc raiseValueSemanticError(kind, message: string) {.noreturn.} =
   raise error
 
 proc compileFailureCause(scope: Scope, causeType, causeMessage: string): Value =
-  ## The `_cause` of a CompileError a macro's failure produced
+  ## The `cause` of a CompileError a macro's failure produced
   ## (GeneError.causeType): the host's built-in type of that name with the
   ## message, or a RuntimeFault naming a type only the macro phase defined.
   var props = initPropTable()
@@ -18056,12 +18056,12 @@ proc raiseMatchError(scope: Scope, message: string) =
 proc raiseCompileError(scope: Scope, message: string, causeType = "",
                        causeMessage = "") =
   ## `causeType` names what a macro raised (GeneError.causeType). It becomes
-  ## `_cause` as the host's built-in type of that name, or a RuntimeFault
+  ## `cause` as the host's built-in type of that name, or a RuntimeFault
   ## naming a type only the macro phase defined.
   var props = initPropTable()
   props["_msg"] = newStr(message)
   if causeType.len > 0:
-    props["_cause"] = compileFailureCause(scope, causeType, causeMessage)
+    props["cause"] = compileFailureCause(scope, causeType, causeMessage)
   var head = newSym("CompileError")
   var compileError: Value
   if builtinTypeBinding(scope, "CompileError", compileError) and

@@ -7845,7 +7845,7 @@ suite "spec — real absences still read as nil":
                "[$err/.message $err/line $err/nope $err/code])",
                "[\"division by zero\" 1 nil nil]")
     check_eval("(type E : Error) " &
-               "[(try (fail (E ^_msg \"m\")) catch Error [$err/code $err/_cause]) " &
+               "[(try (fail (E ^_msg \"m\")) catch Error [$err/code $err/cause]) " &
                " (/code (E ^_msg \"unraised\"))]",
                "[[nil nil] nil]")
     check_eval("(fn local [] (type L : Error) " &
@@ -8893,7 +8893,7 @@ suite "spec — structured tasks from design":
                "(scope " &
                "  (fn use [t : (Task Int Boom)] " &
                "    (try (await t) catch ContractViolation " &
-               "      [$err/where $err/_cause/.message])) " &
+               "      [$err/where $err/cause/.message])) " &
                "  (use (spawn (fail (Other ^_msg \"bad\")))))",
                "[\"Task error\" \"bad\"]")
 

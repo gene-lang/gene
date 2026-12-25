@@ -453,7 +453,7 @@ suite "web catch types":
       var message = ""
       try:
         discard analyzeWebModule("(mod causes ^profile web) (fn run [] : Any (" & typ &
-          " ^where \"\" ^expected \"\" ^actual \"\" ^_cause 7))", "causes.gene")
+          " ^where \"\" ^expected \"\" ^actual \"\" ^cause 7))", "causes.gene")
       except WebProfileError as error:
         message = error.msg
       check "expected (| Throwable Nil), got Int" in message
@@ -464,10 +464,10 @@ suite "web catch types":
       (type Sub : TypeFault)
       (fn read_name [v : Any] : Any v/name)
       (fn read_where [v : Any] : Any v/where)
-      (fn with_cause [c : Any] : Any (TypeFault ^where "w" ^expected "e" ^actual "a" ^_cause c))
+      (fn with_cause [c : Any] : Any (TypeFault ^where "w" ^expected "e" ^actual "a" ^cause c))
       (fn inner_cause [] : Any
         (let made (with_cause (RuntimeFault ^_msg "inner")))
-        made/_cause/.message)
+        made/cause/.message)
       (fn same [a : Any b : Any] : Bool (== a b))
       (fn runtime_fields [] : Any (try (range 0 2 0) nil catch RuntimeFault [$err/name $err/stack]))
       (fn equalities [] : (List Bool)
@@ -498,7 +498,7 @@ suite "web catch types":
         assert.ok(e instanceof Error);
         assert.ok(!Object.keys(e).includes('name'));
         assert.equal(e.stack.split('\n')[0], `${e.constructor.$gene_name}: m`);
-        assert.throws(() => new classes[key]({ _msg: "m", _cause: 7 }), (err) => err instanceof classes.typeFault);
+        assert.throws(() => new classes[key]({ _msg: "m", cause: 7 }), (err) => err instanceof classes.typeFault);
       }
     """)
     let ran = execCmdEx("node " & quoteShell(root / "out" / "check.mjs"))
@@ -646,7 +646,7 @@ suite "web navigation host bindings":
     """)
     writeFile(root / "panic_host.gene",
       "(var caught (try ($web/load \"" & root / "panic.gene" &
-      "\") nil catch CompileError $err/_cause))")
+      "\") nil catch CompileError $err/cause))")
     let panicApp = newApplication(root)
     # A macro's Panic is a compile failure; the CompileError keeps it as the cause.
     let caught = panicApp.loadFileModule(root / "panic_host.gene").

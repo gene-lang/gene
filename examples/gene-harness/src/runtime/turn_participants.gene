@@ -34,7 +34,7 @@
     (callback context state value)))
 
 (fn participant_failure [name : Str, phase : Str, code : Str, message : Str, ^cause = nil]
-  (ParticipantFailure ^participant name ^phase phase ^code code ^_cause cause
+  (ParticipantFailure ^participant name ^phase phase ^code code ^cause cause
     ^_msg $"Turn participant ${name} failed in ${phase}: ${message}"))
 
 (fn new_turn_transaction [context, participants,

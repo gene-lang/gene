@@ -55,7 +55,7 @@ when compileOption("threads") and defined(posix):
       let value = run(compileSource("""
         (let IoError $io/IoError)
         (try (await ($io/open_read missing)) nil
-          catch IoError [$err/operation ($present? $err/_cause)])
+          catch IoError [$err/operation ($present? $err/cause)])
       """), scope)
       check value.print() == "[\"open_read\" true]"
 

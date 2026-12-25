@@ -118,7 +118,7 @@ const cases = [
   ['(let checked : (Callable [] Any ^errors []) ' +
    '(fn [] (fail (Error ^_msg "original")))) ' +
    '(fn outer [] ^errors [] (checked)) ' +
-   '(try (outer) catch ContractViolation $err/_cause/.message)',
+   '(try (outer) catch ContractViolation $err/cause/.message)',
    0, '"original"', ""],
   ['(fn checked [] ^errors [] ' +
    '(try (let n : Int "bad") catch TypeFault (let saved $err) (fail saved))) ' +

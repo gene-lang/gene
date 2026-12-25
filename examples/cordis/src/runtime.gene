@@ -351,9 +351,9 @@
 (fn cordis_failure [kind, message : Str, cause = nil, plugin = nil, instance_uid = nil, entry_id = nil] ^^private
   (fail
     (if (== ($head cause) List)
-      (kind ^_msg message ^errors cause ^_cause (if cause/.empty? nil else cause/0)
+      (kind ^_msg message ^errors cause ^cause (if cause/.empty? nil else cause/0)
         ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id)
-      else (kind ^_msg message ^_cause cause ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id))))
+      else (kind ^_msg message ^cause cause ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id))))
 
 (fn require_positive_limits [limits] ^^private
   (if_not (== ($head limits) InvocationLimits)
@@ -1446,7 +1446,7 @@
     when (TaskOutcome/error error)
       error
     when (TaskOutcome/fault fault) (let message fault/.message)
-      (PluginCleanupError ^_msg $"effect task panicked: ${message}" ^_cause fault ^plugin nil ^instance_uid nil ^entry_id nil)
+      (PluginCleanupError ^_msg $"effect task panicked: ${message}" ^cause fault ^plugin nil ^instance_uid nil ^entry_id nil)
     else
       nil))
 
@@ -1494,7 +1494,7 @@
   (scope/entries .set (fresh_list))
   (scope/value .set nil)
   (if (== errors/.size 0) (return nil))
-  (PluginCleanupError ^_msg $"${errors/.size} effect cleanup operation(s) failed: ${errors}" ^errors errors ^_cause errors/0 ^plugin scope/owner/plugin/id ^instance_uid scope/owner/uid ^entry_id scope/owner/entry_id))
+  (PluginCleanupError ^_msg $"${errors/.size} effect cleanup operation(s) failed: ${errors}" ^errors errors ^cause errors/0 ^plugin scope/owner/plugin/id ^instance_uid scope/owner/uid ^entry_id scope/owner/entry_id))
 
 (fn owner_defer [owner, cleanup] ^^private
   (var scope (require_accepting_scope owner))
@@ -2015,7 +2015,7 @@
     (match task/.join
       when (TaskOutcome/error error)
         (errors .push error)
-      # Every entry is a Throwable: the first becomes the aggregate's `_cause`.
+      # Every entry is a Throwable: the first becomes the aggregate's `cause`.
       when (TaskOutcome/fault fault)
         (errors .push fault)
       when TaskOutcome/cancelled
@@ -2577,7 +2577,7 @@
   # A wrapped failure names its cause, which carries the plugin's own error.
   (if (absent? error) (return nil))
   (var text (try ($to_str error/.message) catch Throwable ($to_str error)))
-  (var cause (try error/_cause catch Throwable nil))
+  (var cause (try error/cause catch Throwable nil))
   (if_not (absent? cause) (set text $"${text}: $(failure_text cause)"))
   text)
 

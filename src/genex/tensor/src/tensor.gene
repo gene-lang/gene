@@ -21,7 +21,7 @@
 (fn tensor [shape : (List Int), values : (List (| Int F64))] : Tensor ^errors [TensorError]
   (check_size shape values/.size)
   (let data (try ($buffer F32 ($map values $to_float))
-    catch TypeFault (fail (TensorError ^_msg "value outside F32 range" ^_cause $err))))
+    catch TypeFault (fail (TensorError ^_msg "value outside F32 range" ^cause $err))))
   (Tensor ^shape ($freeze shape) ^data data))
 
 (fn ^^private zeros [shape] : Tensor ^errors [TensorError]
@@ -29,7 +29,7 @@
 
 (fn ^^private store [out i value] ^errors [TensorError]
   (try (out/data .set i value)
-    catch TypeFault (fail (TensorError ^_msg "result outside F32 range" ^_cause $err))))
+    catch TypeFault (fail (TensorError ^_msg "result outside F32 range" ^cause $err))))
 
 (fn ^^private axis_index [x axis] : Int ^errors [TensorError]
   (validate x)

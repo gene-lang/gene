@@ -108,7 +108,7 @@ the original error as its cause:
 (fn quiet [] ^errors []
   (fail (ParseError ^_msg "bad input")))
 (try (quiet)
-  catch ContractViolation [$err/.message $err/_cause/.message])
+  catch ContractViolation [$err/.message $err/cause/.message])
 # ["function 'quiet' raised an undeclared error" "bad input"]
 ```
 
@@ -159,7 +159,7 @@ of these names, including those from the protected body, escape the `try`.
 
 ## Causes and messages
 
-`^_cause` keeps the error that led to this one, so a boundary can report its
+`^cause` keeps the error that led to this one, so a boundary can report its
 own error without losing the original:
 
 ```gene runnable
@@ -168,10 +168,15 @@ own error without losing the original:
 (try
   (try (fail (FileMissing ^_msg "settings.json not found"))
     catch FileMissing
-      (fail (ConfigError ^_msg "cannot load config" ^_cause $err)))
-  catch ConfigError [$err/.message $err/_cause/.message])
+      (fail (ConfigError ^_msg "cannot load config" ^cause $err)))
+  catch ConfigError [$err/.message $err/cause/.message])
 # ["cannot load config" "settings.json not found"]
 ```
+
+`cause` is public data, so read it directly. `_msg` is private by convention:
+set it with `^_msg` when building an error, but read the message with
+`$err/.message`, because a type may override that. The language does not
+enforce the `_` prefix.
 
 A type can compute its message by overriding `message`, with exactly the
 signature `[] : Str ^errors []`:

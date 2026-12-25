@@ -44,7 +44,7 @@ proc emitErrorRuntime(emitter: var WebEmitter) =
       " = class extends " & base & " { static $gene_branch = \"" & branch & "\";" &
       emitter.recordStatics(jsName, fields) &
       " constructor" & ctorParams & " { super(fields?._msg ?? \"\");" &
-      " if (fields?._cause != null && $gene_branch_of(fields._cause) === null) $gene_type_error(\"" & jsName & " field _cause\", \"Throwable?\", fields._cause);" &
+      " if (fields?.cause != null && $gene_branch_of(fields.cause) === null) $gene_type_error(\"" & jsName & " field cause\", \"Throwable?\", fields.cause);" &
       " Object.assign(this, fields);" & recordMarker & " } });")
   # The Gene Throwable base: no own `message` or `name`, so a record's
   # closed-schema and equality loops over `Object.keys` see only its fields.
@@ -68,13 +68,13 @@ proc emitErrorRuntime(emitter: var WebEmitter) =
   inc emitter.indent
   emitter.line("const cls" & any & " = class extends parent { constructor(fields" & any & " = {}, body" & array & " = [], _in_progress = false, immutable = false) { super(fields, body, true, false); if (new.target === cls) $gene_init_builtin(this, fields, body, immutable); } };")
   emitter.line("Object.defineProperty(cls, \"name\", { value: name });")
-  emitter.line("Object.assign(cls, { $gene_name: name, $gene_error: true, $gene_fields: new Set([\"_msg\", \"_cause\", ...Object.keys(statics.$gene_extra ?? {})]) }, statics);")
+  emitter.line("Object.assign(cls, { $gene_name: name, $gene_error: true, $gene_fields: new Set([\"_msg\", \"cause\", ...Object.keys(statics.$gene_extra ?? {})]) }, statics);")
   emitter.line("return cls;")
   dec emitter.indent
   emitter.line("})());")
   dec emitter.indent
   emitter.line("}")
-  emitter.line("function $gene_init_builtin(self" & any & ", fields" & any & ", body" & array & ", immutable" & (if emitter.typescript: ": boolean" else: "") & ")" & " { if (fields._cause != null && $gene_branch_of(fields._cause) === null) $gene_type_error(`${self.constructor.$gene_name} field _cause`, \"Throwable?\", fields._cause); Object.assign(self, fields); self.$gene_body = body.map((value" & any & ") => value === undefined ? null : value); Object.defineProperty(self, Symbol.for(\"gene.record\"), { value: true }); if (immutable) { Object.freeze(self.$gene_body); Object.freeze(self); } }")
+  emitter.line("function $gene_init_builtin(self" & any & ", fields" & any & ", body" & array & ", immutable" & (if emitter.typescript: ": boolean" else: "") & ")" & " { if (fields.cause != null && $gene_branch_of(fields.cause) === null) $gene_type_error(`${self.constructor.$gene_name} field cause`, \"Throwable?\", fields.cause); Object.assign(self, fields); self.$gene_body = body.map((value" & any & ") => value === undefined ? null : value); Object.defineProperty(self, Symbol.for(\"gene.record\"), { value: true }); if (immutable) { Object.freeze(self.$gene_body); Object.freeze(self); } }")
   emitter.line("const $gene_error_root" & any & " = $gene_builtin_error(\"errorRoot\", \"Error\", $gene_throwable_base, { $gene_branch: \"error\" });")
   emitter.line("const $gene_fault_root" & any & " = $gene_builtin_error(\"faultRoot\", \"Fault\", $gene_throwable_base, { $gene_branch: \"fault\" });")
   for entry in WebBuiltinErrors:
@@ -85,8 +85,8 @@ proc emitErrorRuntime(emitter: var WebEmitter) =
   emitter.line("function $gene_match_failure(value" & any & ")" & any & " { return new $gene_match_fault({ _msg: `no pattern matched ${String(value)}` }); }")
   emitter.line("function $gene_path_failure(segment" & any & ")" & any & " { return new $gene_path_missing({ _msg: `Path segment ${String(segment)} is missing`, segment }); }")
   emitter.line("function $gene_end_of_stream_failure()" & any & " { return new $gene_end_of_stream({ _msg: \"end of stream\" }); }")
-  const contractFields = ["_msg", "_cause", "where", "expected", "actual"]
-  const hostFields = ["_msg", "_cause", "value"]
+  const contractFields = ["_msg", "cause", "where", "expected", "actual"]
+  const hostFields = ["_msg", "cause", "value"]
   emitter.builtinClass("$gene_contract_type", "contractViolation", "globalThis.Error", "fault",
                        "ContractViolation", contractFields)
   emitter.builtinClass("$gene_type_fault", "typeFault", "globalThis.TypeError", "fault",
@@ -104,7 +104,7 @@ proc emitErrorRuntime(emitter: var WebEmitter) =
                             ("$gene_runtime_error", "runtimeError", "globalThis.Error")]:
     emitter.line("const " & name & any & " = $gene_errors." & key & " ?? ($gene_errors." & key &
       " = class extends " & base & " { static $gene_branch = \"fault\"; static $gene_runtime = true;" &
-      emitter.recordStatics("RuntimeFault", ["_msg", "_cause"]) &
+      emitter.recordStatics("RuntimeFault", ["_msg", "cause"]) &
       " constructor(message" & str & ") { super(message); Object.assign(this, { _msg: message, $gene_body: [] });" &
       recordMarker & " } });")
   emitter.line("const $gene_node_faults = new Set([\"RuntimeFault\", \"MessageFault\", \"CallKindFault\", \"AssertionFault\", \"RuntimeLaneFault\", \"OrderFault\", \"RefFault\", \"ReplyAlreadySent\", \"ValueProtocolPending\", \"ValueNotHashable\", \"ValueOperationReentry\"]);")
@@ -159,7 +159,7 @@ proc emitErrorRuntime(emitter: var WebEmitter) =
   # Rows check Errors only: a Fault passes through unchanged.
   emitter.line("const error = $gene_wrap_thrown(value); if (checks === null || $gene_branch_of(error) !== \"error\") return error;")
   emitter.line("for (const check of checks) { try { check(error, \"error contract\"); } catch (_) { continue; } return error; }")
-  emitter.line("return new $gene_contract_type({ _msg: \"function '\" + where + \"' raised an undeclared error\", where, expected: checks.map(check => check.name), actual: error?.constructor?.name ?? \"Error\", _cause: error });")
+  emitter.line("return new $gene_contract_type({ _msg: \"function '\" + where + \"' raised an undeclared error\", where, expected: checks.map(check => check.name), actual: error?.constructor?.name ?? \"Error\", cause: error });")
   dec emitter.indent
   emitter.line("}")
   emitter.line("function $gene_raise_type_error(where" & str & ", expected" & str & ", value" & any & ")" & never & " { const message = `${where} expected ${expected}, got ${typeof value}`; throw new $gene_type_fault({ _msg: message, where, expected, actual: typeof value, actual_value: value }); }")

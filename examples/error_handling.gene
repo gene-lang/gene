@@ -36,7 +36,7 @@
     (checked)
     catch ContractViolation
       ($println $err/.message)
-      ($println $err/_cause/.message))
+      ($println $err/cause/.message))
 
   # A closure retains its own catch binding, including the Error formatter.
   (let describe_later

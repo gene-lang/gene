@@ -2,4 +2,4 @@
 
 {^for "runtime/Runtime/loader" ^doc "Takes a `LoaderOptions` and returns the `Loader` that reconciles manifests of plugin entries into live instances."}
 
-{^for "runtime/Loader/reconcile" ^doc "Takes a manifest `{^format 1 ^entries [...]}` (each entry has `^id`, `^plugin_id`, `^module`, `^config`) and an optional `ReconcileMode`, and returns a composition snapshot. Raises `CompositionError` when the manifest, the plugin directory or a staged candidate is rejected; `_cause` holds the reason."}
+{^for "runtime/Loader/reconcile" ^doc "Takes a manifest `{^format 1 ^entries [...]}` (each entry has `^id`, `^plugin_id`, `^module`, `^config`) and an optional `ReconcileMode`, and returns a composition snapshot. Raises `CompositionError` when the manifest, the plugin directory or a staged candidate is rejected; `cause` holds the reason."}

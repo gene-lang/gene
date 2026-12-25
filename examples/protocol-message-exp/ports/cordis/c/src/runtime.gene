@@ -319,7 +319,10 @@
 
 (fn cordis_failure [kind, message : Str, cause = nil, plugin = nil, instance_uid = nil, entry_id = nil] ^^private
   (fail
-    (kind ^_msg message ^cause cause ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id)))
+    (if (== ($head cause) List)
+      (kind ^_msg message ^errors cause ^cause (if cause/.empty? nil else cause/0)
+        ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id)
+      else (kind ^_msg message ^cause cause ^plugin plugin ^instance_uid instance_uid ^entry_id entry_id))))
 
 (fn require_positive_limits [limits] ^^private
   (if_not (== ($head limits) InvocationLimits)
@@ -1367,7 +1370,7 @@
     when (TaskOutcome/error error)
       error
     when (TaskOutcome/fault fault) (let message fault/.message)
-      (PluginCleanupError ^_msg $"effect task panicked: ${message}" ^cause message ^plugin nil ^instance_uid nil ^entry_id nil)
+      (PluginCleanupError ^_msg $"effect task panicked: ${message}" ^cause fault ^plugin nil ^instance_uid nil ^entry_id nil)
     else
       nil))
 
@@ -1415,7 +1418,7 @@
   (scope/entries .set (fresh_list))
   (scope/value .set nil)
   (if (== errors/.size 0) (return nil))
-  (PluginCleanupError ^_msg $"${errors/.size} effect cleanup operation(s) failed: ${errors}" ^cause errors ^plugin scope/owner/plugin/id ^instance_uid scope/owner/uid ^entry_id scope/owner/entry_id))
+  (PluginCleanupError ^_msg $"${errors/.size} effect cleanup operation(s) failed: ${errors}" ^errors errors ^cause errors/0 ^plugin scope/owner/plugin/id ^instance_uid scope/owner/uid ^entry_id scope/owner/entry_id))
 
 (fn owner_defer [owner, cleanup] ^^private
   (var scope (require_accepting_scope owner))

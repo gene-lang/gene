@@ -2447,7 +2447,7 @@ proc evaluateMacroValue(c: var Compiler, def: MacroDef,
     failure.errorDetail = error.errorDetail
     # Every expansion failure, a Panic included, is a compile failure. What
     # the macro raised is named by type and message for the CompileError's
-    # `_cause`; the value itself belongs to the macro phase.
+    # `cause`; the value itself belongs to the macro phase.
     if error.causeType.len > 0:
       failure.causeType = error.causeType
       failure.causeMessage = error.causeMessage

@@ -22,7 +22,7 @@
   # is rejected as an Error, with the native's complaint kept as the cause.
   (let url (try ($web/module_url payload/asset)
     catch Fault
-      (fail (Error ^_msg "A browser client needs a web_module or web/load asset." ^_cause $err))))
+      (fail (Error ^_msg "A browser client needs a web_module or web/load asset." ^cause $err))))
   (let style (stylesheet_url payload/style))
   (let scope (?? payload/scope "page"))
   (if (! (["page" "view"] .contains? scope))

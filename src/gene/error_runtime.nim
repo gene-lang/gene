@@ -550,7 +550,7 @@ proc buildThrowableTypes(root: Scope) =
   ## compiled from source so the root's `message` has exactly the contract a
   ## subtype's `^^override` is checked against.
   let compiled = compileSource(
-    "(type Throwable ^props {^_msg Str? ^_cause Throwable?} " &
+    "(type Throwable ^props {^_msg Str? ^cause Throwable?} " &
     "(message message [] : Str ^errors [] (?? self/_msg \"\")))",
     sourceName = "<builtin Throwable>")
   let proto = compiled.typeProtos[0]
@@ -650,7 +650,7 @@ proc makeErrorContractViolation(error: ref GeneError, allowed: seq[Value],
   props["where"] = newStr(name)
   props["expected"] = newList(allowed, immutable = true)
   props["actual"] = error.errVal.head
-  props["_cause"] = error.errVal
+  props["cause"] = error.errVal
   let value = newNode(builtInTypeHead(scope, "ContractViolation"), props = props)
   result = newException(GeneError, message)
   result.errVal = value
@@ -702,7 +702,7 @@ proc errorDisplayMessage*(error: ref GeneError, scope: Scope): string =
   "ordinary error"
 
 proc errorCauseChain*(error: ref GeneError, scope: Scope): string =
-  ## The `_cause` chain under a reported Throwable, one
+  ## The `cause` chain under a reported Throwable, one
   ## `caused by: Type: message` line per link (§4.9). Depth is capped at 8 and
   ## each link's text is bounded: a chain carries untrusted messages.
   const maxDepth = 8
@@ -712,7 +712,7 @@ proc errorCauseChain*(error: ref GeneError, scope: Scope): string =
   var current = error.errVal
   var depth = 0
   while current.kind == vkNode and current.head.kind == vkType:
-    let cause = current.props.getOrDefault("_cause", NIL)
+    let cause = current.props.getOrDefault("cause", NIL)
     if cause.kind != vkNode or cause.head.kind != vkType: break
     if depth == maxDepth:
       result.add "\n  ... further causes omitted"

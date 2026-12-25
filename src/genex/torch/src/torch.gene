@@ -28,7 +28,7 @@
   (try
     (Tensor ^shape ($freeze [rows outputs]) ^data ($binary/unpack_le F32 scores))
     catch DecodeError
-      (fail (InferenceError ^_msg "invalid native scores" ^_cause $err))))
+      (fail (InferenceError ^_msg "invalid native scores" ^cause $err))))
 
 # Keep the owned pointer and its library together behind the two operations.
 (type Session ^props {^predict_fn Any ^close_fn Any}
@@ -84,4 +84,4 @@
     (try (connect library model dims)
       unwind ($ffi/Library/close library))
     catch NativeLibraryError
-      (fail (InferenceError ^_msg $err/.message ^_cause $err))))
+      (fail (InferenceError ^_msg $err/.message ^cause $err))))

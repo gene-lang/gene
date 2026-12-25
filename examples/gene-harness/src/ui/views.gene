@@ -34,7 +34,7 @@
     when (TaskOutcome/ok value) value
     when (TaskOutcome/error error) (fail (WebComponentError ^_msg error/.message))
     when (TaskOutcome/fault fault) (let message fault/.message)
-      (fail (WebComponentError ^_cause fault
+      (fail (WebComponentError ^cause fault
         ^_msg (if (== ($head fault) Panic) $"component render panicked: ${message}" else message)))
     else (fail (WebComponentError ^_msg "component render exceeded its budget or was cancelled"))))
 

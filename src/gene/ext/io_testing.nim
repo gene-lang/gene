@@ -14,7 +14,7 @@ proc ioTestingErrorValue(scope: Scope, kind, operation: string, id: uint64,
   if transferred >= 0:
     props["bytes_transferred"] = newInt(transferred)
   if cause.kind != vkNil:
-    props["_cause"] = cause
+    props["cause"] = cause
   let typ = builtinBinding(scope, kind)
   newNode(if typ.kind == vkType: typ else: newSym(kind),
           props = props, immutable = true)

@@ -1613,7 +1613,7 @@ when not defined(geneWasm):
       # A macro's failure keeps what it raised as the cause.
       var extra: seq[(string, Value)]
       if error.causeType.len > 0:
-        extra.add ("_cause", compileFailureCause(scope, error.causeType,
+        extra.add ("cause", compileFailureCause(scope, error.causeType,
                                                  error.causeMessage))
       raiseBuiltinError("CompileError", "web/load: " & error.msg, extra = extra)
     except CatchableError as error:

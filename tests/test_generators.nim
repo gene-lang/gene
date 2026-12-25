@@ -60,7 +60,7 @@ suite "explicit generator declarations":
       (let a (allowed))
       (let b (denied))
       [(a .next) (try (a .close) catch CloseError $err/.message)
-       (b .next) (try (b .close) catch ContractViolation $err/_cause/.message)
+       (b .next) (try (b .close) catch ContractViolation $err/cause/.message)
        (a .has_next) (b .has_next) (a .close) (b .close)]
     """), newGlobalScope())
     check value.print == "[1 \"close\" 2 \"denied\" false false nil nil]"

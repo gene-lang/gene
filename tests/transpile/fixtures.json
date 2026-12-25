@@ -4578,8 +4578,8 @@
     },
     {
       "id": "callable.error_row",
-      "source": "(type Boom : Error ^props {^n Int} (message message [] : Str ^errors [] ^^override \"boom\")) (fn bad [x : Int] : Int (fail (Boom ^n x))) (fn run [] : (List Bool) (let allow : (Callable [Int] Int ^errors [Boom]) bad) (let deny : (Callable [Int] Int ^errors []) bad) [(try (allow 1) false catch Boom true) (try (deny 1) false catch ContractViolation (let cause : Boom $err/_cause) (== cause/n 1))]) (run)",
-      "web_source": "(mod callable_error_row ^profile web) (type Boom : Error ^props {^n Int} (message message [] : Str ^errors [] ^^override \"boom\")) (fn bad [x : Int] : Int (fail (Boom ^n x))) (fn run [] : (List Bool) (let allow : (Callable [Int] Int ^errors [Boom]) bad) (let deny : (Callable [Int] Int ^errors []) bad) [(try (allow 1) false catch Boom true) (try (deny 1) false catch ContractViolation (let cause : Boom $err/_cause) (== cause/n 1))])",
+      "source": "(type Boom : Error ^props {^n Int} (message message [] : Str ^errors [] ^^override \"boom\")) (fn bad [x : Int] : Int (fail (Boom ^n x))) (fn run [] : (List Bool) (let allow : (Callable [Int] Int ^errors [Boom]) bad) (let deny : (Callable [Int] Int ^errors []) bad) [(try (allow 1) false catch Boom true) (try (deny 1) false catch ContractViolation (let cause : Boom $err/cause) (== cause/n 1))]) (run)",
+      "web_source": "(mod callable_error_row ^profile web) (type Boom : Error ^props {^n Int} (message message [] : Str ^errors [] ^^override \"boom\")) (fn bad [x : Int] : Int (fail (Boom ^n x))) (fn run [] : (List Bool) (let allow : (Callable [Int] Int ^errors [Boom]) bad) (let deny : (Callable [Int] Int ^errors []) bad) [(try (allow 1) false catch Boom true) (try (deny 1) false catch ContractViolation (let cause : Boom $err/cause) (== cause/n 1))])",
       "web_export": "run",
       "expected_value": {
         "kind": "list",
@@ -6481,8 +6481,8 @@
     },
     {
       "id": "errors.gradual_contract_cause",
-      "source": "(type AppError : Error) (fn broken [] : Str ^errors [] (fail (AppError ^_msg \"original\"))) (fn outer [] : Str ^errors [] (broken)) (try (outer) catch ContractViolation $err/_cause/.message)",
-      "web_source": "(mod errors_gradual_contract_cause ^profile web) (type AppError : Error) (fn broken [] : Str ^errors [] (fail (AppError ^_msg \"original\"))) (fn outer [] : Str ^errors [] (broken)) (fn run [] : Str (try (outer) catch ContractViolation $err/_cause/.message))",
+      "source": "(type AppError : Error) (fn broken [] : Str ^errors [] (fail (AppError ^_msg \"original\"))) (fn outer [] : Str ^errors [] (broken)) (try (outer) catch ContractViolation $err/cause/.message)",
+      "web_source": "(mod errors_gradual_contract_cause ^profile web) (type AppError : Error) (fn broken [] : Str ^errors [] (fail (AppError ^_msg \"original\"))) (fn outer [] : Str ^errors [] (broken)) (fn run [] : Str (try (outer) catch ContractViolation $err/cause/.message))",
       "web_export": "run",
       "expected_value": {
         "kind": "str",
@@ -6541,8 +6541,8 @@
     },
     {
       "id": "errors.gradual_default_row",
-      "source": "(type AppError : Error) (fn defaults [x : Str = (fail (AppError ^_msg \"default\"))] : Str ^errors [] x) (try (defaults) catch ContractViolation $err/_cause/.message)",
-      "web_source": "(mod errors_gradual_default_row ^profile web) (type AppError : Error) (fn defaults [x : Str = (fail (AppError ^_msg \"default\"))] : Str ^errors [] x) (fn run [] : Str (try (defaults) catch ContractViolation $err/_cause/.message))",
+      "source": "(type AppError : Error) (fn defaults [x : Str = (fail (AppError ^_msg \"default\"))] : Str ^errors [] x) (try (defaults) catch ContractViolation $err/cause/.message)",
+      "web_source": "(mod errors_gradual_default_row ^profile web) (type AppError : Error) (fn defaults [x : Str = (fail (AppError ^_msg \"default\"))] : Str ^errors [] x) (fn run [] : Str (try (defaults) catch ContractViolation $err/cause/.message))",
       "web_export": "run",
       "expected_value": {
         "kind": "str",
@@ -6669,8 +6669,8 @@
     },
     {
       "id": "generator.close_row",
-      "source": "(type Cleanup : Error) (fn ^^generator values [] : (Stream Int Never)\n(try (yield 1) ensure (fail (Cleanup ^_msg \"close\")))) (fn run [] : Str (let s (values)) (s .next)\n(try (s .close) \"missing\" catch ContractViolation $err/_cause/.message)) (run)",
-      "web_source": "(mod generator_close_row ^profile web) (type Cleanup : Error) (fn ^^generator values [] : (Stream Int Never)\n(try (yield 1) ensure (fail (Cleanup ^_msg \"close\")))) (fn run [] : Str (let s (values)) (s .next)\n(try (s .close) \"missing\" catch ContractViolation $err/_cause/.message))",
+      "source": "(type Cleanup : Error) (fn ^^generator values [] : (Stream Int Never)\n(try (yield 1) ensure (fail (Cleanup ^_msg \"close\")))) (fn run [] : Str (let s (values)) (s .next)\n(try (s .close) \"missing\" catch ContractViolation $err/cause/.message)) (run)",
+      "web_source": "(mod generator_close_row ^profile web) (type Cleanup : Error) (fn ^^generator values [] : (Stream Int Never)\n(try (yield 1) ensure (fail (Cleanup ^_msg \"close\")))) (fn run [] : Str (let s (values)) (s .next)\n(try (s .close) \"missing\" catch ContractViolation $err/cause/.message))",
       "web_export": "run",
       "expected_value": {
         "kind": "str",

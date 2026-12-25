@@ -79,7 +79,7 @@ suite "errors — gradual runtime contract":
   test "a caught error reads an undeclared name as nil":
     errorContractCheck """
       (type NotFound : Error ^props {^path Str})
-      (try (fail (NotFound ^path "/x")) catch Error [$err/path $err/code $err/_cause])
+      (try (fail (NotFound ^path "/x")) catch Error [$err/path $err/code $err/cause])
     """, "[\"/x\" nil nil]"
 
   test "a message override runs on each read":
@@ -109,7 +109,7 @@ suite "errors — gradual runtime contract":
         "(type Bad : Error (message message [] : Str ^^override \"x\"))",
         "(type Bad : Error (message message [] : Str ^errors [Error] ^^override \"x\"))",
         "(type Bad : Error ^props {^_msg Str})",
-        "(type Bad : Error ^props {^_cause Any})"]:
+        "(type Bad : Error ^props {^cause Any})"]:
       expect GeneError: discard gradualErrorEval(declaration)
 
   test "the Error protocol forms and the message shortcut are gone":
@@ -179,8 +179,8 @@ suite "errors — gradual runtime contract":
       (fn outer [] ^errors [] (middle))
       (try (outer)
         catch Probe "wrong"
-        catch ContractViolation [$err/where $err/_cause/_msg
-          $err/_cause/.message])
+        catch ContractViolation [$err/where $err/cause/_msg
+          $err/cause/.message])
     """, "[\"closed\" \"cause\" \"cause\"]"
 
   test "checked callable views create the same single violation":
@@ -189,7 +189,7 @@ suite "errors — gradual runtime contract":
         (fn [] (fail (Probe ^_msg "view cause"))))
       (fn outer [] ^errors [] (guarded))
       (try (outer) catch ContractViolation
-        [$err/where $err/_cause/.message])
+        [$err/where $err/cause/.message])
     """, "[\"Callable contract\" \"view cause\"]"
 
   test "faults pass error rows, errors are checked, whoever builds them":
@@ -203,7 +203,7 @@ suite "errors — gradual runtime contract":
         (try (generated) catch Throwable (set original $err) (fail $err)))
       [(try (generated) catch Error "wrong" catch TypeFault "generated")
        (try (explicit) catch Error "wrong" catch TypeFault $err/.message)
-       (try (ordinary) catch ContractViolation $err/_cause/.message)
+       (try (ordinary) catch ContractViolation $err/cause/.message)
        (try (again) catch TypeFault (same? original $err))]
     """, "[\"generated\" \"user\" \"probe\" true]"
 
@@ -211,9 +211,9 @@ suite "errors — gradual runtime contract":
     errorContractCheck """
       (type Outer : Error)
       (let inner (Probe ^_msg "inner"))
-      (let outer (Outer ^_msg "outer" ^_cause inner))
-      [outer/_cause/.message
-       (try (Outer ^_cause 3) catch TypeFault "rejected")]
+      (let outer (Outer ^_msg "outer" ^cause inner))
+      [outer/cause/.message
+       (try (Outer ^cause 3) catch TypeFault "rejected")]
     """, "[\"inner\" \"rejected\"]"
 
   test "default-expression failures belong to the callee's row":
@@ -221,7 +221,7 @@ suite "errors — gradual runtime contract":
       (fn with_default [x = (fail (Probe ^_msg "default"))] ^errors [] x)
       [(with_default 7)
        (try (with_default) catch ContractViolation
-         [$err/where $err/_cause/.message])]
+         [$err/where $err/cause/.message])]
     """, "[7 [\"with_default\" \"default\"]]"
 
   test "an error formats through its own type wherever it is caught":
@@ -1773,7 +1773,7 @@ suite "errors — panics at runtime boundaries":
     check gradualErrorEval("""
       (fn probe [form]
         (try (eval ^in (env) form) nil
-          catch CompileError [($head $err/_cause) $err/_cause/.message]))
+          catch CompileError [($head $err/cause) $err/cause/.message]))
       [(probe (quote (do (macro m [] (panic "macro panic")) (m))))
        (probe (quote (do (macro m [] (let n : Int "x") 1) (m))))]
     """).print() == "[[(type Panic) \"macro panic\"] [(type TypeFault) \"var 'n' expected Int, got Str\"]]"

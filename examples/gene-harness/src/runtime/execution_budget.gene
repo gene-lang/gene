@@ -78,7 +78,7 @@
       when (TaskOutcome/error error) (fail error)
       when (TaskOutcome/fault fault) (let message fault/.message)
         (if (== ($head fault) Panic)
-          (fail (CallbackCancelled ^deadline false ^_cause fault ^_msg $"Plugin callback panic: ${message}"))
+          (fail (CallbackCancelled ^deadline false ^cause fault ^_msg $"Plugin callback panic: ${message}"))
           else (fail fault))
       when TaskOutcome/cancelled
         (let expired (>= ($os/monotonic_ms) scope/deadline_ms))

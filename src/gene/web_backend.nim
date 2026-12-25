@@ -857,7 +857,7 @@ type WebBuiltinError = tuple[name, js, parent: string, fault: bool, fields: stri
 const WebBuiltinErrors: array[18, WebBuiltinError] = [
   ## Built-in Throwable types the web runtime defines as classes, which user
   ## code can construct and subtype as on the VM. Fields beyond `_msg` and
-  ## `_cause` follow the VM's declarations. MessageFault and CallKindFault are
+  ## `cause` follow the VM's declarations. MessageFault and CallKindFault are
   ## TypeFaults on the VM; here `catch TypeFault` tests them too.
   ("Error", "$gene_error_root", "", false, ""),
   ("Fault", "$gene_fault_root", "", true, ""),
@@ -1758,7 +1758,7 @@ proc parseWebTypeDecl(analysis: WebAnalysis, form: Value,
       result.faultBranch = form.body[2].symVal == "Fault"
       result.fields.add WebField(sourceName: "_msg", emittedName: "_msg",
         typ: analysis.parseAnnotation(newSym("Str?"), loc), optional: true)
-      result.fields.add WebField(sourceName: "_cause", emittedName: "_cause",
+      result.fields.add WebField(sourceName: "cause", emittedName: "cause",
         typ: analysis.parseAnnotation(newSym("Throwable?"), loc), optional: true)
     else:
       result.parentName = form.body[2].symVal
@@ -1768,7 +1768,7 @@ proc parseWebTypeDecl(analysis: WebAnalysis, form: Value,
     if fields.kind != vkMap:
       raise webError(loc, "web type ^props must be a property map")
     for name, annotation in fields.mapEntries:
-      if result.errorRoot and name in ["_msg", "_cause"]:
+      if result.errorRoot and name in ["_msg", "cause"]:
         raise webError(loc, "type " & result.sourceName &
           " redeclares inherited field: " & name)
       let typ = analysis.parseAnnotation(annotation, loc)
@@ -5629,7 +5629,7 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
     if parent.len == 0:
       result.fields.add WebField(sourceName: "_msg", emittedName: "_msg",
         typ: parseWebType(newSym("Str?"), builtinLoc), optional: true)
-      result.fields.add WebField(sourceName: "_cause", emittedName: "_cause",
+      result.fields.add WebField(sourceName: "cause", emittedName: "cause",
         typ: parseWebType(newSym("Throwable?"), builtinLoc), optional: true)
     if fields.len > 0:
       for key, annotation in read(fields).mapEntries:
@@ -5655,7 +5655,7 @@ proc analyzeWebUnitWithImports(unit: SourceUnit, sourcePath: string,
     for field in ["expected", "actual"]:
       declaration.fields.add WebField(sourceName: field, emittedName: field,
         typ: if name == "TypeFault": webType(wtkStr) else: webType(wtkAny))
-    declaration.fields.add WebField(sourceName: "_cause", emittedName: "_cause",
+    declaration.fields.add WebField(sourceName: "cause", emittedName: "cause",
       typ: parseWebType(newSym("Throwable?"), SourceLoc()), optional: true)
     analysis.typeDecls[name] = declaration
   analysis.protocolDecls["Callable"] = WebProtocolDecl(
@@ -8282,7 +8282,7 @@ proc emitValidators(emitter: var WebEmitter, module: WebModule, boundOnly = fals
     collectValidatorTypes(extern.returnType, types)
   for declaration in module.types:
     # Inherited fields too: `$gene_validate` checks a built-in parent's fields
-    # (TypeFault's `where`, Error's `_cause`) that nothing else may name.
+    # (TypeFault's `where`, Error's `cause`) that nothing else may name.
     for field in allFields(module, declaration): collectValidatorTypes(field.typ, types)
     for bodyType in declaration.bodyFields:
       collectValidatorTypes(bodyType, types)
