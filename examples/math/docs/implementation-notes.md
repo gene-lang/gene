@@ -185,19 +185,21 @@ changes the calculus.
 - `error/charge` spends work units; `charge_node` also counts input nodes.
 - Validation charges one unit per visited input node (so fuel can be exhausted
   during validation, §7.2.14) and enforces `max_depth` separately.
-- Shifting and substitution charge per visited node, including the `shift(1, 0,
-  s)` performed at each binder crossing. Substitution is therefore observable
-  work, not free.
-- `whnf`, `normalize`, and both structural comparisons charge per step or node
-  pair. `def_eq` charges the initial comparison and all fallback work to the same
-  counter.
+- Shifting and substitution charge per visited node. `subst` defers shifting
+  the replacement until a matching variable is reached, and `subst_top` folds
+  the substitution and downward shift into a single pass (matching §5.4 by
+  construction). Substitution remains observable work charged to the budget.
+- `whnf`, `normalize`, and structural comparison charge per step or node pair.
+  `def_eq` compares structurally first, then uses weak-head reduction and
+  component-wise spine comparison so identical subterms on both sides do not
+  unfold unnecessarily; all work shares the same counter.
 - Each declaration creates one budget in `check_declaration`; the public entry
   points create one budget per query after replay.
 
 Defaults are in `error/default_limits`: fuel 400000, nodes 20000, depth 200.
 They are calibrated so every spec and example finishes on the first budget.
 `tests/reduction_spec.gene` calibrates the structural-first test explicitly
-(fourteen units for the sample tree).
+(seventeen units for the duplicating-redex sample tree).
 
 ## 6. Error codes
 
@@ -316,9 +318,13 @@ Bruijn form.
 - **Typing diagnostics lack binder hints.** Validation errors carry a path into
   the raw input; typing errors print canonical terms, because hints are stripped
   from the core and no core-to-raw path map is maintained.
-- **Performance is prototype-grade.** Environment lookup is a linear scan,
-  freezing copies validated trees, normalization has no sharing or thunking, and
-  `Let` is exponential in the worst case by design.
+- **Performance is prototype-grade.** The environment is an ordered immutable
+  `PropMap` (`#{}`) with O(1) interned-key lookup and persistent `.assoc`
+  extension; `def_eq` uses structural-first + WHNF spine conversion and
+  `subst_top` runs in one pass without redundant internal `$freeze` copies.
+  `validate_term` and public `infer` still deep-freeze returned trees,
+  normalization has no sharing or thunking, and `Let` is exponential in the
+  worst case by design.
 - **Restricted inductives only.** No mutual or nested families, general recursion,
   elimination from `Prop` into data, axioms, cumulativity, universe polymorphism,
   proof irrelevance, metas, or tactics. The MVP reference checker still checks

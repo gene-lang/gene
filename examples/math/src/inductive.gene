@@ -4,7 +4,7 @@
 (import head_tag is_list is_natural ^from "./data")
 (import Budget Limits new_budget charge charge_node reject ^from "./errors")
 (import const_term sort_term var_term pi_term lam_term is_qualified_name validate_term_in ^from "./term")
-(import shift scope_check ^from "./binding")
+(import shift_term scope_check ^from "./binding")
 (import env_has env_extend ^from "./environment")
 (import infer_type infer_sort ensure_sort ^from "./kernel")
 (import spine apply_spine ^from "./application")
@@ -143,7 +143,7 @@
   args)
 
 (fn weaken_args [args, offset : Int, budget : Budget] : (List Any)
-  ($map args (fn [arg] (shift offset 0 arg budget))))
+  ($map args (fn [arg] (shift_term offset 0 arg budget))))
 
 (fn branch_type [ctor, data : Bool, depth : Int, budget : Budget] : Node
   (let n ctor/arity)
@@ -163,7 +163,7 @@
   (telescope [ctor/fields... ihs...] result budget))
 
 (fn admit_recursor [environment, family : Str, name : Str, data : Bool, target_sort : Int,
-                    indices, ctors, limits : Limits, budget : Budget] : (List Any)
+                    indices, ctors, limits : Limits, budget : Budget] : Map
   (let index_count ($size indices))
   (let n ($size ctors))
   (let ty (const_term family))
@@ -183,7 +183,7 @@
   (env_extend environment ($freeze {^kind "recursor" ^name name ^family family ^type checked
     ^reducible false ^branch_count n ^arity (+ n index_count 2)})))
 
-(fn check_inductive [environment, raw, limits : Limits] : (List Any)
+(fn check_inductive [environment, raw, limits : Limits] : Map
   (let budget (new_budget limits))
   (charge_node budget)
   (let form (validate_inductive_form raw))

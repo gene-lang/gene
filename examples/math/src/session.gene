@@ -46,7 +46,7 @@
         (let core (validate_term_in term limits budget))
         (let environment (replay_library session/declarations limits))
         (scope_check environment 0 core budget)
-        (let inferred (infer_type environment [] core budget))
+        (let inferred ($freeze (infer_type environment [] core budget)))
         (let text (pretty_term inferred))
         `(Inferred ^type %inferred ^type_display %text)))))
 

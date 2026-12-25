@@ -80,7 +80,28 @@
   (it "does not reduce an application whose function is not a lambda" []
     (assert_equal (reduced (opaque_environment)
                            (app_term (const_term "Math.identity") (sort_term 0)))
-                  "(App (Const \"Math.identity\") (Sort 0))")))
+                  "(App (Const \"Math.identity\") (Sort 0))"))
+
+  (it "peels multi-argument lambda spines and flattens partial transparent applications" []
+    # Hand trace: ((λ _ : Sort 1. λ _ : Sort 1. λ x : Sort 1. x) (Sort 0) (Sort 2) (Sort 3))
+    # -> subst_top (Sort 0) -> subst_top (Sort 2) -> subst_top (Sort 3) (Var 0) = (Sort 3).
+    (let curried
+      (lam_term (sort_term 1)
+        (lam_term (sort_term 1)
+          (lam_term (sort_term 1) (var_term 0)))))
+    (let multi
+      (app_term (app_term (app_term curried (sort_term 0)) (sort_term 2)) (sort_term 3)))
+    (assert_equal (reduced (empty_environment) multi) "(Sort 3)")
+    # Transparent definition expanding to a partial application (App f a) flattens
+    # into the outer spine before beta reduction.
+    (let partial_env
+      (env_extend (empty_environment)
+        (declaration_entry "definition" "Math.partial"
+          (pi_term (sort_term 1) (sort_term 1))
+          (app_term (lam_term (sort_term 1) (lam_term (sort_term 1) (var_term 1))) (sort_term 0))
+          true)))
+    (assert_equal (reduced partial_env (app_term (const_term "Math.partial") (sort_term 2)))
+                  "(Sort 0)")))
 
 (describe "full normalization"
   (it "normalizes inside arguments and annotations" []
@@ -137,16 +158,33 @@
 
   (it "compares identical terms even when normalization would exhaust fuel" []
     # §7.1.12: the structural comparison fits, the full normalization does not.
-    (let term (app_term (lam_term (sort_term 1) (var_term 0))
-                        (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0))))
-    # The tree has nine nodes and five scalar leaves, so the structural
-    # comparison charges fourteen units. Full normalization needs more.
-    (let size 14)
+    (let inner (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+    (let term (app_term (lam_term (sort_term 1) (pi_term (var_term 0) (var_term 0))) inner))
+    # The tree has 11 nodes and 6 scalar leaves, so structural comparison
+    # charges 17 units. Normalization duplicates and normalizes `inner` twice.
+    (let size 17)
     (let tight (make_limits ^fuel size))
     ($assert (def_eq (empty_environment) term term (new_budget tight)))
     # The same budget is not enough to normalize the term.
     (assert_equal (outcome (fn [] (normalize (empty_environment) term (new_budget tight))))
                   "INCONCLUSIVE/fuel"))
+
+  (it "compares neutral spines component-wise and rejects head, arity, or argument mismatches" []
+    (let environment
+      (env_extend (opaque_environment)
+        (declaration_entry "definition" "Math.prop"
+          (sort_term 1) (sort_term 0) true)))
+    (let id (const_term "Math.identity"))
+    (let redex (app_term (lam_term (sort_term 1) (var_term 0)) (sort_term 0)))
+    # Identical first argument (Math.prop) matches structurally without unfolding,
+    # while the second argument reduces via beta.
+    (let lhs (app_term (app_term id (const_term "Math.prop")) redex))
+    (let rhs (app_term (app_term id (const_term "Math.prop")) (sort_term 0)))
+    ($assert (def_eq environment lhs rhs (fresh)))
+    # Negative cases: mismatched arity, mismatched head, mismatched nested arg.
+    ($assert (! (def_eq environment lhs (app_term id (const_term "Math.prop")) (fresh))))
+    ($assert (! (def_eq environment (app_term id (sort_term 0)) (app_term (var_term 0) (sort_term 0)) (fresh))))
+    ($assert (! (def_eq environment lhs (app_term (app_term id (const_term "Math.prop")) (sort_term 1)) (fresh)))))
 
   (it "returns NotEqual only after both sides normalize within budget" []
     (let tight (make_limits ^fuel 2))

@@ -170,6 +170,38 @@
     (assert_equal (outcome (fn [] (scope_check (empty_environment) 0 result (fresh))))
                   "ACCEPTED"))
 
+  (it "matches two-pass subst_top on variables below, at, and above nested binders" []
+    # Hand trace against §5.4:
+    #   body = Lam (Var 1) (Lam (Var 0) (App (Var 2) (Var 3)))
+    #   r    = Var 5
+    # Two-pass:
+    #   lifted = shift(1, 0, Var 5) = Var 6
+    #   subst(0, Var 6, body):
+    #     domain Var 1 (at depth 0): != 0 -> Var 1
+    #     inner domain Var 0 (at depth 1): != 1 -> Var 0
+    #     inner body App (Var 2) (Var 3) (at depth 2):
+    #       Var 2 == 2 -> shift(2, 0, Var 6) = Var 8
+    #       Var 3 != 2 -> Var 3
+    #   shift(-1, 0, Lam (Var 1) (Lam (Var 0) (App (Var 8) (Var 3)))):
+    #     domain Var 1 (>= 0) -> Var 0
+    #     inner domain Var 0 (< 1) -> Var 0
+    #     inner body: Var 8 (>= 2) -> Var 7; Var 3 (>= 2) -> Var 2
+    # Result: (Lam (Var 0) (Lam (Var 0) (App (Var 7) (Var 2))))
+    (let body (lam_term (var_term 1)
+                (lam_term (var_term 0)
+                  (app_term (var_term 2) (var_term 3)))))
+    (assert_equal (substituted_top (var_term 5) body)
+                  "(Lam (Var 0) (Lam (Var 0) (App (Var 7) (Var 2))))")
+    # Public subst_top still returns an immutable tree.
+    (let frozen (subst_top (var_term 5) body (fresh)))
+    (let failure (try (frozen .push (sort_term 0)) "mutated" catch Throwable $err/.message))
+    ($assert ($str/contains? failure "immutable"))
+    # Exhausting fuel or passing a non-core term still fails deterministically.
+    (assert_equal (outcome (fn [] (subst_top (var_term 0) body (new_budget (make_limits ^fuel 2)))))
+                  "INCONCLUSIVE/fuel")
+    (assert_equal (outcome (fn [] (subst_top (sort_term 0) `(Bogus 0) (fresh))))
+                  "E_BINDING"))
+
   (it "checks the environment in shadowed and erased positions" []
     (let environment (env_extend (empty_environment)
                                  (declaration_entry "definition" "Math.p"

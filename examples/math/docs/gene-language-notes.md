@@ -72,6 +72,7 @@ of 3 and 8. Items 5, 6, 10, and 12 are real.
 | 11 | docs/footgun | low | Throwable messages are methods, not properties |
 | 12 | tooling | low | `gene doc` does not surface declaration-level docs |
 | 13 | tooling | low | strict error mode needs `^errors` rows on every public callable |
+| 14 | runtime | medium | `$freeze` re-walks and deep-copies values already marked `deepFrozen` |
 
 ## 1. `repeat` leaked operand-stack values (high; fixed 2026-11-20)
 
@@ -427,6 +428,26 @@ targets Gene's default `dynamic` mode; the tradeoff is recorded in
 
 Suggested fix: allow a module-level default row or infer `^errors` for callables
 that cannot raise, and name the needed types in the diagnostic.
+
+## 14. `$freeze` re-walks and deep-copies values already marked `deepFrozen` (medium)
+
+`freezeValue` in `src/gene/vm.nim` sets `deepFrozen = true` on frozen Lists,
+Maps, and Nodes, but does not short-circuit when called on a value that is
+already `deepFrozen`. Building a persistent structure by calling
+`($freeze [old... item])` or calling `$freeze` on every intermediate tree
+operation (`shift`, `subst_top`) therefore re-copies every already-frozen
+subtree from root to leaves, turning O(N) replay into O(N² × tree size).
+
+Workaround used here: `src/environment.gene` stores the environment as an
+immutable `PropMap` (`#{}`) extended via `.assoc` (which preserves immutability
+without re-freezing already-frozen entry ASTs), and internal kernel helpers
+(`shift_term`, `subst_top_term`) omit intermediate `$freeze` passes while
+`validate_term_in`, `declaration_entry`, and public `infer` freeze at the
+boundary.
+
+Suggested fix: short-circuit `freezeValue` when `value.isDeepFrozen` is true
+and return `value` unchanged (safe because a deep-frozen value and all of its
+reachable descendants are immutable).
 
 ## Verified fine (not bugs)
 

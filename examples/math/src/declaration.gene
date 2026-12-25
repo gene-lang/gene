@@ -124,7 +124,7 @@
 # Steps (§5.7): wrapper shape and unique name; validate both terms and check
 # their scope in the empty local context; infer the declared sort (a theorem
 # must be `Prop`); check the body; extend the environment.
-(fn check_declaration [environment : (List Any), raw, limits : Limits] : (List Any)
+(fn check_declaration [environment : Map, raw, limits : Limits] : Map
   (if (== (head_tag raw) "Inductive") (return (check_inductive environment raw limits)))
   (let form (validate_declaration_form raw))
   (let name form/name)
@@ -148,7 +148,7 @@
 #
 # The environment returned here is trusted only because this replay built it and
 # kept it internal; the public API never accepts one back as input (§5.7).
-(fn replay_library [declarations, limits : Limits = (default_limits)] : (List Any)
+(fn replay_library [declarations, limits : Limits = (default_limits)] : Map
   (if (! (is_list declarations))
     (fail
       (KernelRejection ^_msg $"a library must be an ordered list of declarations, got ${(render_data declarations)}" ^code "E_LIBRARY" ^stage "input" ^path [] ^expected "a List of Decl nodes" ^actual (render_data ($head declarations)))))

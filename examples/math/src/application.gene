@@ -1,13 +1,12 @@
 # Shared application-spine operations over validated core terms.
 (mod math_application)
-(import head_tag ^from "./data")
 (import Budget charge ^from "./errors")
-(import app_term ^from "./term")
+(import SYM_APP app_term ^from "./term")
 
 (fn spine [term, budget : Budget] : Map
   (var head term)
-  (var reversed [])
-  (while (== (head_tag head) "App")
+  (let reversed [])
+  (while (== ($head head) SYM_APP)
     (charge budget 1)
     (let kids ($body head))
     (reversed .push (kids .get 1))
@@ -24,4 +23,14 @@
   (for arg in args
     (charge budget 1)
     (set term (app_term term arg)))
+  term)
+
+(fn apply_spine_from [head, args : (List Any), start : Int, count : Int,
+                      budget : Budget] : Node
+  (var term head)
+  (var i start)
+  (while (< i count)
+    (charge budget 1)
+    (set term (app_term term (args .get i)))
+    (set i (+ i 1)))
   term)

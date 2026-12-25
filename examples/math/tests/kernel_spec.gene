@@ -7,6 +7,7 @@
   ^from "../src/api")
 (import make_limits default_limits new_budget ^from "../src/errors")
 (import scope_check ^from "../src/binding")
+(import empty_environment ^from "../src/environment")
 (import def_eq ^from "../src/reduce")
 (import sort_term var_term const_term app_term lam_term pi_term
   ^from "../src/term")
@@ -181,7 +182,7 @@
     (let contractum_type (infer [] (sort_term 0)))
     ($assert (is_inferred redex_type))
     ($assert (is_inferred contractum_type))
-    ($assert (def_eq [] redex_type/type contractum_type/type
+    ($assert (def_eq (empty_environment) redex_type/type contractum_type/type
                      (new_budget (default_limits)))))
 
   (it "rejects an ill-typed lambda annotation before conversion can erase it" []

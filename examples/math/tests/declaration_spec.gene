@@ -7,6 +7,7 @@
 (import check_library parse_library infer check describe_result is_checked
         is_rejected is_inconclusive is_inferred is_valid ^from "../src/api")
 (import make_limits ^from "../src/errors")
+(import env_extend env_names env_lookup declaration_entry ^from "../src/environment")
 
 # §4.2
 (let identity_decl
@@ -175,7 +176,24 @@
     (let cell ($cell 1))
     (let forged_cell `(Decl ^kind "definition" ^name "Math.host2"
                              ^type (Sort 1) ^value (App (Sort 0) %cell)))
-    (assert_equal (outcome [forged_cell]) "REJECTED/E_NOT_TERM")))
+    (assert_equal (outcome [forged_cell]) "REJECTED/E_NOT_TERM"))
+
+  (it "returns an ordered immutable environment that isolates extensions" []
+    (let checked (check_library [identity_decl p_decl]))
+    ($assert (is_checked checked))
+    (let environment checked/environment)
+    (assert_equal (env_names environment) ["Math.identity" "Math.p"])
+    # Mutating the returned environment directly must fail.
+    (let failure (try (environment .set "Math.forged" {^kind "theorem"}) "mutated"
+                   catch Throwable $err/.message))
+    ($assert ($str/contains? failure "immutable"))
+    # Extending leaves the prior environment untouched and preserves order.
+    (let extended (env_extend environment (declaration_entry "definition" "Math.extra"
+                                                             `(Sort 1) `(Sort 0) false)))
+    (assert_equal (env_names environment) ["Math.identity" "Math.p"])
+    (assert_equal (env_names extended) ["Math.identity" "Math.p" "Math.extra"])
+    ($assert ($absent? (env_lookup environment "Math.extra")))
+    ($assert ($present? (env_lookup extended "Math.extra")))))
 
 (describe "Let and transparency"
   (it "admits a Let whose body uses the local definition" []

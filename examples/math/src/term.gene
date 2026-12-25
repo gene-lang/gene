@@ -26,6 +26,17 @@
         charge charge_node reject_at ^from "./errors")
 (import format_term pretty_term render_data read_forms ^from "./format")
 
+# Core tag symbols for O(1) dispatch without `$to_str` allocation.
+# For any non-Node value `v`, `($head v)` is a Type object, never a Sym, so
+# comparing `($head v)` against these symbols only matches actual core Nodes.
+(let SYM_SORT (quote Sort))
+(let SYM_VAR (quote Var))
+(let SYM_CONST (quote Const))
+(let SYM_APP (quote App))
+(let SYM_LAM (quote Lam))
+(let SYM_PI (quote Pi))
+(let SYM_LET (quote Let))
+
 # ---------------------------------------------------------------------------
 # Constructors
 # ---------------------------------------------------------------------------
