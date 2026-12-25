@@ -232,6 +232,13 @@ The current implementation has a bytecode VM but not the old native compiler
 mode, so `GENE_BENCH_MODE` currently supports only `vm`. The benchmark compiles
 the Gene source once and times VM execution.
 
+The first five cases of the call burst call very small functions from a
+program's top level. The JIT compiles neither, so they measure the interpreter.
+The cases "in a loop" call functions and messages, with Ints and instances,
+from a loop inside a function, which the JIT compiles whole. Their times include
+the loop, which `empty loop` measures alone. Each case prints the `mode` it ran
+in; `GENE_VM_JIT=0` gives the interpreter's times for all of them.
+
 `bench_fib_aot_c` measures the experimental C backend separately. It emits C for
 a fixed-representation typed function, compiles that C with the host compiler,
 and times the resulting binary. This is useful as an AOT/JIT target signal; it
