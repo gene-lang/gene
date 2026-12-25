@@ -28,6 +28,7 @@ const
   SP = 31
   ZR = 31
   EntryFrame = 176
+  LogTopAt = 152             ## of the `JitContext`; its end follows
   FunctionAlign = 16         ## instructions, a 64-byte line
 
 let registers = RegFile(
@@ -159,7 +160,7 @@ type FnState = object
   fn: IrFunction
   alloc: Allocation
   labelBase: int
-  bodyLabel, bailLabel: int
+  bodyLabel, bailLabel, fullLabel: int
   frame: int                 ## bytes, 0 for a frameless leaf
   slotBase: int
 
@@ -422,6 +423,70 @@ proc readBuffer(a: var Asm, s: FnState, inst: IrInst) =
     a.jumpIf(ccLt, s.bailLabel)
   a.finish(s, inst.dst, d)
 
+proc shiftedAdd(a: var Asm, d, n, m, by: int) =           # add d, n, m, lsl #by
+  a.put 0x8B000000'u32 or uint32(m) shl 16 or uint32(by) shl 10 or
+    uint32(n) shl 5 or uint32(d)
+
+proc extendTo(a: var Asm, d, n, bits: int, signed: bool) = # sbfx, ubfx from bit 0
+  a.put (if signed: 0x93400000'u32 else: 0xD3400000'u32) or
+    uint32(bits - 1) shl 10 or uint32(n) shl 5 or uint32(d)
+
+proc writeBuffer(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(1, 0, layout.bufLength)
+  a.itemIndex(s, inst.b)
+  a.ldr(2, 0, layout.bufItems + 8)
+  a.addImm(2, 2, 8)
+  let storage = storageOf(inst.heap)
+  let bytes = bufferElementBytes(storage)
+  let scale = case bytes
+    of 1: 0
+    of 2: 1
+    of 4: 2
+    else: 3
+  a.shiftedAdd(2, 2, 3, scale)
+  template compare(n, m: int) = a.rrr(0xEB00001F'u32, 0, n, m)
+  let floats = storage in {bskF32, bskF64}
+  var value = if floats: a.floatIn(s, inst.args[0], FScratch0)
+              else: a.intIn(s, inst.args[0], Scratch0)
+  case storage
+  of bskI8, bskI16, bskI32, bskU8, bskU16, bskU32:
+    a.extendTo(4, value, bytes * 8, storage in {bskI8, bskI16, bskI32})
+    compare(4, value)
+    a.jumpIf(ccNe, s.bailLabel)
+  of bskU64:
+    compare(value, ZR)
+    a.jumpIf(ccLt, s.bailLabel)
+  of bskF32:
+    # Finite and past the largest float32 is an error, not an infinity.
+    let fits = a.newLabel
+    a.rrr(0x9E660000'u32, 4, value, 0)                   # fmov x4, d
+    a.extendTo(4, 4, 63, signed = false)
+    a.loadImm(5, cast[int64](F32Largest))
+    compare(4, 5)
+    a.jumpIf(ccLs, fits)
+    a.loadImm(5, cast[int64](Inf))
+    compare(4, 5)
+    a.jumpIf(ccLo, s.bailLabel)
+    a.bindLabel(fits)
+    a.rrr(0x1E624000'u32, 0, value, 0)                   # fcvt s0, d
+    value = 0
+  else: discard
+  # The old value, before anything changes.
+  a.ldr(5, ContextReg, LogTopAt)
+  a.ldr(6, ContextReg, LogTopAt + 8)
+  compare(5, 6)
+  a.jumpIf(ccHs, s.fullLabel)
+  let size = uint32(scale) shl 30
+  a.rrr(0x39400000'u32 or size, 7, 2, 0)                 # ldr x7, [x2]
+  a.loadImm(6, int64(scale) shl 56)
+  a.rrr(0xAA000000'u32, 6, 6, 2)                         # orr
+  a.str(6, 5, 0)
+  a.str(7, 5, 8)
+  a.addImm(5, 5, 16)
+  a.str(5, ContextReg, LogTopAt)
+  a.rrr((if floats: 0x3D000000'u32 else: 0x39000000'u32) or size, value, 2, 0)
+
 proc checkByte(a: var Asm, s: FnState, offset, wanted: int) =
   ## Bail unless the byte at x0 + offset is `wanted`.
   a.put 0x39400000'u32 or uint32(offset) shl 10 or 5'u32 # ldrb w5, [x0, ..]
@@ -551,8 +616,9 @@ proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
   a.finish(s, inst.dst, d)
 
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
-                  entries: openArray[int], bailLabel: int): bool =
-  var s = FnState(fn: functions[index], bailLabel: bailLabel)
+                  entries: openArray[int], bailLabel, fullLabel: int): bool =
+  var s = FnState(fn: functions[index], bailLabel: bailLabel,
+                  fullLabel: fullLabel)
   s.alloc = s.fn.allocate(registers)
   s.labelBase = a.labels.len
   for _ in 0 ..< s.fn.labels: discard a.newLabel
@@ -626,6 +692,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.finish(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
     of irBufItem: a.readBuffer(s, inst)
+    of irBufSet: a.writeBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
@@ -659,6 +726,18 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.jumpIf(ccMi, s.bailLabel)
         a.rrr(0x1E61C000'u32, d, n, 0)
       else: a.rrr(0x1E654000'u32, d, n, 0)               # frintm
+      a.finish(s, inst.dst, d)
+    of irFloatToInt:
+      let n = a.floatIn(s, inst.a, FScratch0)
+      let d = s.destination(inst.dst, Scratch0)
+      a.rrr(0x1E602000'u32, 0, n, n)                     # fcmp n, n
+      a.jumpIf(ccVs, s.bailLabel)
+      a.rrr(0x9E780000'u32, d, n, 0)                     # fcvtzs
+      # What does not fit gives the nearest that does.
+      for limit in [high(int64), low(int64)]:
+        a.loadImm(4, limit)
+        a.rrr(0xEB00001F'u32, 0, d, 4)
+        a.jumpIf(ccEq, s.bailLabel)
       a.finish(s, inst.dst, d)
     of irCmp, irFCmp:
       let d = s.destination(inst.dst, Scratch0)
@@ -709,7 +788,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.put 0xD65F03C0'u32                               # ret
   true
 
-proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
+proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel, fullLabel: int) =
   ## The C-callable entry (`JitEntry`), and the bail that leaves through it.
   proc saved(a: var Asm, save: bool) =
     for i in 0 .. 9:
@@ -744,11 +823,12 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
   a.put 0xA9400000'u32 or uint32(LR) shl 10 or uint32(SP) shl 5 or uint32(FP)
   a.addImm(SP, SP, EntryFrame)
   a.put 0xD65F03C0'u32
-  a.bindLabel(bailLabel)
-  a.ldr(Scratch0, ContextReg, 0)
-  a.addImm(SP, Scratch0, 0)
-  a.loadImm(0, 1)
-  a.jump(leave)
+  for (label, why) in [(bailLabel, JitBailed), (fullLabel, JitLogFull)]:
+    a.bindLabel(label)
+    a.ldr(Scratch0, ContextReg, 0)
+    a.addImm(SP, Scratch0, 0)
+    a.loadImm(0, why)
+    a.jump(leave)
 
 proc generate*(functions: openArray[IrFunction]): seq[uint8] =
   ## Position-independent code whose first instruction is the entry to
@@ -757,9 +837,10 @@ proc generate*(functions: openArray[IrFunction]): seq[uint8] =
   var entries: seq[int]
   for _ in functions: entries.add a.newLabel
   let bail = a.newLabel
-  a.emitEntry(functions[0], entries[0], bail)
+  let full = a.newLabel
+  a.emitEntry(functions[0], entries[0], bail, full)
   for i in 0 ..< functions.len:
-    if not a.emitFunction(functions, i, entries, bail): return @[]
+    if not a.emitFunction(functions, i, entries, bail, full): return @[]
   if not a.resolve: return @[]
   result.setLen a.code.len * 4
   copyMem(addr result[0], addr a.code[0], result.len)

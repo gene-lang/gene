@@ -20062,6 +20062,51 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
     result = kindOf(value) == kind
     word = value.bits
 
+const
+  JitLogStart = 1 shl 12     ## writes
+  JitLogKept = 1 shl 20      ## a larger log is freed after its run
+  JitLogMost = 1 shl 24
+var
+  jitLog {.threadvar.}: ptr UncheckedArray[JitWrite]
+  jitLogRoom {.threadvar.}: int
+
+proc jitUndo(count: int) =
+  ## Take back `count` writes, the latest first.
+  for i in countdown(count - 1, 0):
+    let place = cast[pointer](jitLog[i].place and 0x00FF_FFFF_FFFF_FFFF'u64)
+    case jitLog[i].place shr 56
+    of 0: cast[ptr uint8](place)[] = uint8(jitLog[i].old)
+    of 1: cast[ptr uint16](place)[] = uint16(jitLog[i].old)
+    of 2: cast[ptr uint32](place)[] = uint32(jitLog[i].old)
+    else: cast[ptr uint64](place)[] = jitLog[i].old
+
+proc jitRun(code: JitCode, words: ptr UncheckedArray[uint64],
+            shared: bool): bool =
+  ## Enter `code`. False means it gave up, with nothing changed.
+  var context = JitContext(stackLimit: currentJitStackLimit())
+  if not code.writes: return code.entry(words, addr context) == 0
+  var room = max(JitLogStart, code.logRoom)
+  while true:
+    if jitLogRoom < room:
+      if jitLog != nil: deallocShared(jitLog)
+      jitLog = cast[ptr UncheckedArray[JitWrite]](
+        allocShared(room * sizeof(JitWrite)))
+      jitLogRoom = room
+    context.logTop = jitLog
+    context.logEnd = addr jitLog[jitLogRoom]
+    let ended = code.entry(words, addr context)
+    if ended != 0:
+      jitUndo((cast[int](context.logTop) - cast[int](jitLog)) div
+              sizeof(JitWrite))
+    result = ended == 0
+    if ended != JitLogFull or jitLogRoom >= JitLogMost: break
+    room = jitLogRoom * 4
+    if not shared: code.logRoom = room
+  if jitLogRoom > JitLogKept:
+    deallocShared(jitLog)
+    jitLog = nil
+    jitLogRoom = 0
+
 proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
   case kind
   of jkInt: newInt(cast[int64](word))
@@ -20142,9 +20187,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
         proto.jit.phase = if proto.jit.tries < JitMaxTries: jpCold else: jpNever
         proto.jit.code = nil
     return false
-  var context = JitContext(stackLimit: currentJitStackLimit())
-  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
-                addr context) != 0:
+  if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), shared):
     if not shared: proto.jit.gaveUp = true
     # Running the call twice is only worth it when it is rare.
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0 and not shared:
@@ -20231,9 +20274,7 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
       if ranges[i].overList: stack[base + 2 * i].bits
       else: cast[uint64](stack[base + 2 * i].rangeStop)
     words[count + 2 * i + 1] = cast[uint64](stack[base + 2 * i + 1].smallIntVal)
-  var context = JitContext(stackLimit: currentJitStackLimit())
-  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
-                addr context) != 0:
+  if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), false):
     dec code.credit
     if code.credit <= 0:
       # Code that reads is compiled again for what it met, a few times.
@@ -20382,9 +20423,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     if known.kind notin {jkNone, jkMixed}:
       discard jitUnbox(jitOuterSlot(scope, known.depth, known.slot)[],
                        known.kind, words[i + 1])
-  var context = JitContext(stackLimit: currentJitStackLimit())
-  if code.entry(cast[ptr UncheckedArray[uint64]](addr words[0]),
-                addr context) != 0:
+  if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), shared):
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0:
       if shared: return false
       if code.reads:

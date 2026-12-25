@@ -10,7 +10,7 @@
 ## dropping every frame between.
 
 import ../types
-import ./[ir, regalloc]
+import ./[abi, ir, regalloc]
 
 type
   Asm = object
@@ -43,6 +43,7 @@ const
   InputsAt = 16
   OverflowAt = 24
   FloatOverflowAt = OverflowAt + 8 * 8
+  LogTopAt = OverflowAt + 16 * 8         ## and its end after it
 
 let registers = RegFile(
   callerSaved: [rcInt: @[8, 9, 10, 11],
@@ -205,7 +206,7 @@ type FnState = object
   fn: IrFunction
   alloc: Allocation
   labelBase: int
-  bodyLabel, bailLabel: int
+  bodyLabel, bailLabel, fullLabel: int
   frame: int                 ## bytes below the return address
   slotBase: int
 
@@ -618,6 +619,78 @@ proc readBuffer(a: var Asm, s: FnState, inst: IrInst) =
     a.jumpIf(ccS, s.bailLabel)
   a.keepInt(s, inst.dst, d)
 
+proc writeBuffer(a: var Asm, s: FnState, inst: IrInst) =
+  a.payloadTo(s, inst.a, RAX)
+  a.load(RCX, RAX, layout.bufLength)
+  a.load(RDX, RAX, layout.bufItems + 8)
+  a.itemIndex(s, inst.b)
+  let storage = storageOf(inst.heap)
+  let scale = case bufferElementBytes(storage)
+    of 1: 0
+    of 2: 1
+    of 4: 2
+    else: 3
+  a.put 0x48, 0x8D, 0x54, uint8(scale shl 6 or RSI shl 3 or RDX), 8 # lea rdx, [..]
+  let floats = storage in {bskF32, bskF64}
+  var value = if floats: a.floatIn(s, inst.args[0], FScratch0)
+              else: a.intIn(s, inst.args[0], RAX)
+  case storage
+  of bskI8, bskI16, bskI32, bskU8, bskU16, bskU32:
+    a.rex(storage != bskU32, RCX, 0, value, force = true)
+    case storage
+    of bskI8: a.put 0x0F, 0xBE                           # movsx
+    of bskU8: a.put 0x0F, 0xB6                           # movzx
+    of bskI16: a.put 0x0F, 0xBF
+    of bskU16: a.put 0x0F, 0xB7
+    of bskI32: a.put 0x63                                # movsxd
+    else: a.put 0x8B
+    a.modReg(RCX, value)
+    a.rr(0x3B, RCX, value)
+    a.jumpIf(ccNe, s.bailLabel)
+  of bskU64:
+    a.test(value)
+    a.jumpIf(ccS, s.bailLabel)
+  of bskF32:
+    # Finite and past the largest float32 is an error, not an infinity.
+    let fits = a.newLabel
+    a.intFromFmov(RAX, value)
+    a.shiftLeft(RAX, 1)
+    a.shiftRight(RAX, 1)
+    a.loadImm(RCX, cast[int64](F32Largest))
+    a.rr(0x3B, RAX, RCX)
+    a.jumpIf(ccBe, fits)
+    a.loadImm(RCX, cast[int64](Inf))
+    a.rr(0x3B, RAX, RCX)
+    a.jumpIf(ccB, s.bailLabel)
+    a.bindLabel(fits)
+    a.sse(0xF2, 0x5A, FScratch1, value)                  # cvtsd2ss
+    value = FScratch1
+  else: discard
+  # The old value, before anything changes.
+  a.load(RDI, ContextReg, LogTopAt)
+  a.rm(0x3B, RDI, ContextReg, LogTopAt + 8)
+  a.jumpIf(ccAe, s.fullLabel)
+  case scale
+  of 0: a.put 0x0F, 0xB6, uint8(RSI shl 3 or RDX)        # movzx esi, [rdx]
+  of 1: a.put 0x0F, 0xB7, uint8(RSI shl 3 or RDX)
+  of 2: a.put 0x8B, uint8(RSI shl 3 or RDX)
+  else: a.put 0x48, 0x8B, uint8(RSI shl 3 or RDX)
+  a.save(RSI, RDI, 8)
+  a.loadImm(RSI, int64(scale) shl 56)
+  a.rr(0x0B, RSI, RDX)                                   # or
+  a.save(RSI, RDI, 0)
+  a.withImm(immAdd, RDI, 16)
+  a.save(RDI, ContextReg, LogTopAt)
+  if floats:
+    a.put (if storage == bskF64: 0xF2'u8 else: 0xF3'u8)
+    a.rex(false, value, 0, RDX)
+    a.put 0x0F, 0x11                                     # movsd, movss
+  else:
+    if scale == 1: a.put 0x66
+    a.rex(scale == 3, value, 0, RDX, force = scale == 0)
+    a.put (if scale == 0: 0x88'u8 else: 0x89'u8)
+  a.put uint8((value and 7) shl 3 or RDX)
+
 proc checkByte(a: var Asm, s: FnState, offset, wanted: int) =
   ## Bail unless the byte at rdi + offset is `wanted`.
   a.put 0x80                                             # cmp byte [..], imm8
@@ -749,8 +822,9 @@ proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
   a.keepInt(s, inst.dst, RAX)
 
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
-                  entries: openArray[int], bailLabel: int): bool =
-  var s = FnState(fn: functions[index], bailLabel: bailLabel)
+                  entries: openArray[int], bailLabel, fullLabel: int): bool =
+  var s = FnState(fn: functions[index], bailLabel: bailLabel,
+                  fullLabel: fullLabel)
   s.alloc = s.fn.allocate(registers)
   s.labelBase = a.labels.len
   for _ in 0 ..< s.fn.labels: discard a.newLabel
@@ -802,6 +876,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.keepInt(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
     of irBufItem: a.readBuffer(s, inst)
+    of irBufSet: a.writeBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
@@ -818,6 +893,11 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irFAdd, irFSub, irFMul, irFDiv: a.floatArithmetic(s, inst)
     of irFSqrt: a.rootOf(s, inst)
     of irFFloor: a.floorOf(s, inst)
+    of irFloatToInt:
+      a.sse(0xF2, 0x2C, RAX, a.floatIn(s, inst.a, FScratch0), wide = true)
+      a.withImm(immCmp, RAX, 1)                          # low(int64): no fit
+      a.jumpIf(ccO, s.bailLabel)
+      a.keepInt(s, inst.dst, RAX)
     of irCmp, irFCmp:
       if inst.op == irCmp:
         a.compareInts(s, inst.a, inst.b)
@@ -860,7 +940,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.put 0xC3
   true
 
-proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
+proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel, fullLabel: int) =
   ## The C-callable entry (`JitEntry`), and the bail that leaves through it.
   ## Compiled code calls nothing outside itself, so rsp needs no alignment.
   for r in EntrySaved:
@@ -899,10 +979,11 @@ proc emitEntry(a: var Asm, first: IrFunction, firstLabel, bailLabel: int) =
     a.rex(false, 0, 0, r)
     a.put uint8(0x58 or (r and 7))                       # pop
   a.put 0xC3
-  a.bindLabel(bailLabel)
-  a.load(RSP, ContextReg, SavedSpAt)
-  a.loadImm(RAX, 1)
-  a.jump(leave)
+  for (label, why) in [(bailLabel, JitBailed), (fullLabel, JitLogFull)]:
+    a.bindLabel(label)
+    a.load(RSP, ContextReg, SavedSpAt)
+    a.loadImm(RAX, why)
+    a.jump(leave)
 
 proc generate*(functions: openArray[IrFunction]): seq[uint8] =
   ## Position-independent code whose first instruction is the entry to
@@ -911,8 +992,9 @@ proc generate*(functions: openArray[IrFunction]): seq[uint8] =
   var entries: seq[int]
   for _ in functions: entries.add a.newLabel
   let bail = a.newLabel
-  a.emitEntry(functions[0], entries[0], bail)
+  let full = a.newLabel
+  a.emitEntry(functions[0], entries[0], bail, full)
   for i in 0 ..< functions.len:
-    if not a.emitFunction(functions, i, entries, bail): return @[]
+    if not a.emitFunction(functions, i, entries, bail, full): return @[]
   if not a.resolve: return @[]
   a.code

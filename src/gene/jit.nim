@@ -1,6 +1,7 @@
-## A just-in-time compiler for Gene functions without side effects.
+## A just-in-time compiler for Gene functions whose effects can be taken back.
 ##
-## It compiles a function whose whole effect is its result: arithmetic,
+## It compiles a function whose whole effect is its result, or that writes to
+## Buffers, which a log of the old values undoes: arithmetic,
 ## comparisons, branches and loops over Int, Float, Bool and nil, and calls to
 ## other such functions, and reads of Lists, Maps and instances. Anything else stays interpreted, and a compiled
 ## function gives exactly the interpreter's results and errors, because code
@@ -18,7 +19,7 @@ elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
   frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
-  abi.JitContext, ir.heapKinds, ir.addressKinds
+  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds
 
 const jitSupported* =
   (defined(arm64) or defined(amd64)) and codeMemorySupported and not defined(geneNoJit)
@@ -39,6 +40,8 @@ type
     checksArgs*: bool        ## see `JitUnit`
     keys: seq[Value]         ## see `JitUnit`
     sends*: bool
+    writes*: bool            ## needs a log of what it writes
+    logRoom*: int            ## entries the last run that ran out needed
     epoch*: uint64           ## when it sends: the dispatch epoch it is good for
     credit*: int             ## bails left before the code is dropped
     misses*: int             ## entries refused in a row, by kind or by guard
@@ -79,6 +82,7 @@ when jitSupported:
     code.reads = unit.reads
     code.checksArgs = unit.checksArgs
     code.sends = unit.sends
+    code.writes = unit.writes
     code.keys = unit.keys
     code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:

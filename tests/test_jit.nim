@@ -225,7 +225,12 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
           g.body(depth - 1, true) & ")\n"
         g.vars = known
     else:
-      if inLoop and g.r.rand(2) == 0:
+      if g.data and g.r.rand(5) == 0:
+        # Some are past the end, or do not fit.
+        result.add(if g.r.rand(2) > 0:
+            "(d/bi .set " & $g.r.sample([0, 0, 0, -1, -1, 1, -4]) & " (// " & g.expr(kInt, 2) & " 1000))\n"
+          else: "(d/bf .set 0 " & g.expr(kFloat, 2) & ")\n")
+      elif inLoop and g.r.rand(2) == 0:
         result.add "(if " & g.expr(kBool, 1) & " (" &
           g.r.sample(["break", "continue"]) & "))\n"
       elif g.r.rand(4) == 0:
@@ -540,6 +545,28 @@ const mathPrograms = [
   "(fn ^^jit f [g x] (g x)) [(f $math/sqrt 4.0) (f $math/floor 4.5)]",
   "(fn ^^jit f [x] ($math/sqrt x 1)) (try (f 4.0) catch Throwable \"failed\")"]
 
+const writePrograms = [
+  # Every packing, at its edges and past them, from both ends.
+  "(fn ^^jit f [b i v] (b .set i v)) (var out []) (for b in [($buffer I8 [0 0 0]) ($buffer U8 [0 0 0]) ($buffer I16 [0 0 0]) ($buffer U16 [0 0 0]) ($buffer I32 [0 0 0]) ($buffer U32 [0 0 0]) ($buffer I64 [0 0 0]) ($buffer U64 [0 0 0])] (for v in [0 1 -1 127 128 -128 -129 255 256 32767 32768 -32768 -32769 65535 65536 2147483647 2147483648 -2147483648 -2147483649 4294967295 4294967296 140737488355327] (for i in [0 -1 1 3 -4] (out .push (try (f b i v) catch Throwable \"failed\")))) (out .push b/.to_list)) out",
+  "(fn ^^jit f [b i v] (b .set i v)) (var out []) (for b in [($buffer F32 [0.0 0.0]) ($buffer F64 [0.0 0.0]) ($buffer C/Float [0.0])] (for v in [0.1 -0.0 1.5 3.4028234663852886e38 3.4028235e38 -3.41e38 1e300 1e-300 (* 1e300 1e300) (* -1e300 1e300)] (out .push (try (f b 0 v) catch Throwable \"failed\")) (out .push b/.to_list)) (out .push (try (f b 0 1) catch Throwable \"failed\"))) out",
+  # Giving up takes every write back, and the interpreter makes them again.
+  "(let b ($buffer I32 [1 2 3 4])) (fn ^^jit f [n] (for i in ($range 0 n) (b .set i (* (b .get i) 10))) (b .get 0)) [(f 2) b/.to_list (try (f 9) catch Throwable \"failed\") b/.to_list (f 4) b/.to_list]",
+  "(let b ($buffer U8 [1 2 3 4 5])) (fn ^^jit f [d] (b .set 1 9) (b .set 1 8) (b .set 2 7) (b .set -1 6) (/ 10 d)) [(f 5) b/.to_list (b .set 1 2) (try (f 0) catch Throwable \"failed\") b/.to_list]",
+  "(let b ($buffer I64 [1])) (fn ^^jit f [n] (var r 1) (repeat i in n (b .set 0 (+ (b .get 0) 1)) (set r (* r 3))) r) [(f 5) (b .get 0) (f 60) (b .get 0)]",
+  # More writes than the first log holds, and a failure after them.
+  "(let b ($buffer I32 100)) (fn ^^jit f [n d] (repeat i in n (b .set (// i 100) (+ (b .get (// i 100)) 1))) (/ 100 d)) [(f 20000 1) (b .get 7) (try (f 30000 0) catch Throwable \"failed\") (b .get 7) (f 70000 2) (b .get 99)]",
+  # In loops taken over, functions called, regions, and held in data.
+  "(let b ($buffer F64 50)) (fn f [n] (for i in ($range 0 n) (b .set i (+ (b .get i) (* i 0.5)))) nil) (f 50) (f 50) (f 3) b/.to_list",
+  "(fn put [b i v] (b .set i v) nil) (fn ^^jit f [b n] (repeat i in n (put b i (- n i))) (b .len)) (let b ($buffer I16 6)) [(f b 6) b/.to_list]",
+  "(let m {^b ($buffer U8 4)}) (var at 0) (repeat i in 4 ($jit (do (m/b .set at (* i 3)) (set at (+ at 1))))) [at (m/b .to_list)]",
+  "(fn ^^jit f [a b] (a .set 0 1) (b .set 0 2) (a .get 0)) (let x ($buffer U8 [0])) [(f x x) (f x ($buffer U8 [5])) (x .get 0)]",
+  "(fn ^^jit f [b] (+ (b .set 0 5) (b .set 1 6))) (let b ($buffer U8 2)) [(f b) b/.to_list]",
+  # Kinds that do not fit, and what is not a Buffer.
+  "(fn ^^jit f [b v] (b .set 0 v)) [(try (f ($buffer F64 1) 1) catch Throwable \"failed\") (try (f ($buffer I32 1) 1.0) catch Throwable \"failed\") (f ($buffer Int [1]) 5) (f ($buffer Str [\"a\"]) \"b\") (f [1] 5)]",
+  "(fn ^^jit f [b i] (b .set i 1)) (let b ($buffer U8 3)) [(f b 1.0) (try (f b 1.5) catch Throwable \"failed\") b/.to_list]",
+  # $to_int
+  "(fn ^^jit f [x] ($to_int x)) (var out []) (for x in [0.0 -0.0 0.9 -0.9 1.5 -1.5 1e15 -1e15 9223372036854774784.0 9223372036854775808.0 -9223372036854775808.0 -9223372036854777856.0 1e300 -1e300 (* 1e300 1e300) (- (* 1e300 1e300) (* 1e300 1e300)) 7 -7 nil \"a\"] (out .push (try (f x) catch Throwable \"failed\"))) out"]
+
 const bufferPrograms = [
   # Every packing, at its edges, from both ends and past them.
   "(fn ^^jit f [b] (var t 0) (for i in ($range 0 (b .len)) (set t (+ t (b .get i)))) t) [(f ($buffer I8 [-128 127 3])) (f ($buffer U8 [255 0 7])) (f ($buffer I16 [-32768 32767])) (f ($buffer U16 [65535 1])) (f ($buffer I32 [-2147483648 2147483647 5])) (f ($buffer U32 [4294967295 1])) (f ($buffer I64 [-9223372036854775808 9223372036854775807 9])) (f ($buffer U64 [9223372036854775807])) (f ($buffer U64 [])) (f ($buffer F32 [0.1 -2.5 3.4e38])) (f ($buffer F64 [0.1 1e300 -0.0]))]",
@@ -547,9 +574,8 @@ const bufferPrograms = [
   "(fn ^^jit f [b] [(b .get 0)]) (fn ^^jit g [b] (+ (b .get 0) (b .get -1) (b .len))) [(g ($buffer U16 [1 2 3])) (g ($buffer C/UInt8 [9])) (g ($buffer C/Double [1.5 2.5])) (try (g ($buffer I8 [])) catch Throwable \"failed\")]",
   # Items that are not packed stay the interpreter's.
   "(fn ^^jit f [b] (b .get 0)) [(f ($buffer Int [7])) (f ($buffer Str [\"a\"])) (f ($buffer Bool [true])) (f ($buffer U8 [7])) (f [5]) (f {})]",
-  # Written between runs; a run that writes is not compiled.
+  # Written between runs.
   "(fn ^^jit f [b] (b .get 1)) (let b ($buffer F64 [1.0 2.0])) (var out []) (repeat i in 5 (b .set 1 (* i 1.5)) (out .push (f b))) out",
-  "(fn ^^jit f [b] (b .set 0 5) (b .get 0)) (let b ($buffer I32 [1])) [(f b) (b .get 0)]",
   # Passed on, held in data and variables, around a region, and typed.
   "(fn at [b i] (b .get i)) (fn ^^jit f [x y] (var t 0.0) (for i in ($range 0 (x .len)) (set t (+ t (* (at x i) (at y i))))) t) (f ($buffer F32 [1.0 2.0 3.0]) ($buffer I16 [4 5 6]))",
   "(fn ^^jit f [m i] (+ (m/b .get i) ((m/bs .get 1) .get i))) [(f {^b ($buffer U8 [1 2]) ^bs [0 ($buffer I32 [10 20])]} 1) (f {^b ($buffer U8 [1 2]) ^bs [($buffer I32 [1 2]) ($buffer I32 [10 20])]} 1) (f {^b ($buffer U8 [1 2]) ^bs [($buffer I32 [1 2]) ($buffer U32 [10 20])]} 0) (f {^b [1 2] ^bs [1 [3 4]]} 0)]",
@@ -639,6 +665,14 @@ suite "JIT":
       check phasesAt(1, "(let k \"a\") (fn ^^jit f [m] m/%k) (f {^a 1})") == @[jpReady]
       check phasesAt(1, "(let k ($str/repeat \"ab\" 9)) (let m {}) (m .put k 5) (fn ^^jit f [m] (m .get k)) (f m)") == @[jpReady]
       check phasesAt(1, "(fn is [s : String] (== s \"a\")) (fn ^^jit f [n] (if (is \"a\") n else 0)) (f 1)")[1] == jpReady
+
+  test "writes to Buffers, and taking them back":
+    for source in writePrograms: check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [b x] (b .set 0 ($to_int x)) nil) (f ($buffer U8 1) 2.5)") == @[jpReady]
+      # A Buffer is as it was when nothing makes the writes again.
+      let source = "(fn f [b d] (b .set 0 9) (/ 1 d)) (let b ($buffer U8 [1])) (repeat i in 700 (f b 1)) (b .set 0 1) (try (f b 0) catch Throwable nil) (b .get 0)"
+      check agrees(source)
 
   test "square roots and floors":
     for source in mathPrograms: check agrees(source)
