@@ -487,6 +487,31 @@ proc inlineForOutcome(source: string, inline: bool): string =
     inlineForEnabled = saved
 
 const inlineForPrograms = [
+  # A return out of one loop, of nested ones, of a call's operands, through an
+  # `ensure`, to a declared type, and by a tail call.
+  """(fn f [xs k] (for x in xs (if (> x k) (return x))) -1)
+     [(f [1 5 9] 4) (f [1 5 9] 10) (f [] 0) (f [7] 0)]""",
+  """(fn f [k] (for x in [1 2 3] (for y in ($range 0 x) (repeat i in 2
+       (if (== (+ x y i) k) (return [x y i]))))) (return))
+     [(f 1) (f 3) (f 6) (f 60) (+ 1 (?? (f 60) 5))]""",
+  """(fn f [xs] : Int (for x in xs (if x (return x))) 0)
+     [(f [nil 4]) (f [nil]) (try (f ["a"]) catch Throwable "failed")]""",
+  # The same from a body that needs the frame loop anyway.
+  """(fn f [xs] : Int (for x in xs (let g (fn [] x)) (return x)) 0)
+     [(f [4]) (f []) (try (f ["a"]) catch Throwable "failed")]""",
+  """(fn f [log] (try (for x in [1 2] (log .push x) (return x)) ensure (log .push "end")) 9)
+     (let log []) [(f log) log]""",
+  """(fn down [n] (for x in [1] (if (== n 0) (return "end")) (return (down (- n 1))))) (down 3000)""",
+  """(fn f [] : Nil (for x in [1 2 3] (if (== x 2) (return)))) (f)""",
+  """(fn g [a b] [a b]) (fn f [xs] (g 1 (do (for x in xs (if (> x 1) (return x))) 5))) [(f [1]) (f [1 2])]""",
+  # Sends to what an expression gives, and calls with named arguments.
+  """(type P ^props {^x Int} (message up [n] (P ^x (+ self/x n))) (message get [] self/x))
+     (fn f [n] (var p (P ^x 0)) (let all []) (for i in ($range 0 n)
+       (set p ((p .up i) .up 1)) (all .push (P ^x (* ((P ^x i) .get) 2)))) [p all]) (f 4)""",
+  """(type P ^props {^x Int}) (fn f [xs] (let out []) (for x in xs (out .push (P ^x x))) out)
+     [(f [1 2]) (try (f [1 "a"]) catch Throwable "failed")]""",
+  """(fn g [a ^k = 1] (* a k)) (fn f [xs] (var t 0) (for x in xs (set t (+ t (g x ^k t) (g 1)))) t) (f [1 2 3])""",
+  """(fn m! [^k x] [k x]) (fn f [] (let out []) (for i in [1 2] (out .push (m! i ^k (+ i 1)))) out) (f)""",
   # Mutating the iterated List: the loop walks its snapshot.
   """(fn f [] (let xs [1 2]) (var n 0)
        (for x in xs (xs .push x) (set n (+ n 1))) [n xs]) (f)""",
@@ -687,6 +712,10 @@ suite "fastLoop":
     for source in inlineForPrograms:
       checkpoint source
       check inlineForOutcome(source, true) == inlineForOutcome(source, false)
+
+  test "a return from a frame loop's body is checked against the result type":
+    check inlineForOutcome("""(fn f [xs] : Int (for x in xs (let g (fn [] x)) (return x)) 0)
+      [(f [4]) (try (f ["a"]) catch Throwable "failed")]""", true) == "[4 \"failed\"]"
 
   test "the inline-for switch selects the frame loop":
     let source = "(fn total [xs] (var t []) (for x in xs (t .push x)) t)"

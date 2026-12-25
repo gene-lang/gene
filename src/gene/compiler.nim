@@ -9127,6 +9127,14 @@ proc inlineForMessage(name: string): bool =
 
 proc inlineForForm(c: Compiler, form: Value): bool
 
+proc inlineForCallee(c: Compiler, head: Value): bool =
+  ## Whether a form with the symbol `head` is an ordinary call, not a core
+  ## form, a macro or something else that gets its arguments unevaluated.
+  let name = head.symVal
+  not (name in CoreSpecialFormNames or name == "caller_env" or
+       name.endsWith("!") or (c.hasMacros and c.macros.hasKey(name)) or
+       c.importedMacroForHead(head).found)
+
 proc inlineForPath(c: Compiler, path: Value, callable = false): bool =
   ## `(path name field...)`, as `row/amount` reads: a plain name, then field
   ## names, indexes, or a computed index whose expression is itself inline-safe.
@@ -9175,8 +9183,32 @@ proc inlineForForm(c: Compiler, form: Value): bool =
   of vkSymbol:
     inlineForName(form) or form.symVal in ["in", "else", "elif"]
   of vkNode:
-    if form.props.len != 0 or form.isMacroResult:
-      return false
+    if form.isMacroResult: return false
+    if form.props.len != 0:
+      # Named arguments, as `(Point ^x 1)` has: an ordinary call by name only.
+      if form.head.kind != vkSymbol or not inlineForName(form.head) or
+          not c.inlineForCallee(form.head) or
+          form.head.symVal in inlineForOperators or
+          form.body.len > 0 and form.body[0].kind == vkSymbol and
+            form.body[0].symVal in ["~", "?~"]:
+        return false
+      for _, value in form.props:
+        if not c.inlineForForm(value): return false
+      for value in form.body:
+        if not c.inlineForForm(value): return false
+      return true
+    if form.head.kind == vkNode and form.body.len > 1 and
+        form.body[0].isSymbol("~"):
+      # A send to what an expression gives, as `((a .sub b) .unit)`. As below,
+      # the call cannot reach the iteration's bindings, and neither can the
+      # receiver when it is inline-safe itself.
+      if form.head.isMacroResult or form.body[1].kind != vkSymbol or
+          not inlineForMessage(form.body[1].symVal) or
+          not c.inlineForForm(form.head):
+        return false
+      for i in 2 ..< form.body.len:
+        if not c.inlineForForm(form.body[i]): return false
+      return true
     if form.head.kind != vkSymbol:
       # A call whose callee is a static path, such as `($str/split line " ")`.
       # The path read is inline-safe, and the macro/fexpr forms that could
@@ -9210,6 +9242,9 @@ proc inlineForForm(c: Compiler, form: Value): bool =
         c.inlineForForm(form.body[1])
     of "break", "continue":
       return form.body.len == 0
+    of "return":
+      # Leaving the function drops its operand stack, loop state included.
+      if form.body.len > 1: return false
     of "do", "if", "else", "if_not", "&&", "||",
        "??", "!", "while", "loop", "repeat":
       discard
@@ -9224,9 +9259,8 @@ proc inlineForForm(c: Compiler, form: Value): bool =
     else:
       # `(receiver .message args...)` arrives as `receiver ~ .message args`.
       # The send is an ordinary call of a resolved message: it cannot create a
-      # closure over the iteration or read its bindings by name. Keep the
-      # receiver a plain name until wider receiver expressions have their own
-      # proof. An optional or qualified/dynamic message stays on the frame path.
+      # closure over the iteration or read its bindings by name. An optional or
+      # qualified/dynamic message stays on the frame path.
       if form.body.len > 1 and form.body[0].kind == vkSymbol and
           (form.body[0].symVal == "~" or form.body[0].symVal == "?~"):
         if form.body[0].symVal != "~" or form.body[1].kind != vkSymbol or
@@ -9239,10 +9273,7 @@ proc inlineForForm(c: Compiler, form: Value): bool =
         return true
       if head in inlineForOperators:
         if c.hasLexicalBinding(head): return false
-      elif head in CoreSpecialFormNames or head == "caller_env" or
-          head.endsWith("!") or
-          (c.hasMacros and c.macros.hasKey(head)) or
-          c.importedMacroForHead(form.head).found:
+      elif not c.inlineForCallee(form.head):
         return false
       else:
         # An ordinary call cannot read the iteration's bindings by name: the
@@ -9275,7 +9306,7 @@ const inlineForOps = {
   opResolveMessage, opSend, opSendLocal, opSendOuterLocal,
   opCall0, opCall1, opCall2, opCall, opCallSplice, opCallName0, opCallName1,
   opCallNameN, opCallLocal0, opCallLocal1, opCallLocalN, opCallParentLocal0,
-  opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1}
+  opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1, opExplicitReturn}
   ## `opForEach` is deliberately absent: see `onlyInlineForOps`.
 
 var inlineForEnabled* = true
@@ -9320,6 +9351,9 @@ proc compileForProto(c: var Compiler, body: openArray[Value],
   bodyCompiler.reserveProtocolBindingsFor(forForms)
   compileBodyFrom(bodyCompiler, body, 3)
   discard bodyCompiler.emit(opReturn)
+  # A `return` in the body is one of the function's results, to be checked
+  # against its declared type.
+  c.sawValueReturn = c.sawValueReturn or bodyCompiler.sawValueReturn
   bodyCompiler.chunk.localNames = bodyCompiler.localNames
   ForProto(pattern: body[0], body: bodyCompiler.chunk,
     reuseScope: chunkCanPoolCallScope(bodyCompiler.chunk, nestedLoops = true),

@@ -22369,6 +22369,12 @@ proc fastLoop(chunk: Chunk, scope: Scope, stack: var seq[Value],
     if mode == 3:
       fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
         false, true, false, false, counted = true)
+    elif mode == 8:
+      fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
+        false, true, false, true, counted = true)
+    elif partial:
+      fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
+        false, false, false, true, counted = true)
     else:
       fastLoopForScope(chunk, scope, stack, startIp, startSp, loopHead, fuel,
         false, false, false, false, counted = true)
@@ -22422,8 +22428,15 @@ proc resumeFastRegionSlow(state: var FastResumeState, chunk: Chunk,
     return
   if fastLoopEnabled and fastLoopResumeEnabled and ip >= 0 and
       ip < chunk.instructions.len and chunk.instructions[ip].op in fastLoopOps:
+    let fuel = if scope.slotMirror: high(int) else: jitLoopFuel(chunk)
+    # Once the loop is hot, the interpreter runs the rest of the iteration:
+    # its jump back to the head is where the JIT takes the loop over, or
+    # declines and starts the count again.
+    if fuel != high(int) and chunk.owner.jit.heat >= jitHotWork: return
     let ran = fastLoop(chunk, scope, stack, ip, sp, state.head,
-                       resumed = true)
+                       resumed = true, fuel = fuel)
+    if fuel != high(int):
+      chunk.owner.jit.heat += int32(fuel - ran.fuel)
     result.ran = true
     result.ip = ran.ip
     result.sp = ran.sp
@@ -27287,7 +27300,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             fastResume.active = false
             if not partial or fastLoopResumeEnabled:
               let fuel =
-                if partial or scope.slotMirror: high(int)
+                if scope.slotMirror: high(int)
                 else: jitLoopFuel(chunk)
               var ran = fastLoop(chunk, scope, stack, ip, sp, loopHead,
                                  fuel = fuel)
@@ -28141,7 +28154,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           retireUnwoundScope(frames.len == r.targetDepth)
           if not (r.loopExit and frames.len == r.targetDepth): releaseCurrentCallScope()
         elif frames.len == r.targetDepth:
-          frameReturn(r.value)
+          # A value of the wrong type fails in the function, where its caller
+          # can catch it: raised from here, it would leave this loop.
+          try: frameReturn(r.value)
+          except GeneError as error: deferredError = error
           cleanupStarted = true
           break
         elif frames.len == 0:
