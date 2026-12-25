@@ -4,7 +4,7 @@ Milestone 2 adds manual proof terms over exact Gene Core trees. `gene/verificati
 
 ## Rules and contracts
 
-- `Core.Partial` constrains every successful exit. `Core.Total` constructs a successful exit satisfying the postcondition. Without global determinism, the latter does not by itself imply the former. Functions have analogous contracts over typed arguments and the exact registry entry.
+- `Core.Partial` constrains every successful exit. `Core.Total` constructs a successful exit satisfying the postcondition. With global determinism (`Core.derives_deterministic` in `src/determinism.gene`), `Core.total_implies_partial` and `Core.function_total_implies_partial` derive partial correctness from total correctness. Functions have analogous contracts over typed arguments and the exact registry entry.
 - The total Hoare rules cover skip, sequencing, consequence, declaration, assignment, block, and conditional. The total while rules use Nat strong induction: the premises must supply a guard evaluation, an invariant-preserving body step with strict descent, or a false guard and the exit assertion. These are checked obligations, not facts inferred by the host builders.
 - `Core.function_total_correct` combines parameter binding, the body triple, and the return assertion. `Core.invoke_with_contract` exposes a callee's checked result to a caller. The partial rule coverage is skip, consequence, and the constant-true case; general partial rules for composition and iteration are still open.
 
@@ -31,6 +31,6 @@ The plain `sum` proof establishes initialization, preservation, the exit equalit
 
 Run `../../bin/gene test` from each of `examples/verification` and `examples/math`. In the verification package, `loop_logic_spec`, `scalar_correctness_spec`, and `sum_correctness_spec` replay the Milestone 2 evidence with explicit fuel budgets; kernel defaults are unchanged.
 
-Full-suite replay: **38 verification tests passed** and **205 Math tests passed**.
+Full-suite replay: **42 verification tests passed** and **209 Math tests passed**.
 
-Global determinism and type/state preservation remain open from Milestone 1. The verified targets here are hand-built Core terms; the runtime source fixtures are separate checks, not proof of source correspondence. Milestone 3 still needs the source elaborator, annotation obligations, certificate assembly and provenance, and a user-facing verdict API (`NOT_PROVED`, `VERIFIED_*`, and `UNSUPPORTED`). Until then the stale certificate is exercised through Math's kernel rejection, not a source verifier verdict.
+Global determinism, type/state preservation, and call-free evaluation are now proved in Milestone 1 (`src/determinism.gene`, `src/preservation.gene`). The verified targets here are hand-built Core terms; the runtime source fixtures are separate checks, not proof of source correspondence. General partial Hoare rules for composition/iteration remain open if partial verification is exposed separately. Milestone 3 still needs the source elaborator, annotation obligations, certificate assembly and provenance, and a user-facing verdict API (`NOT_PROVED`, `VERIFIED_*`, and `UNSUPPORTED`). Until then the stale certificate is exercised through Math's kernel rejection, not a source verifier verdict.

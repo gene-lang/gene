@@ -59,3 +59,28 @@
 (fn der_ind [rules, motive, judgment, derivation, result]
   (let branches ($map rules (fn [rule] (derivation_branch (rule .get 1) motive result))))
   (c "Derives.ind" motive branches... judgment derivation))
+
+# Generic named-rule induction helper for any indexed Prop family `Core.<family>`
+# (e.g., `Derives`, `Types`) whose rules are `[name, signature]` pairs.
+(fn inductive_branch [family_head : Str, rule_name : Str, signature, motive, result]
+  (let fields [])
+  (let hypotheses [])
+  (var conclusion signature)
+  (while (== ($to_str ($head conclusion)) "BPi")
+    (let body ($body conclusion))
+    (let props ($props conclusion))
+    (let domain (body .get 0))
+    (fields .push [props/b domain])
+    (let spine (named_spine domain))
+    (if (== spine/head family_head)
+      (hypotheses .push [($to_str "_ih_" ($size hypotheses))
+                        (apply motive (spine/args .get 0))]))
+    (set conclusion (body .get 1)))
+  (let applied (named_spine conclusion))
+  (lambda_all [fields... hypotheses...] (result rule_name (applied/args .get 0) fields hypotheses)))
+
+(fn ind_named [family : Str, rules, motive, index, evidence, result]
+  (let family_head ($to_str "Core." family))
+  (let branches ($map rules (fn [rule]
+    (inductive_branch family_head (rule .get 0) (rule .get 1) motive result))))
+  (c ($to_str family ".ind") motive branches... index evidence))

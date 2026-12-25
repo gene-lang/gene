@@ -255,18 +255,33 @@
    (rule "Types.program" [program... ["members_ok" (members_typed env env)]]
      (c "Types" (c "TypeJudgment.program" env)))])
 
-(fn types [] : Node
+(fn typing_rules [] : (List Any)
   (let frame [["F" (c "Functions")] ["caller" (nat)] ["ctx" (c "Context")]])
   (let exprs (expr_rules frame))
   (let stmts (stmt_rules frame))
   (let args (args_rules frame))
   (let wf (wf_rules))
-  (inductive "Types" 0 [(c "TypeJudgment")] [exprs... stmts... args... wf...]))
+  [exprs... stmts... args... wf...])
+
+(fn types [] : Node
+  (inductive "Types" 0 [(c "TypeJudgment")] (typing_rules)))
+
+(fn args_match_decl [] : Node
+  (let params (c "Params"))
+  (let values (c "Values"))
+  (let ps (n "ps"))
+  (let vs (n "vs"))
+  (let ty (n "T"))
+  (inductive "ArgsMatch" 0 [params values]
+    [(rule "ArgsMatch.nil" [] (c "ArgsMatch" (c "Params.nil") (c "Values.nil")))
+     (rule "ArgsMatch.cons" [["id" (nat)] ["T" (c "Ty")] ["ps" params] ["v" (c "Val")] ["vs" values]
+         ["typed" (c "EqTy" (c "value_type" (n "v")) ty)] ["tail" (c "ArgsMatch" ps vs)]]
+       (c "ArgsMatch" (c "Params.cons" (n "id") ty ps) (c "Values.cons" (n "v") vs)))]))
 
 (fn typing_library [] : (List Any)
   (let contexts (context_declarations))
   (let states (state_declarations))
-  [contexts... states... (fresh_declarations) (type_judgment) (types)
+  [contexts... states... (fresh_declarations) (type_judgment) (types) (args_match_decl)
    (define "WellFormed" [["F" (c "Functions")]] (prop)
     (c "Types" (c "TypeJudgment.program" (n "F"))))
    # At invocation, the state starts with exactly the fixed parameter bindings.

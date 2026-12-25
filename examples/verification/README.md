@@ -4,7 +4,7 @@ This package contains Gene Core declarations, checked derivation fixtures, and t
 
 [Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries and independent recursor checks in the [`gene/math` package](../math/README.md).
 
-[Milestone 1: Gene Core](docs/milestone-1.md) records the implemented judgments, checked proofs, and remaining global metatheory.
+[Milestone 1: Gene Core](docs/milestone-1.md) records the implemented judgments, checked proofs, global determinism, preservation, and call-free evaluation theorems.
 
 [Milestone 2: Checked Core program logic](docs/milestone-2.md) describes the manual total-correctness proofs, mutation checks, and boundary to Milestone 3 source verification.
 
@@ -26,7 +26,7 @@ cd examples/verification
 
 ## Layout
 
-- `src/library.gene` — ordered Core declaration bundle for Gene Math replay.
+- `src/library.gene` — ordered Core declaration bundle for Gene Math replay (including `determinism.gene` and `preservation.gene`).
 - `src/correctness.gene`, `src/hoare.gene`, and `src/loop_logic.gene` — checked program-logic definitions and rule builders.
 - `tests/*_correctness_spec.gene` and `tests/loop_logic_spec.gene` — exact Core contracts, counterexamples, and nontermination checks.
 - `tests/core_*_spec.gene` — kernel-checked Core data, typing, execution, and metatheory fixtures.

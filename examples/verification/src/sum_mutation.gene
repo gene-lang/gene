@@ -248,7 +248,6 @@
 (fn mutation_library []
   (let v (n "value"))
   [(define "SumMutation.environment" [] (c "Functions") (c "Functions.cons" (zero) (bad_function) (c "Functions.nil")))
-   (core_subst "EqFunctionLookup" (c "FunctionLookup"))
    (lemma "SumMutation.result_at_one" [["value" (val)] ["invoked" (invokes (bad_registry) (zero) (actuals (io)) v)]]
      (eqv (vi (itwo)) v) (return_equality v))
    (not_total) (shifted_rejects_original_invariant)])

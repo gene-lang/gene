@@ -63,21 +63,12 @@
   (let id (n "id"))
   (let function (n "function"))
   (let ps (n "ps"))
-  (let vs (n "vs"))
-  (let v (n "v"))
-  (let ty (n "T"))
   (let params (c "Params"))
-  (let values (c "Values"))
   (let ty_decl [["ps" params] ["ty" (c "Ty")] ["body" (c "Syntax")] ["result" (c "Syntax")]])
   [(define "function_params" [["function" (c "Function")]] params
     (c "Function.rec" (lambda "_" (c "Function") params) (lambda_all ty_decl ps) function))
    (define "FunctionFound" [["F" (c "Functions")] ["id" (nat)] ["function" (c "Function")]] (prop)
-    (c "EqFunctionLookup" (c "function_at" f id) (c "FunctionLookup.some" function)))
-   (inductive "ArgsMatch" 0 [params values]
-     [(rule "ArgsMatch.nil" [] (args_match (c "Params.nil") (c "Values.nil")))
-      (rule "ArgsMatch.cons" [["id" (nat)] ["T" (c "Ty")] ["ps" params] ["v" (c "Val")] ["vs" values]
-          ["typed" (c "EqTy" (c "value_type" v) ty)] ["tail" (args_match ps vs)]]
-        (args_match (c "Params.cons" id ty ps) (c "Values.cons" v vs)))])])
+    (c "EqFunctionLookup" (c "function_at" f id) (c "FunctionLookup.some" function)))])
 
 (fn invocation_contract [f id function pre post]
   (let vs (n "_actuals"))
@@ -196,8 +187,54 @@
     (function_total f id fun pre post)
     (pair lookup (invocation_contract f id fun pre post) (n "lookup") select)))
 
+(fn total_implies_partial_lemmas [] : (List Any)
+  (let f (n "F"))
+  (let cmd (n "cmd"))
+  (let p (n "P"))
+  (let q (n "Q"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let out1 (n "_out1"))
+  (let id (n "id"))
+  (let fun (n "function"))
+  (let pre (n "pre"))
+  (let post (n "post"))
+  (let vs (n "vs"))
+  (let v (n "v"))
+  (let v1 (n "_v1"))
+  (let ex1 (execs f cmd s out1))
+  (let q1 (apply q out1))
+  (let inv1 (invokes f id vs v1))
+  (let post1 (apply post vs v1))
+  (let lookup (found f id fun))
+  (let applies (invocation_contract f id fun pre post))
+  [(lemma "total_implies_partial"
+     [["F" (c "Functions")] ["cmd" (c "Syntax")] ["P" (assertion)] ["Q" (assertion)]
+      ["tot" (total f cmd p q)]]
+     (partial f cmd p q)
+     (lambda_all [["S" (state)] ["out" (state)] ["pre_ok" (apply p s)] ["ran" (execs f cmd s out)]]
+       (apply (apply (n "tot") s (n "pre_ok")) (apply q out)
+         (lambda_all [["_out1" (state)] ["_pair" (and_p ex1 q1)]]
+           (c "EqState.subst" out1 out q
+             (c "exec_deterministic" f cmd s out1 out (left ex1 q1 (n "_pair")) (n "ran"))
+             (right ex1 q1 (n "_pair")))))))
+   (lemma "function_total_implies_partial"
+     [(contract_args)... ["tot" (function_total f id fun pre post)]]
+     (function_partial f id fun pre post)
+     (pair lookup (partial_invocation f id fun pre post)
+       (left lookup applies (n "tot"))
+       (lambda_all [["vs" (c "Values")] ["v" (c "Val")]
+                    ["typed" (args_match (c "function_params" fun) vs)]
+                    ["pre_ok" (apply pre vs)] ["inv" (invokes f id vs v)]]
+         (apply (apply (right lookup applies (n "tot")) vs (n "typed") (n "pre_ok")) (apply post vs v)
+           (lambda_all [["_v1" (c "Val")] ["_pair" (and_p inv1 post1)]]
+             (c "EqVal.subst" v1 v (lambda "_r" (c "Val") (apply post vs (n "_r")))
+               (c "invoke_deterministic" f id vs v1 v (left inv1 post1 (n "_pair")) (n "inv"))
+               (right inv1 post1 (n "_pair"))))))))])
+
 (fn correctness_library [] : (List Any)
   (let hoare (triples))
   (let forms (signatures))
   (let rules (contracts))
-  [hoare... forms... rules... (core_subst "EqValues" (c "Values")) (exact_contract) (function_bridge)])
+  (let bridges (total_implies_partial_lemmas))
+  [hoare... forms... rules... (exact_contract) (function_bridge) bridges...])

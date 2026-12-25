@@ -2,9 +2,12 @@
 (import check_library is_checked describe_result ^from "." ^pkg "math")
 (import make_limits ^from "./errors" ^pkg "math")
 (import check_declaration ^from "./declaration" ^pkg "math")
+(import at zero ^from "./foundation" ^pkg "math")
 (import verification_library ^from "../src/library")
-(import correctness_library ^from "../src/correctness")
-(import scalar_examples ^from "../src/scalar_examples")
+(import c n ^from "../src/core")
+(import lemma ^from "../src/induction")
+(import correctness_library exact_pre function_partial ^from "../src/correctness")
+(import scalar_examples abs_fn abs_post environment:scalar_env bind_integer no_bindings x_key ^from "../src/scalar_examples")
 
 (describe "checked scalar function contracts"
   (it "replays abs, max, and a caller that uses the checked abs contract" []
@@ -18,4 +21,13 @@
       (try
         (set environment (check_declaration environment decl limits))
       catch Error
-        (fail ($to_str (($props decl) .get "name") ": " $err/.message))))))
+        (fail ($to_str (($props decl) .get "name") ": " $err/.message))))
+    # Determinism bridges any total contract to partial correctness (§7.2).
+    (let x (n "x"))
+    (let bs (bind_integer (x_key) x (no_bindings)))
+    (let abs_partial
+      (lemma "Scalar.abs_partial" [["x" (at "MathInt")]]
+        (function_partial (scalar_env) (zero) (abs_fn) (exact_pre bs/values) (abs_post x))
+        (c "function_total_implies_partial" (scalar_env) (zero) (abs_fn)
+          (exact_pre bs/values) (abs_post x) (c "Scalar.abs_total" x))))
+    (set environment (check_declaration environment abs_partial limits))))

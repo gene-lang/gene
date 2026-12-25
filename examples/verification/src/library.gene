@@ -10,6 +10,8 @@
 (import typed_state_library ^from "./typed_state")
 (import nontermination_library ^from "./nontermination")
 (import parameters_library ^from "./parameters")
+(import determinism_library ^from "./determinism")
+(import preservation_library ^from "./preservation")
 
 (fn verification_library [base : (List Any) = (core_base)] : (List Any)
   (let typing (typing_library))
@@ -20,4 +22,6 @@
   (let store (typed_state_library))
   (let loops (nontermination_library))
   (let parameters (parameters_library))
-  [base... typing... semantics... obs... domains... functionality... store... loops... parameters...])
+  (let det (determinism_library))
+  (let pres (preservation_library))
+  [base... typing... semantics... obs... domains... functionality... store... loops... parameters... det... pres...])

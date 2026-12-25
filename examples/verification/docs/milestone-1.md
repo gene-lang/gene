@@ -1,6 +1,6 @@
 # Milestone 1: Gene Core formalization
 
-**Status:** Core data, typing, big-step semantics, representative derivations, and supporting metatheory are implemented. The general determinism and type/state preservation theorems are not yet complete. This library does not verify Gene source programs.
+**Status:** Complete. Core data, typing, big-step semantics, representative derivations, global determinism, global type/state preservation (including `Block` state restriction), and call-free expression evaluation are all kernel-checked in `gene/math` with no axioms. This library formalizes Gene Core; source elaboration and verification automation remain Milestone 3.
 
 ## Replaying the library
 
@@ -26,15 +26,14 @@ cd examples/verification
 | Evidence | Test |
 | --- | --- |
 | Core data admission and lookup on a concrete store | `core_data_spec` |
-| Well-formed multi-function program with a fixed parameter, scoped loop, and ordered call; rejection of a wrong result type | `core_typing_spec` |
+| Well-formed multi-function program with a fixed parameter, scoped loop, and ordered call; rejection of wrong result type, assign to fixed param, unboxed while body, cyclic call, and duplicate declaration | `core_typing_spec` |
 | Concrete call with two arguments, declaration/assignment in a loop, shorter Boolean evaluation, one iteration each for the lowered `repeat` and range `for`; rejected malformed binding evidence | `core_semantics_spec` |
-| Integrated replay, primitive result types, incoming domain preserved by all successful statements, no successful `while true`, and typed parameter binding followed by a read | `core_properties_spec` |
+| Integrated replay, primitive result types, incoming domain preservation, no successful `while true`, global determinism (`eval_deterministic`, `exec_deterministic`, `args_deterministic`, `invoke_deterministic`), global type/state preservation (`eval_preserves_type`, `exec_preserves_state`, `args_preserve_types`, `invoke_preserves_type`), and call-free expression evaluation (`call_free_expr_evaluates`, `call_free_bool_evaluates`, `call_free_int_evaluates`) | `core_properties_spec` |
 
-The checked library includes inversion facts for literals, reads and `Skip`; functionality of reads and parameter binding; and local typed-store lemmas for reads, declarations, assignments, and call entry. `Core.while_true_no_execution` rules out a finite successful derivation; it does not turn a timeout into evidence of divergence.
+## Proved metatheory
 
-## Still required to close Milestone 1
+- **Global determinism (`src/determinism.gene`):** `Core.derives_invert` provides complete one-step CPS inversion over all 34 `Core.Derives` constructors, and `Core.derives_deterministic` proves uniqueness of outcomes for `eval`, `exec`, `args`, `invoke`, and `bind`. In `src/correctness.gene`, `Core.total_implies_partial` and `Core.function_total_implies_partial` derive partial correctness from total correctness using this theorem.
+- **Global type and state preservation (`src/preservation.gene`):** `Core.types_invert`, `Core.well_formed_function`, `Core.stmt_extends_context`, and `Core.restrict_preserves_typed_state` support `Core.derives_preserves_typing`, establishing that well-formed execution preserves `StateTyped` (restoring the outer context across `Block`) and produces values matching static expression, argument-list, and function return types.
+- **Exclusion of malformed operations (`src/preservation.gene`):** `Core.call_free_expr_evaluates` (with `call_free_bool_evaluates` and `call_free_int_evaluates`) proves that every well-typed `Core.CallFree` expression evaluates normally in any typed store `StateTyped ctx S`.
 
-- General determinism for expression, statement, argument-list, and invocation derivations (the local functionality results are ingredients, not that theorem).
-- General preservation for the paired typing/execution judgments, and the call-free evaluation/exclusion result. Domain preservation only establishes that a live incoming binding stays live; it does not establish type preservation by itself.
-
-No axioms, new kernel rules, Gene syntax, VM changes, or unchecked semantic assumptions have been added. Program-level Hoare rules and the manual total-correctness examples remain Milestone 2; source validation/elaboration and verification automation remain Milestone 3.
+No axioms, new kernel rules, Gene syntax, VM changes, or unchecked semantic assumptions have been added. Program-level Hoare rules and manual total-correctness examples are in Milestone 2; source validation/elaboration and verification automation remain Milestone 3.

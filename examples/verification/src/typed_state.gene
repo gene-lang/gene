@@ -148,4 +148,6 @@
   (let read (typed_read))
   (let writes (typed_writes))
   [(core_subst "EqTy" (c "Ty")) (core_subst "EqContextLookup" (c "ContextLookup"))
-   (core_subst "EqVal" (c "Val")) (eq_context_symm) read... writes...])
+   (core_subst "EqVal" (c "Val")) (core_subst "EqValues" (c "Values"))
+   (core_subst "EqFunctionLookup" (c "FunctionLookup"))
+   (eq_context_symm) read... writes...])

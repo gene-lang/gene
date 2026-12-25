@@ -86,4 +86,61 @@
     (let result (check [base... typing... fixture/program_decl]
       (elaborate fixture/bad_proof) (elaborate fixture/bad_type) (make_limits ^fuel 3000000)))
     ($assert (is_rejected result) (describe_result result))
-    ($assert (== result/code "E_TYPE_MISMATCH") (describe_result result))))
+    ($assert (== result/code "E_TYPE_MISMATCH") (describe_result result)))
+
+  (it "rejects ill-formed assign to fixed param, unboxed while body, upward call, and duplicate declare" []
+    (let base (core_base))
+    (let typing (typing_library))
+    (let fixture (typing_fixture))
+    (let lib [base... typing... fixture/program_decl])
+    (let z (zero))
+    (let one (succ z))
+    (let prog (c "TypingFixture.program"))
+    (let bool_ty (c "Ty.bool"))
+    (let no (c "Val.bool" (at "Bool.false")))
+    (let param_ctx (c "Context.cons" z bool_ty (c "Mut.fixed") (c "Context.nil")))
+    # 1. Assign to a Mut.fixed parameter cannot satisfy Types.assign (requires Mut.mutable).
+    (let assign_fixed
+      (c "Types.assign" prog z param_ctx z bool_ty (c "Syntax.lit" no)
+        (c "EqContextLookup.refl" (c "ContextLookup.some" bool_ty (c "Mut.fixed")))
+        (c "Types.lit" prog z param_ctx no)))
+    (let r1 (check lib (elaborate assign_fixed)
+      (elaborate (c "Types" (c "TypeJudgment.stmt" prog z param_ctx (c "Syntax.assign" z (c "Syntax.lit" no)) param_ctx)))
+      (make_limits ^fuel 3000000)))
+    ($assert (is_rejected r1) (describe_result r1))
+    # 2. An unboxed while body (Syntax.skip instead of Syntax.block) cannot satisfy Types.while.
+    (let unboxed_while
+      (c "Types.while" prog one (c "Context.nil") (c "Syntax.lit" no) (c "Syntax.skip")
+        (c "Types.lit" prog one (c "Context.nil") no)
+        (c "Types.block" prog one (c "Context.nil") (c "Syntax.skip") (c "Context.nil")
+          (c "Types.skip" prog one (c "Context.nil")))))
+    (let r2 (check lib (elaborate unboxed_while)
+      (elaborate (c "Types" (c "TypeJudgment.stmt" prog one (c "Context.nil")
+        (c "Syntax.while" (c "Syntax.lit" no) (c "Syntax.skip")) (c "Context.nil"))))
+      (make_limits ^fuel 3000000)))
+    ($assert (is_rejected r2) (describe_result r2))
+    # 3. Self/cyclic call (callee == caller == 0) cannot satisfy LtNat 0 0.
+    (let self_call
+      (c "Types.call" prog z param_ctx z (c "Syntax.arg" (c "Syntax.lit" no) (c "Syntax.no_args"))
+        (c "Params.cons" z bool_ty (c "Params.nil")) bool_ty (c "Syntax.skip") (c "Syntax.read" z)
+        (at "LeNat.refl" z)
+        (c "EqFunctionLookup.refl" (c "FunctionLookup.some"
+          (c "Function.make" (c "Params.cons" z bool_ty (c "Params.nil")) bool_ty (c "Syntax.skip") (c "Syntax.read" z))))
+        (c "Types.arg" prog z param_ctx z bool_ty (c "Params.nil") (c "Syntax.lit" no) (c "Syntax.no_args")
+          (c "Types.lit" prog z param_ctx no) (c "Types.no_args" prog z param_ctx))))
+    (let r3 (check lib (elaborate self_call)
+      (elaborate (c "Types" (c "TypeJudgment.expr" prog z param_ctx
+        (c "Syntax.call" z (c "Syntax.arg" (c "Syntax.lit" no) (c "Syntax.no_args"))) bool_ty)))
+      (make_limits ^fuel 3000000)))
+    ($assert (is_rejected r3) (describe_result r3))
+    # 4. Redeclaring an already in-scope id z fails Types.declare freshness.
+    (let dup_decl
+      (c "Types.declare" prog z param_ctx z bool_ty (c "Mut.fixed") (c "Syntax.lit" no)
+        (c "EqContextLookup.refl" (c "ContextLookup.none"))
+        (c "Types.lit" prog z param_ctx no)))
+    (let r4 (check lib (elaborate dup_decl)
+      (elaborate (c "Types" (c "TypeJudgment.stmt" prog z param_ctx
+        (c "Syntax.declare" z bool_ty (c "Mut.fixed") (c "Syntax.lit" no))
+        (c "Context.cons" z bool_ty (c "Mut.fixed") param_ctx))))
+      (make_limits ^fuel 3000000)))
+    ($assert (is_rejected r4) (describe_result r4))))

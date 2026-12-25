@@ -1,0 +1,1127 @@
+# Global type/state preservation and call-free expression evaluation (design §§5, 6.5).
+# All theorems are proved directly from Core.Types and Core.Derives without axioms.
+(mod verification_preservation)
+(import c n define eq_at ^from "./core")
+(import lemma ind_named syntax_cases ^from "./induction")
+(import judgment_cases ^from "./observations")
+(import context_at context_entry typing_rules ^from "./typing")
+(import evals execs args_eval invokes binds semantics_rules ^from "./semantics")
+(import core_subst env_slot_type ^from "./typed_state")
+(import at nat lambda_all bind_all ^from "./foundation" ^pkg "math")
+(import choose yes no ^from "./finite_map" ^pkg "math")
+(import split_on ^from "./finite_map_laws" ^pkg "math")
+(import forall implies prop apply lambda ^from "./build" ^pkg "math")
+
+(fn ty_t [] (c "Ty"))
+(fn mut_t [] (c "Mut"))
+(fn val_t [] (c "Val"))
+(fn vals_t [] (c "Values"))
+(fn params_t [] (c "Params"))
+(fn ctx_t [] (c "Context"))
+(fn ctx_lk_t [] (c "ContextLookup"))
+(fn fn_t [] (c "Function"))
+(fn fns_t [] (c "Functions"))
+(fn fn_lk_t [] (c "FunctionLookup"))
+(fn syn_t [] (c "Syntax"))
+(fn state_t [] (at "State"))
+(fn bool_t [] (at "Bool"))
+(fn int_t [] (at "MathInt"))
+(fn tt [] (at "True"))
+(fn ff [] (at "False"))
+(fn eqty [a b] (c "EqTy" a b))
+(fn eqctx [a b] (c "EqContext" a b))
+(fn eqps [a b] (c "EqParams" a b))
+(fn eqcl [a b] (c "EqContextLookup" a b))
+(fn eqfl [a b] (c "EqFunctionLookup" a b))
+(fn and_p [a b] (at "And" a b))
+(fn pair [a b av bv] (at "And.intro" a b av bv))
+(fn left [a b p] (apply p a (lambda_all [["_f" a] ["_s" b]] (n "_f"))))
+(fn right [a b p] (apply p b (lambda_all [["_f" a] ["_s" b]] (n "_s"))))
+(fn exists [domain p] (at "Exists" domain p))
+(fn witness [domain p v pf] (at "Exists.intro" domain p v pf))
+
+(fn ty_expr [f caller ctx e t] (c "Types" (c "TypeJudgment.expr" f caller ctx e t)))
+(fn ty_stmt [f caller ctx cmd out] (c "Types" (c "TypeJudgment.stmt" f caller ctx cmd out)))
+(fn ty_args [f caller ctx args ps] (c "Types" (c "TypeJudgment.args" f caller ctx args ps)))
+(fn ty_params [ps ctx] (c "Types" (c "TypeJudgment.params" ps ctx)))
+(fn ty_fn [f id fun] (c "Types" (c "TypeJudgment.function" f id fun)))
+(fn ty_members [f rest] (c "Types" (c "TypeJudgment.members" f rest)))
+
+(fn type_judgment_cases [result_type, arg, on_expr, on_stmt, on_args, on_params, on_fn, on_members, on_prog]
+  (c "TypeJudgment.rec" (lambda "_tj" (c "TypeJudgment") result_type)
+    (lambda_all [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["expr" (syn_t)] ["type" (ty_t)]] on_expr)
+    (lambda_all [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["stmt" (syn_t)] ["out" (ctx_t)]] on_stmt)
+    (lambda_all [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["args" (syn_t)] ["params" (params_t)]] on_args)
+    (lambda_all [["params" (params_t)] ["ctx" (ctx_t)]] on_params)
+    (lambda_all [["F" (fns_t)] ["id" (nat)] ["f" (fn_t)]] on_fn)
+    (lambda_all [["F" (fns_t)] ["rest" (fns_t)]] on_members)
+    (lambda_all [["F" (fns_t)]] on_prog)
+    arg))
+
+(fn helper_equalities [] : (List Any)
+  (let a (n "a"))
+  (let b (n "b"))
+  (let d (n "c"))
+  (let t (n "T"))
+  (let m (n "m"))
+  (let f (n "f"))
+  (let v (n "v"))
+  (let p (n "P"))
+  (let ty_motive (lambda "x" (ty_t) (c "Ty.rec" (lambda "_" (ty_t) (prop)) (tt) (ff) (n "x"))))
+  (let cl_motive (lambda "x" (ctx_lk_t)
+    (c "ContextLookup.rec" (lambda "_" (ctx_lk_t) (prop)) (tt)
+      (lambda_all [["_t" (ty_t)] ["_m" (mut_t)]] (ff)) (n "x"))))
+  (let fl_motive (lambda "x" (fn_lk_t)
+    (c "FunctionLookup.rec" (lambda "_" (fn_lk_t) (prop)) (tt)
+      (lambda "_f" (fn_t) (ff)) (n "x"))))
+  [(eq_at "Context") (core_subst "EqContext" (ctx_t))
+   (eq_at "Params") (core_subst "EqParams" (params_t))
+   (lemma "EqTy.symm" [["a" (ty_t)] ["b" (ty_t)] ["e" (eqty a b)]] (eqty b a)
+     (c "EqTy.subst" a b (lambda "x" (ty_t) (eqty (n "x") a)) (n "e") (c "EqTy.refl" a)))
+   (lemma "EqTy.trans" [["a" (ty_t)] ["b" (ty_t)] ["c" (ty_t)] ["ab" (eqty a b)] ["bc" (eqty b d)]] (eqty a d)
+     (c "EqTy.subst" b d (lambda "x" (ty_t) (eqty a (n "x"))) (n "bc") (n "ab")))
+   (lemma "EqContextLookup.trans"
+     [["a" (ctx_lk_t)] ["b" (ctx_lk_t)] ["c" (ctx_lk_t)] ["ab" (eqcl a b)] ["bc" (eqcl b d)]] (eqcl a d)
+     (c "EqContextLookup.subst" b d (lambda "x" (ctx_lk_t) (eqcl a (n "x"))) (n "bc") (n "ab")))
+   (lemma "ty_int_not_bool" [["h" (eqty (c "Ty.int") (c "Ty.bool"))]] (ff)
+     (c "EqTy.subst" (c "Ty.int") (c "Ty.bool") ty_motive (n "h") (at "True.intro")))
+   (lemma "ty_bool_not_int" [["h" (eqty (c "Ty.bool") (c "Ty.int"))]] (ff)
+     (c "ty_int_not_bool" (c "EqTy.symm" (c "Ty.bool") (c "Ty.int") (n "h"))))
+   (lemma "context_none_not_some"
+     [["T" (ty_t)] ["m" (mut_t)] ["h" (eqcl (c "ContextLookup.none") (c "ContextLookup.some" t m))]] (ff)
+     (c "EqContextLookup.subst" (c "ContextLookup.none") (c "ContextLookup.some" t m)
+       cl_motive (n "h") (at "True.intro")))
+   (lemma "fn_none_not_some"
+     [["f" (fn_t)] ["h" (eqfl (c "FunctionLookup.none") (c "FunctionLookup.some" f))]] (ff)
+     (c "EqFunctionLookup.subst" (c "FunctionLookup.none") (c "FunctionLookup.some" f)
+       fl_motive (n "h") (at "True.intro")))
+   (lemma "typed_int_val"
+     [["v" (val_t)] ["h" (eqty (c "value_type" v) (c "Ty.int"))]
+      ["P" (implies (val_t) (prop))] ["k" (forall "_m" (int_t) (apply p (c "Val.int" (n "_m"))))]]
+     (apply p v)
+     (apply (c "Val.ind" (lambda "_v" (val_t) (implies (eqty (c "value_type" (n "_v")) (c "Ty.int")) (apply p (n "_v"))))
+       (lambda_all [["_m" (int_t)] ["_" (eqty (c "Ty.int") (c "Ty.int"))]] (apply (n "k") (n "_m")))
+       (lambda_all [["_q" (bool_t)] ["_bad" (eqty (c "Ty.bool") (c "Ty.int"))]]
+         (apply (c "ty_bool_not_int" (n "_bad")) (apply p (c "Val.bool" (n "_q")))))
+       v) (n "h")))
+   (lemma "typed_bool_val"
+     [["v" (val_t)] ["h" (eqty (c "value_type" v) (c "Ty.bool"))]
+      ["P" (implies (val_t) (prop))] ["k" (forall "_q" (bool_t) (apply p (c "Val.bool" (n "_q"))))]]
+     (apply p v)
+     (apply (c "Val.ind" (lambda "_v" (val_t) (implies (eqty (c "value_type" (n "_v")) (c "Ty.bool")) (apply p (n "_v"))))
+       (lambda_all [["_m" (int_t)] ["_bad" (eqty (c "Ty.int") (c "Ty.bool"))]]
+         (apply (c "ty_int_not_bool" (n "_bad")) (apply p (c "Val.int" (n "_m")))))
+       (lambda_all [["_q" (bool_t)] ["_" (eqty (c "Ty.bool") (c "Ty.bool"))]] (apply (n "k") (n "_q")))
+       v) (n "h")))])
+
+# ---------------------------------------------------------------------------
+# Inversion on Core.Types (plus params-context equality and member lookup)
+# ---------------------------------------------------------------------------
+
+(fn ty_expr_inv [f, caller, ctx, e, t]
+  (let p (n "_P"))
+  (syntax_cases e (prop) (fn [tag fields]
+    (match tag
+      when "lit" (eqty (c "value_type" (fields .get 0)) t)
+      when "read"
+        (forall "_P" (prop)
+          (implies (forall "_m" (mut_t) (implies (context_entry ctx (fields .get 0) t (n "_m")) p)) p))
+      when "neg" (eqty (c "Ty.int") t)
+      when "add" (eqty (c "Ty.int") t)
+      when "sub" (eqty (c "Ty.int") t)
+      when "mul" (eqty (c "Ty.int") t)
+      when "not" (eqty (c "Ty.bool") t)
+      when "eq"  (eqty (c "Ty.bool") t)
+      when "ne"  (eqty (c "Ty.bool") t)
+      when "lt"  (eqty (c "Ty.bool") t)
+      when "le"  (eqty (c "Ty.bool") t)
+      when "gt"  (eqty (c "Ty.bool") t)
+      when "ge"  (eqty (c "Ty.bool") t)
+      when "and" (eqty (c "Ty.bool") t)
+      when "or"  (eqty (c "Ty.bool") t)
+      when "call"
+        (let callee (fields .get 0))
+        (let args (fields .get 1))
+        (forall "_P" (prop)
+          (implies (bind_all [["_ps" (params_t)] ["_body" (syn_t)] ["_ret" (syn_t)]
+                              ["_fd" (eqfl (c "function_at" f callee)
+                                       (c "FunctionLookup.some" (c "Function.make" (n "_ps") t (n "_body") (n "_ret"))))]
+                              ["_at" (ty_args f caller ctx args (n "_ps"))]] p)
+            p))
+      else (tt)))))
+
+(fn ty_stmt_inv [f, caller, ctx, cmd, out]
+  (let p (n "_P"))
+  (syntax_cases cmd (prop) (fn [tag fields]
+    (match tag
+      when "skip" (eqctx ctx out)
+      when "declare"
+        (let x (fields .get 0))
+        (let t (fields .get 1))
+        (let m (fields .get 2))
+        (let a (fields .get 3))
+        (forall "_P" (prop)
+          (implies (implies (ty_expr f caller ctx a t)
+                     (implies (eqctx (c "Context.cons" x t m ctx) out) p)) p))
+      when "assign"
+        (let x (fields .get 0))
+        (let a (fields .get 1))
+        (forall "_P" (prop)
+          (implies (bind_all [["_t" (ty_t)]
+                              ["_bd" (context_entry ctx x (n "_t") (c "Mut.mutable"))]
+                              ["_rh" (ty_expr f caller ctx a (n "_t"))]
+                              ["_eq" (eqctx ctx out)]] p) p))
+      when "seq"
+        (let a (fields .get 0))
+        (let b (fields .get 1))
+        (forall "_P" (prop)
+          (implies (bind_all [["_mid" (ctx_t)]
+                              ["_fst" (ty_stmt f caller ctx a (n "_mid"))]
+                              ["_snd" (ty_stmt f caller (n "_mid") b out)]] p) p))
+      when "block"
+        (let a (fields .get 0))
+        (forall "_P" (prop)
+          (implies (bind_all [["_inner" (ctx_t)]
+                              ["_bd" (ty_stmt f caller ctx a (n "_inner"))]
+                              ["_eq" (eqctx ctx out)]] p) p))
+      when "branch"
+        (let a (fields .get 1))
+        (let b (fields .get 2))
+        (forall "_P" (prop)
+          (implies (implies (ty_stmt f caller ctx a ctx)
+                     (implies (ty_stmt f caller ctx b ctx)
+                       (implies (eqctx ctx out) p))) p))
+      when "while"
+        (let a (fields .get 1))
+        (forall "_P" (prop)
+          (implies (implies (ty_stmt f caller ctx a ctx)
+                     (implies (eqctx ctx out) p)) p))
+      else (tt)))))
+
+(fn ty_args_inv [f, caller, ctx, args, ps]
+  (let p (n "_P"))
+  (syntax_cases args (prop) (fn [tag fields]
+    (match tag
+      when "no_args" (eqps (c "Params.nil") ps)
+      when "arg"
+        (let a (fields .get 0))
+        (let tail (fields .get 1))
+        (forall "_P" (prop)
+          (implies (bind_all [["_x" (nat)] ["_t" (ty_t)] ["_rest" (params_t)]
+                              ["_hd" (ty_expr f caller ctx a (n "_t"))]
+                              ["_tl" (ty_args f caller ctx tail (n "_rest"))]
+                              ["_eq" (eqps (c "Params.cons" (n "_x") (n "_t") (n "_rest")) ps)]] p) p))
+      else (tt)))))
+
+(fn ty_fn_inv [f, id, fun]
+  (let p (n "_P"))
+  (c "Function.rec" (lambda "_" (fn_t) (prop))
+    (lambda_all [["_ps" (params_t)] ["_T" (ty_t)] ["_body" (syn_t)] ["_ret" (syn_t)]]
+      (forall "_P" (prop)
+        (implies (bind_all [["_pctx" (ctx_t)] ["_ectx" (ctx_t)]
+                            ["_pt" (ty_params (n "_ps") (n "_pctx"))]
+                            ["_bt" (ty_stmt f id (n "_pctx") (n "_body") (n "_ectx"))]
+                            ["_rt" (ty_expr f id (n "_ectx") (n "_ret") (n "_T"))]] p) p)))
+    fun))
+
+(fn ty_members_inv [f, rest]
+  (bind_all [["_id" (nat)] ["_fn" (fn_t)]
+             ["_fd" (eqfl (c "function_at" rest (n "_id")) (c "FunctionLookup.some" (n "_fn")))]]
+    (ty_fn f (n "_id") (n "_fn"))))
+
+(fn prove_ty_inv_branch [rule_name : Str, j, fields, hypotheses]
+  (let f (n "F"))
+  (let caller (n "caller"))
+  (let ctx (n "ctx"))
+  (let p (n "_P"))
+  (let ih0 (n "_ih_0"))
+  (let ih1 (n "_ih_1"))
+  (match rule_name
+    when "Types.lit" (c "EqTy.refl" (c "value_type" (n "v")))
+    when "Types.read"
+      (let k (forall "_m" (mut_t) (implies (context_entry ctx (n "x") (n "t") (n "_m")) p)))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "m") (n "binding")))
+    when "Types.neg" (c "EqTy.refl" (c "Ty.int"))
+    when "Types.add" (c "EqTy.refl" (c "Ty.int"))
+    when "Types.sub" (c "EqTy.refl" (c "Ty.int"))
+    when "Types.mul" (c "EqTy.refl" (c "Ty.int"))
+    when "Types.not" (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.eq"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.ne"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.lt"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.le"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.gt"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.ge"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.and" (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.or"  (c "EqTy.refl" (c "Ty.bool"))
+    when "Types.call"
+      (let k (bind_all [["_ps" (params_t)] ["_body" (syn_t)] ["_ret" (syn_t)]
+                        ["_fd" (eqfl (c "function_at" f (n "callee"))
+                                 (c "FunctionLookup.some" (c "Function.make" (n "_ps") (n "t") (n "_body") (n "_ret"))))]
+                        ["_at" (ty_args f caller ctx (n "args") (n "_ps"))]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]]
+        (apply (n "_k") (n "params") (n "body") (n "result") (n "found") (n "arg_types")))
+    when "Types.skip" (c "EqContext.refl" ctx)
+    when "Types.declare"
+      (let out (c "Context.cons" (n "x") (n "t") (n "m") ctx))
+      (let k (implies (ty_expr f caller ctx (n "a") (n "t")) (implies (eqctx out out) p)))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "initializer") (c "EqContext.refl" out)))
+    when "Types.assign"
+      (let k (bind_all [["_t" (ty_t)]
+                        ["_bd" (context_entry ctx (n "x") (n "_t") (c "Mut.mutable"))]
+                        ["_rh" (ty_expr f caller ctx (n "a") (n "_t"))]
+                        ["_eq" (eqctx ctx ctx)]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]]
+        (apply (n "_k") (n "t") (n "binding") (n "rhs") (c "EqContext.refl" ctx)))
+    when "Types.seq"
+      (let k (bind_all [["_mid" (ctx_t)]
+                        ["_fst" (ty_stmt f caller ctx (n "a") (n "_mid"))]
+                        ["_snd" (ty_stmt f caller (n "_mid") (n "b") (n "out"))]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "mid") (n "first") (n "second")))
+    when "Types.block"
+      (let k (bind_all [["_inner" (ctx_t)]
+                        ["_bd" (ty_stmt f caller ctx (n "a") (n "_inner"))]
+                        ["_eq" (eqctx ctx ctx)]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "out") (n "body") (c "EqContext.refl" ctx)))
+    when "Types.branch"
+      (let ba (c "Syntax.block" (n "a")))
+      (let bb (c "Syntax.block" (n "b")))
+      (let k (implies (ty_stmt f caller ctx ba ctx)
+               (implies (ty_stmt f caller ctx bb ctx) (implies (eqctx ctx ctx) p))))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "then") (n "else") (c "EqContext.refl" ctx)))
+    when "Types.while"
+      (let ba (c "Syntax.block" (n "a")))
+      (let k (implies (ty_stmt f caller ctx ba ctx) (implies (eqctx ctx ctx) p)))
+      (lambda_all [["_P" (prop)] ["_k" k]] (apply (n "_k") (n "body") (c "EqContext.refl" ctx)))
+    when "Types.no_args" (c "EqParams.refl" (c "Params.nil"))
+    when "Types.arg"
+      (let ps (c "Params.cons" (n "x") (n "t") (n "params")))
+      (let k (bind_all [["_x" (nat)] ["_t" (ty_t)] ["_rest" (params_t)]
+                        ["_hd" (ty_expr f caller ctx (n "a") (n "_t"))]
+                        ["_tl" (ty_args f caller ctx (n "args") (n "_rest"))]
+                        ["_eq" (eqps (c "Params.cons" (n "_x") (n "_t") (n "_rest")) ps)]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]]
+        (apply (n "_k") (n "x") (n "t") (n "params") (n "head") (n "tail") (c "EqParams.refl" ps)))
+    when "Types.params_nil" (c "EqContext.refl" (c "Context.nil"))
+    when "Types.params_cons"
+      (let lhs (c "parameters_context" (n "params")))
+      (let rhs (n "params_ctx"))
+      (c "EqContext.subst" lhs rhs
+        (lambda "_c" (ctx_t)
+          (eqctx (c "Context.cons" (n "x") (n "t") (c "Mut.fixed") lhs)
+                 (c "Context.cons" (n "x") (n "t") (c "Mut.fixed") (n "_c"))))
+        ih0 (c "EqContext.refl" (c "Context.cons" (n "x") (n "t") (c "Mut.fixed") lhs)))
+    when "Types.function"
+      (let k (bind_all [["_pctx" (ctx_t)] ["_ectx" (ctx_t)]
+                        ["_pt" (ty_params (n "params") (n "_pctx"))]
+                        ["_bt" (ty_stmt f caller (n "_pctx") (n "body") (n "_ectx"))]
+                        ["_rt" (ty_expr f caller (n "_ectx") (n "result") (n "t"))]] p))
+      (lambda_all [["_P" (prop)] ["_k" k]]
+        (apply (n "_k") (n "params_ctx") (n "end_ctx") (n "param_types") (n "body_types") (n "result_type")))
+    when "Types.members_nil"
+      (let id (n "_id"))
+      (let fun (n "_fn"))
+      (lambda_all [["_id" (nat)] ["_fn" (fn_t)]
+                   ["_fd" (eqfl (c "FunctionLookup.none") (c "FunctionLookup.some" fun))]]
+        (apply (c "fn_none_not_some" fun (n "_fd")) (ty_fn f id fun)))
+    when "Types.members_cons"
+      (let id (n "_id"))
+      (let fun (n "_fn"))
+      (let test (at "Nat.equal" id caller))
+      (let goal (ty_fn f id fun))
+      (let rest_lk (c "function_at" (n "rest") id))
+      (let head_lk (c "FunctionLookup.some" (n "f")))
+      (let chosen (choose (fn_lk_t) test head_lk rest_lk))
+      (let during (lambda "_b" (bool_t)
+        (eqfl (choose (fn_lk_t) (n "_b") head_lk rest_lk) (c "FunctionLookup.some" fun))))
+      (lambda_all [["_id" (nat)] ["_fn" (fn_t)] ["_fd" (eqfl chosen (c "FunctionLookup.some" fun))]]
+        (split_on test goal
+          (lambda "_miss" (at "EqBool" (no) test)
+            (apply ih1 id fun
+              (at "EqBool.subst" test (no) during (at "EqBool.symm" (no) test (n "_miss")) (n "_fd"))))
+          (lambda "_hit" (at "EqBool" (yes) test)
+            (do
+              (let id_eq (at "Nat.equal_true" id caller (at "EqBool.symm" (yes) test (n "_hit"))))
+              (let fn_eq (at "EqBool.subst" test (yes) during (at "EqBool.symm" (yes) test (n "_hit")) (n "_fd")))
+              (let at_id (at "EqNat.subst" caller id (lambda "_k" (nat) (ty_fn f (n "_k") (n "f")))
+                (at "EqNat.symm" id caller id_eq) (n "function_ok")))
+              (c "EqFunctionLookup.subst" head_lk (c "FunctionLookup.some" fun)
+                (lambda "_lk" (fn_lk_t)
+                  (c "FunctionLookup.rec" (lambda "_" (fn_lk_t) (prop)) (tt)
+                    (lambda "_cand" (fn_t) (ty_fn f id (n "_cand"))) (n "_lk")))
+                fn_eq at_id)))))
+    when "Types.program" (n "members_ok")
+    else (fail ($to_str "unhandled Types rule in inversion: " rule_name))))
+
+(fn types_inversion_decls [] : (List Any)
+  (let j (n "j"))
+  (let d (n "d"))
+  (let f (n "F"))
+  (let id (n "id"))
+  (let fun (n "fun"))
+  [(define "TypesInvert" [["j" (c "TypeJudgment")]] (prop)
+     (type_judgment_cases (prop) j
+       (ty_expr_inv f (n "caller") (n "ctx") (n "expr") (n "type"))
+       (ty_stmt_inv f (n "caller") (n "ctx") (n "stmt") (n "out"))
+       (ty_args_inv f (n "caller") (n "ctx") (n "args") (n "params"))
+       (eqctx (c "parameters_context" (n "params")) (n "ctx"))
+       (ty_fn_inv f id (n "f"))
+       (ty_members_inv f (n "rest"))
+       (ty_members f f)))
+   (lemma "types_invert" [["j" (c "TypeJudgment")] ["d" (c "Types" j)]] (c "TypesInvert" j)
+     (ind_named "Types" (typing_rules) (c "TypesInvert") j d prove_ty_inv_branch))
+   (lemma "well_formed_function"
+     [["F" (fns_t)] ["wf" (c "WellFormed" f)] ["id" (nat)] ["fun" (fn_t)]
+      ["found" (eqfl (c "function_at" f id) (c "FunctionLookup.some" fun))]]
+     (ty_fn f id fun)
+     (c "types_invert" (c "TypeJudgment.members" f f)
+       (c "types_invert" (c "TypeJudgment.program" f) (n "wf")) id fun (n "found")))])
+
+# ---------------------------------------------------------------------------
+# Context monotonicity and block state restriction
+# ---------------------------------------------------------------------------
+
+(fn ctx_extends [g, out]
+  (bind_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)]
+             ["_h" (context_entry g (n "_q") (n "_t") (n "_m"))]]
+    (context_entry out (n "_q") (n "_t") (n "_m"))))
+
+(fn prove_extends_branch [rule_name : Str, j, fields, hypotheses]
+  (let q (n "_q"))
+  (let t (n "_t"))
+  (let m (n "_m"))
+  (let h (n "_h"))
+  (let ih0 (n "_ih_0"))
+  (let ih1 (n "_ih_1"))
+  (match rule_name
+    when "Types.skip"   (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]] h)
+    when "Types.assign" (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]] h)
+    when "Types.block"  (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]] h)
+    when "Types.branch" (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]] h)
+    when "Types.while"  (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]] h)
+    when "Types.seq"
+      (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry (n "ctx") q t m)]]
+        (apply ih1 q t m (apply ih0 q t m h)))
+    when "Types.declare"
+      (let g (n "ctx"))
+      (let x (n "x"))
+      (let test (at "Nat.equal" q x))
+      (let entry_new (c "ContextLookup.some" (n "t") (n "m")))
+      (let old_lk (context_at g q))
+      (let goal (eqcl (choose (ctx_lk_t) test entry_new old_lk) (c "ContextLookup.some" t m)))
+      (let during (lambda "_b" (bool_t)
+        (eqcl (choose (ctx_lk_t) (n "_b") entry_new old_lk) (c "ContextLookup.some" t m))))
+      (lambda_all [["_q" (nat)] ["_t" (ty_t)] ["_m" (mut_t)] ["_h" (context_entry g q t m)]]
+        (split_on test goal
+          (lambda "_miss" (at "EqBool" (no) test)
+            (at "EqBool.subst" (no) test during (n "_miss") h))
+          (lambda "_hit" (at "EqBool" (yes) test)
+            (do
+              (let q_eq_x (at "Nat.equal_true" q x (at "EqBool.symm" (yes) test (n "_hit"))))
+              (let at_x (at "EqNat.subst" q x (lambda "_k" (nat) (context_entry g (n "_k") t m)) q_eq_x h))
+              (let clash (c "EqContextLookup.trans" (c "ContextLookup.none") (context_at g x)
+                (c "ContextLookup.some" t m)
+                (c "context_lookup_symm" (context_at g x) (c "ContextLookup.none") (n "fresh"))
+                at_x))
+              (apply (c "context_none_not_some" t m clash) goal)))))
+    else (at "True.intro")))
+
+(fn context_and_block_decls [] : (List Any)
+  (let j (n "j"))
+  (let g (n "G"))
+  (let inner (n "inner"))
+  (let s (n "S"))
+  (let out (n "out"))
+  (let q (n "q"))
+  (let cell (n "_cell"))
+  (let slot (n "_slot"))
+  (let restricted (at "State.restrict" (c "state_has" s) out))
+  (let lk_rest (at "State.lookup" q restricted))
+  (let lk_out (at "State.lookup" q out))
+  (let lk_s (at "State.lookup" q s))
+  (let flag (fn [sl] (at "State.Lookup.rec" (lambda "_" (at "State.Lookup") (bool_t))
+    (no) (lambda "_" (val_t) (yes)) sl)))
+  (let goal (c "BindingTyped" (context_at g q) lk_rest))
+  (let lk_law (at "State.lookup_restrict" (c "state_has" s) q out))
+  (let bt_motive (lambda_all [["_cell" (ctx_lk_t)] ["_slot" (at "State.Lookup")]]
+    (implies (eqcl (context_at g q) cell)
+      (implies (at "EqLookup" lk_s slot) goal))))
+  (let on_missing
+    (lambda_all [["_ec" (eqcl (context_at g q) (c "ContextLookup.none"))]
+                 ["_es" (at "EqLookup" lk_s (at "State.missing"))]]
+      (do
+        (let is_false (at "EqLookup.subst" (at "State.missing") lk_s
+          (lambda "_sl" (at "State.Lookup") (at "EqBool" (flag (n "_sl")) (no)))
+          (at "EqLookup.symm" lk_s (at "State.missing") (n "_es"))
+          (at "EqBool.refl" (no))))
+        (let to_miss (at "EqBool.subst" (c "state_has" s q) (no)
+          (lambda "_b" (bool_t)
+            (at "EqLookup" lk_rest (choose (at "State.Lookup") (n "_b") lk_out (at "State.missing"))))
+          is_false lk_law))
+        (c "EqContextLookup.subst" (c "ContextLookup.none") (context_at g q)
+          (lambda "_c" (ctx_lk_t) (c "BindingTyped" (n "_c") lk_rest))
+          (c "context_lookup_symm" (context_at g q) (c "ContextLookup.none") (n "_ec"))
+          (at "EqLookup.subst" (at "State.missing") lk_rest
+            (lambda "_sl" (at "State.Lookup") (c "BindingTyped" (c "ContextLookup.none") (n "_sl")))
+            (at "EqLookup.symm" lk_rest (at "State.missing") to_miss)
+            (c "BindingTyped.missing"))))))
+  (let v (n "_v"))
+  (let m (n "_m"))
+  (let on_present
+    (lambda_all [["_v" (val_t)] ["_m" (mut_t)]
+                 ["_ec" (eqcl (context_at g q) (c "ContextLookup.some" (c "value_type" v) m))]
+                 ["_es" (at "EqLookup" lk_s (at "State.present" v))]]
+      (do
+        (let is_true (at "EqLookup.subst" (at "State.present" v) lk_s
+          (lambda "_sl" (at "State.Lookup") (at "EqBool" (flag (n "_sl")) (yes)))
+          (at "EqLookup.symm" lk_s (at "State.present" v) (n "_es"))
+          (at "EqBool.refl" (yes))))
+        (let to_out (at "EqBool.subst" (c "state_has" s q) (yes)
+          (lambda "_b" (bool_t)
+            (at "EqLookup" lk_rest (choose (at "State.Lookup") (n "_b") lk_out (at "State.missing"))))
+          is_true lk_law))
+        (let inner_eq (apply (n "ext") q (c "value_type" v) m (n "_ec")))
+        (let same_ctx (c "EqContextLookup.trans" (context_at inner q)
+          (c "ContextLookup.some" (c "value_type" v) m) (context_at g q)
+          inner_eq (c "context_lookup_symm" (context_at g q) (c "ContextLookup.some" (c "value_type" v) m) (n "_ec"))))
+        (let typed_out (c "EqContextLookup.subst" (context_at inner q) (context_at g q)
+          (lambda "_c" (ctx_lk_t) (c "BindingTyped" (n "_c") lk_out))
+          same_ctx (apply (n "hout") q)))
+        (at "EqLookup.subst" lk_out lk_rest
+          (lambda "_sl" (at "State.Lookup") (c "BindingTyped" (context_at g q) (n "_sl")))
+          (at "EqLookup.symm" lk_rest lk_out to_out)
+          typed_out))))
+  [(define "ExtendsContext" [["j" (c "TypeJudgment")]] (prop)
+     (type_judgment_cases (prop) j (tt) (ctx_extends (n "ctx") (n "out")) (tt) (tt) (tt) (tt) (tt)))
+   (lemma "stmt_extends_context" [["j" (c "TypeJudgment")] ["d" (c "Types" j)]] (c "ExtendsContext" j)
+     (ind_named "Types" (typing_rules) (c "ExtendsContext") j (n "d") prove_extends_branch))
+   (lemma "restrict_preserves_typed_state"
+     [["G" (ctx_t)] ["inner" (ctx_t)] ["S" (state_t)] ["out" (state_t)]
+      ["ext" (ctx_extends g inner)] ["hs" (c "StateTyped" g s)] ["hout" (c "StateTyped" inner out)]]
+     (c "StateTyped" g restricted)
+     (lambda "q" (nat)
+       (c "BindingTyped.ind" bt_motive on_missing on_present (context_at g q) lk_s
+         (apply (n "hs") q) (c "EqContextLookup.refl" (context_at g q)) (at "EqLookup.refl" lk_s))))])
+
+# ---------------------------------------------------------------------------
+# Global type and state preservation over Core.Derives
+# ---------------------------------------------------------------------------
+
+(fn pres_eval [f, s, e, v]
+  (bind_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_T" (ty_t)]
+             ["_ty" (ty_expr f (n "_caller") (n "_ctx") e (n "_T"))]
+             ["_st" (c "StateTyped" (n "_ctx") s)]]
+    (eqty (c "value_type" v) (n "_T"))))
+
+(fn pres_exec [f, cmd, s, out]
+  (bind_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+             ["_ty" (ty_stmt f (n "_caller") (n "_ctx") cmd (n "_out_ctx"))]
+             ["_st" (c "StateTyped" (n "_ctx") s)]]
+    (c "StateTyped" (n "_out_ctx") out)))
+
+(fn pres_args [f, s, args, vs]
+  (bind_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_ps" (params_t)]
+             ["_ty" (ty_args f (n "_caller") (n "_ctx") args (n "_ps"))]
+             ["_st" (c "StateTyped" (n "_ctx") s)]]
+    (c "ArgsMatch" (n "_ps") vs)))
+
+(fn pres_invoke [f, id, vs, v]
+  (bind_all [["_wf" (c "WellFormed" f)] ["_ps" (params_t)] ["_T" (ty_t)]
+             ["_body" (syn_t)] ["_ret" (syn_t)]
+             ["_fd" (eqfl (c "function_at" f id)
+                      (c "FunctionLookup.some" (c "Function.make" (n "_ps") (n "_T") (n "_body") (n "_ret"))))]
+             ["_am" (c "ArgsMatch" (n "_ps") vs)]]
+    (eqty (c "value_type" v) (n "_T"))))
+
+(fn pres_bind [ps, vs, s]
+  (bind_all [["_ctx" (ctx_t)] ["_pt" (ty_params ps (n "_ctx"))]]
+    (c "StateTyped" (n "_ctx") s)))
+
+(fn inv_ty_expr [f caller ctx e t d] (c "types_invert" (c "TypeJudgment.expr" f caller ctx e t) d))
+(fn inv_ty_stmt [f caller ctx cmd out d] (c "types_invert" (c "TypeJudgment.stmt" f caller ctx cmd out) d))
+(fn inv_ty_args [f caller ctx args ps d] (c "types_invert" (c "TypeJudgment.args" f caller ctx args ps) d))
+(fn inv_ty_params [ps ctx d] (c "types_invert" (c "TypeJudgment.params" ps ctx) d))
+(fn inv_ty_fn [f id fun d] (c "types_invert" (c "TypeJudgment.function" f id fun) d))
+
+(fn pres_prim [f, s, expr]
+  (let caller (n "_caller"))
+  (let ctx (n "_ctx"))
+  (let t (n "_T"))
+  (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_T" (ty_t)]
+               ["_ty" (ty_expr f caller ctx expr t)] ["_st" (c "StateTyped" ctx s)]]
+    (inv_ty_expr f caller ctx expr t (n "_ty"))))
+
+(fn prove_pres_branch [rule_name : Str, j, fields, hypotheses]
+  (let f (n "F"))
+  (let s (n "S"))
+  (let caller (n "_caller"))
+  (let ctx (n "_ctx"))
+  (let out_ctx (n "_out_ctx"))
+  (let t (n "_T"))
+  (let ih0 (n "_ih_0"))
+  (let ih1 (n "_ih_1"))
+  (let ih2 (n "_ih_2"))
+  (match rule_name
+    when "Derives.e_lit" (pres_prim f s (c "Syntax.lit" (n "v")))
+    when "Derives.e_var"
+      (let e (c "Syntax.read" (n "id")))
+      (let read_ev (c "Derives.e_var" f s (n "id") (n "v") (n "found")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_T" (ty_t)]
+                   ["_ty" (ty_expr f caller ctx e t)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_expr f caller ctx e t (n "_ty")) (eqty (c "value_type" (n "v")) t)
+          (lambda_all [["_m" (mut_t)] ["_bd" (context_entry ctx (n "id") t (n "_m"))]]
+            (c "read_preserves_type" f ctx s (n "id") t (n "_m") (n "v") (n "_bd") (n "_st") read_ev))))
+    when "Derives.e_neg"      (pres_prim f s (c "Syntax.neg" (n "e")))
+    when "Derives.e_not"      (pres_prim f s (c "Syntax.not" (n "e")))
+    when "Derives.e_add"      (pres_prim f s (c "Syntax.add" (n "a") (n "b")))
+    when "Derives.e_sub"      (pres_prim f s (c "Syntax.sub" (n "a") (n "b")))
+    when "Derives.e_mul"      (pres_prim f s (c "Syntax.mul" (n "a") (n "b")))
+    when "Derives.e_eq_int"   (pres_prim f s (c "Syntax.eq" (n "a") (n "b")))
+    when "Derives.e_ne_int"   (pres_prim f s (c "Syntax.ne" (n "a") (n "b")))
+    when "Derives.e_eq_bool"  (pres_prim f s (c "Syntax.eq" (n "a") (n "b")))
+    when "Derives.e_ne_bool"  (pres_prim f s (c "Syntax.ne" (n "a") (n "b")))
+    when "Derives.e_lt"       (pres_prim f s (c "Syntax.lt" (n "a") (n "b")))
+    when "Derives.e_le"       (pres_prim f s (c "Syntax.le" (n "a") (n "b")))
+    when "Derives.e_gt"       (pres_prim f s (c "Syntax.gt" (n "a") (n "b")))
+    when "Derives.e_ge"       (pres_prim f s (c "Syntax.ge" (n "a") (n "b")))
+    when "Derives.e_and_false" (pres_prim f s (c "Syntax.and" (n "a") (n "b")))
+    when "Derives.e_and_true"  (pres_prim f s (c "Syntax.and" (n "a") (n "b")))
+    when "Derives.e_or_true"   (pres_prim f s (c "Syntax.or" (n "a") (n "b")))
+    when "Derives.e_or_false"  (pres_prim f s (c "Syntax.or" (n "a") (n "b")))
+    when "Derives.s_skip"
+      (let cmd (c "Syntax.skip"))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") s))
+          (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (n "_st")))
+    when "Derives.s_declare"
+      (let cmd (c "Syntax.declare" (n "id") (n "T") (n "mut") (n "e")))
+      (let next_s (at "State.put" (n "id") (n "v") s))
+      (let next_g (c "Context.cons" (n "id") (n "T") (n "mut") ctx))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx next_s)
+          (lambda_all [["_et" (ty_expr f caller ctx (n "e") (n "T"))] ["_eq" (eqctx next_g out_ctx)]]
+            (c "EqContext.subst" next_g out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") next_s)) (n "_eq")
+              (c "declaration_store_type" ctx s (n "id") (n "T") (n "mut") (n "v") (n "_st")
+                (apply ih0 (n "_wf") caller ctx (n "T") (n "_et") (n "_st")))))))
+    when "Derives.s_assign"
+      (let cmd (c "Syntax.assign" (n "id") (n "e")))
+      (let next_s (at "State.put" (n "id") (n "v") s))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx next_s)
+          (lambda_all [["_t" (ty_t)] ["_bd" (context_entry ctx (n "id") (n "_t") (c "Mut.mutable"))]
+                       ["_rh" (ty_expr f caller ctx (n "e") (n "_t"))] ["_eq" (eqctx ctx out_ctx)]]
+            (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") next_s)) (n "_eq")
+              (c "assignment_store_type" ctx s (n "id") (n "_t") (c "Mut.mutable") (n "v") (n "_st")
+                (apply ih0 (n "_wf") caller ctx (n "_t") (n "_rh") (n "_st")) (n "_bd"))))))
+    when "Derives.s_block"
+      (let blk (c "Syntax.block" (n "cmd")))
+      (let res_s (at "State.restrict" (c "state_has" s) (n "out")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx blk out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx blk out_ctx (n "_ty")) (c "StateTyped" out_ctx res_s)
+          (lambda_all [["_inner" (ctx_t)] ["_bd" (ty_stmt f caller ctx (n "cmd") (n "_inner"))]
+                       ["_eq" (eqctx ctx out_ctx)]]
+            (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") res_s)) (n "_eq")
+              (c "restrict_preserves_typed_state" ctx (n "_inner") s (n "out")
+                (c "stmt_extends_context" (c "TypeJudgment.stmt" f caller ctx (n "cmd") (n "_inner")) (n "_bd"))
+                (n "_st")
+                (apply ih0 (n "_wf") caller ctx (n "_inner") (n "_bd") (n "_st")))))))
+    when "Derives.s_seq"
+      (let cmd (c "Syntax.seq" (n "a") (n "b")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx (n "out"))
+          (lambda_all [["_mid" (ctx_t)] ["_fst" (ty_stmt f caller ctx (n "a") (n "_mid"))]
+                       ["_snd" (ty_stmt f caller (n "_mid") (n "b") out_ctx)]]
+            (apply ih1 (n "_wf") caller (n "_mid") out_ctx (n "_snd")
+              (apply ih0 (n "_wf") caller ctx (n "_mid") (n "_fst") (n "_st"))))))
+    when "Derives.s_if_true"
+      (let cmd (c "Syntax.branch" (n "test") (n "a") (n "b")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx (n "out"))
+          (lambda_all [["_ta" (ty_stmt f caller ctx (n "a") ctx)]
+                       ["_tb" (ty_stmt f caller ctx (n "b") ctx)]
+                       ["_eq" (eqctx ctx out_ctx)]]
+            (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") (n "out"))) (n "_eq")
+              (apply ih1 (n "_wf") caller ctx ctx (n "_ta") (n "_st"))))))
+    when "Derives.s_if_false"
+      (let cmd (c "Syntax.branch" (n "test") (n "a") (n "b")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx (n "out"))
+          (lambda_all [["_ta" (ty_stmt f caller ctx (n "a") ctx)]
+                       ["_tb" (ty_stmt f caller ctx (n "b") ctx)]
+                       ["_eq" (eqctx ctx out_ctx)]]
+            (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") (n "out"))) (n "_eq")
+              (apply ih1 (n "_wf") caller ctx ctx (n "_tb") (n "_st"))))))
+    when "Derives.s_while_false"
+      (let cmd (c "Syntax.while" (n "test") (n "body")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx s)
+          (lambda_all [["_tb" (ty_stmt f caller ctx (n "body") ctx)] ["_eq" (eqctx ctx out_ctx)]]
+            (c "EqContext.subst" ctx out_ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") s)) (n "_eq") (n "_st")))))
+    when "Derives.s_while_true"
+      (let cmd (c "Syntax.while" (n "test") (n "body")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_out_ctx" (ctx_t)]
+                   ["_ty" (ty_stmt f caller ctx cmd out_ctx)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_stmt f caller ctx cmd out_ctx (n "_ty")) (c "StateTyped" out_ctx (n "out"))
+          (lambda_all [["_tb" (ty_stmt f caller ctx (n "body") ctx)] ["_eq" (eqctx ctx out_ctx)]]
+            (apply ih2 (n "_wf") caller ctx out_ctx (n "_ty")
+              (apply ih1 (n "_wf") caller ctx ctx (n "_tb") (n "_st"))))))
+    when "Derives.args_nil"
+      (let expr (c "Syntax.no_args"))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_ps" (params_t)]
+                   ["_ty" (ty_args f caller ctx expr (n "_ps"))] ["_st" (c "StateTyped" ctx s)]]
+        (c "EqParams.subst" (c "Params.nil") (n "_ps")
+          (lambda "_p" (params_t) (c "ArgsMatch" (n "_p") (c "Values.nil")))
+          (inv_ty_args f caller ctx expr (n "_ps") (n "_ty")) (c "ArgsMatch.nil")))
+    when "Derives.args_cons"
+      (let expr (c "Syntax.arg" (n "e") (n "tail")))
+      (let vs_out (c "Values.cons" (n "v") (n "vs")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_ps" (params_t)]
+                   ["_ty" (ty_args f caller ctx expr (n "_ps"))] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_args f caller ctx expr (n "_ps") (n "_ty")) (c "ArgsMatch" (n "_ps") vs_out)
+          (lambda_all [["_x" (nat)] ["_t" (ty_t)] ["_rest" (params_t)]
+                       ["_hd" (ty_expr f caller ctx (n "e") (n "_t"))]
+                       ["_tl" (ty_args f caller ctx (n "tail") (n "_rest"))]
+                       ["_eq" (eqps (c "Params.cons" (n "_x") (n "_t") (n "_rest")) (n "_ps"))]]
+            (c "EqParams.subst" (c "Params.cons" (n "_x") (n "_t") (n "_rest")) (n "_ps")
+              (lambda "_p" (params_t) (c "ArgsMatch" (n "_p") vs_out)) (n "_eq")
+              (c "ArgsMatch.cons" (n "_x") (n "_t") (n "_rest") (n "v") (n "vs")
+                (apply ih0 (n "_wf") caller ctx (n "_t") (n "_hd") (n "_st"))
+                (apply ih1 (n "_wf") caller ctx (n "_rest") (n "_tl") (n "_st")))))))
+    when "Derives.bind_nil"
+      (lambda_all [["_ctx" (ctx_t)] ["_pt" (ty_params (c "Params.nil") ctx)]]
+        (c "EqContext.subst" (c "Context.nil") ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") (at "State.empty")))
+          (inv_ty_params (c "Params.nil") ctx (n "_pt"))
+          (c "binding_produces_typed_state" (c "Params.nil") (c "Values.nil") (at "State.empty") (c "Derives.bind_nil"))))
+    when "Derives.bind_cons"
+      (let ps1 (c "Params.cons" (n "id") (n "T") (n "ps")))
+      (let vs1 (c "Values.cons" (n "v") (n "vs")))
+      (let st1 (at "State.put" (n "id") (n "v") s))
+      (let bd (c "Derives.bind_cons" (n "id") (n "T") (n "ps") (n "v") (n "vs") s (n "typed") (n "fresh") (n "rest")))
+      (lambda_all [["_ctx" (ctx_t)] ["_pt" (ty_params ps1 ctx)]]
+        (c "EqContext.subst" (c "parameters_context" ps1) ctx (lambda "_c" (ctx_t) (c "StateTyped" (n "_c") st1))
+          (inv_ty_params ps1 ctx (n "_pt"))
+          (c "binding_produces_typed_state" ps1 vs1 st1 bd)))
+    when "Derives.f_invoke"
+      (let fn1 (c "Function.make" (n "ps") (n "T") (n "body") (n "result")))
+      (let fn2 (c "Function.make" (n "_ps") (n "_T") (n "_body") (n "_ret")))
+      (let goal (eqty (c "value_type" (n "v")) (n "_T")))
+      (let extract_ty (lambda "_lk" (fn_lk_t)
+        (c "FunctionLookup.rec" (lambda "_" (fn_lk_t) (ty_t)) (c "Ty.int")
+          (lambda "_fn" (fn_t)
+            (c "Function.rec" (lambda "_" (fn_t) (ty_t))
+              (lambda_all [["_a" (params_t)] ["_ty" (ty_t)] ["_b" (syn_t)] ["_r" (syn_t)]] (n "_ty")) (n "_fn")))
+          (n "_lk"))))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_ps" (params_t)] ["_T" (ty_t)]
+                   ["_body" (syn_t)] ["_ret" (syn_t)]
+                   ["_fd" (eqfl (c "function_at" f (n "id")) (c "FunctionLookup.some" fn2))]
+                   ["_am" (c "ArgsMatch" (n "_ps") (n "vs"))]]
+        (do
+          (let fn_ok (c "well_formed_function" f (n "_wf") (n "id") fn1 (n "found")))
+          (let same_lk (c "EqFunctionLookup.trans"
+            (c "FunctionLookup.some" fn1) (c "function_at" f (n "id")) (c "FunctionLookup.some" fn2)
+            (c "EqFunctionLookup.symm" (c "function_at" f (n "id")) (c "FunctionLookup.some" fn1) (n "found"))
+            (n "_fd")))
+          (let t_eq (c "EqFunctionLookup.subst" (c "FunctionLookup.some" fn1) (c "FunctionLookup.some" fn2)
+            (lambda "_lk" (fn_lk_t) (eqty (n "T") (apply extract_ty (n "_lk"))))
+            same_lk (c "EqTy.refl" (n "T"))))
+          (apply (inv_ty_fn f (n "id") fn1 fn_ok) goal
+            (lambda_all [["_pctx" (ctx_t)] ["_ectx" (ctx_t)]
+                         ["_pt" (ty_params (n "ps") (n "_pctx"))]
+                         ["_bt" (ty_stmt f (n "id") (n "_pctx") (n "body") (n "_ectx"))]
+                         ["_rt" (ty_expr f (n "id") (n "_ectx") (n "result") (n "T"))]]
+              (c "EqTy.trans" (c "value_type" (n "v")) (n "T") (n "_T")
+                (apply ih2 (n "_wf") (n "id") (n "_ectx") (n "T") (n "_rt")
+                  (apply ih1 (n "_wf") (n "id") (n "_pctx") (n "_ectx") (n "_bt")
+                    (apply ih0 (n "_pctx") (n "_pt"))))
+                t_eq)))))
+    when "Derives.e_call"
+      (let e (c "Syntax.call" (n "id") (n "args")))
+      (lambda_all [["_wf" (c "WellFormed" f)] ["_caller" (nat)] ["_ctx" (ctx_t)] ["_T" (ty_t)]
+                   ["_ty" (ty_expr f caller ctx e t)] ["_st" (c "StateTyped" ctx s)]]
+        (apply (inv_ty_expr f caller ctx e t (n "_ty")) (eqty (c "value_type" (n "v")) t)
+          (lambda_all [["_ps" (params_t)] ["_body" (syn_t)] ["_ret" (syn_t)]
+                       ["_fd" (eqfl (c "function_at" f (n "id"))
+                                (c "FunctionLookup.some" (c "Function.make" (n "_ps") t (n "_body") (n "_ret"))))]
+                       ["_at" (ty_args f caller ctx (n "args") (n "_ps"))]]
+            (apply ih1 (n "_wf") (n "_ps") t (n "_body") (n "_ret") (n "_fd")
+              (apply ih0 (n "_wf") caller ctx (n "_ps") (n "_at") (n "_st"))))))
+    else (fail ($to_str "unhandled Derives rule in preservation: " rule_name))))
+
+(fn preservation_decls [] : (List Any)
+  (let j (n "j"))
+  (let f (n "F"))
+  (let s (n "S"))
+  (let e (n "e"))
+  (let cmd (n "cmd"))
+  (let args (n "args"))
+  (let id (n "id"))
+  (let caller (n "caller"))
+  (let ctx (n "ctx"))
+  (let out_ctx (n "out_ctx"))
+  (let t (n "T"))
+  (let v (n "v"))
+  (let out (n "out"))
+  (let ps (n "ps"))
+  (let vs (n "vs"))
+  (let body (n "body"))
+  (let result (n "result"))
+  [(define "PreservesTyping" [["j" (c "Judgment")]] (prop)
+     (judgment_cases (prop) j
+       (pres_eval f s e v)
+       (pres_exec f cmd s out)
+       (pres_args f s args vs)
+       (pres_invoke f id vs v)
+       (pres_bind (n "params") vs s)))
+   (lemma "derives_preserves_typing" [["j" (c "Judgment")] ["d" (c "Derives" j)]] (c "PreservesTyping" j)
+     (ind_named "Derives" (semantics_rules) (c "PreservesTyping") j (n "d") prove_pres_branch))
+   (lemma "eval_preserves_type"
+     [["F" (fns_t)] ["wf" (c "WellFormed" f)] ["caller" (nat)] ["ctx" (ctx_t)] ["S" (state_t)]
+      ["e" (syn_t)] ["T" (ty_t)] ["v" (val_t)]
+      ["ty" (ty_expr f caller ctx e t)] ["st" (c "StateTyped" ctx s)] ["ev" (evals f s e v)]]
+     (eqty (c "value_type" v) t)
+     (c "derives_preserves_typing" (c "Judgment.eval" f s e v) (n "ev") (n "wf") caller ctx t (n "ty") (n "st")))
+   (lemma "exec_preserves_state"
+     [["F" (fns_t)] ["wf" (c "WellFormed" f)] ["caller" (nat)] ["ctx" (ctx_t)] ["out_ctx" (ctx_t)]
+      ["S" (state_t)] ["cmd" (syn_t)] ["out" (state_t)]
+      ["ty" (ty_stmt f caller ctx cmd out_ctx)] ["st" (c "StateTyped" ctx s)] ["ex" (execs f cmd s out)]]
+     (c "StateTyped" out_ctx out)
+     (c "derives_preserves_typing" (c "Judgment.exec" f cmd s out) (n "ex") (n "wf") caller ctx out_ctx (n "ty") (n "st")))
+   (lemma "args_preserve_types"
+     [["F" (fns_t)] ["wf" (c "WellFormed" f)] ["caller" (nat)] ["ctx" (ctx_t)] ["S" (state_t)]
+      ["args" (syn_t)] ["ps" (params_t)] ["vs" (vals_t)]
+      ["ty" (ty_args f caller ctx args ps)] ["st" (c "StateTyped" ctx s)] ["ev" (args_eval f s args vs)]]
+     (c "ArgsMatch" ps vs)
+     (c "derives_preserves_typing" (c "Judgment.args" f s args vs) (n "ev") (n "wf") caller ctx ps (n "ty") (n "st")))
+   (lemma "invoke_preserves_type"
+     [["F" (fns_t)] ["wf" (c "WellFormed" f)] ["id" (nat)] ["ps" (params_t)] ["T" (ty_t)]
+      ["body" (syn_t)] ["result" (syn_t)] ["vs" (vals_t)] ["v" (val_t)]
+      ["fd" (eqfl (c "function_at" f id) (c "FunctionLookup.some" (c "Function.make" ps t body result)))]
+      ["am" (c "ArgsMatch" ps vs)] ["inv" (invokes f id vs v)]]
+     (eqty (c "value_type" v) t)
+     (c "derives_preserves_typing" (c "Judgment.invoke" f id vs v) (n "inv") (n "wf") ps t body result (n "fd") (n "am")))])
+
+# ---------------------------------------------------------------------------
+# Exclusion of malformed operations: well-typed call-free expressions evaluate
+# ---------------------------------------------------------------------------
+
+(fn eval_witness_pred [f, s, e, t]
+  (lambda "_v" (val_t) (and_p (evals f s e (n "_v")) (eqty (c "value_type" (n "_v")) t))))
+
+(fn eval_exists [f, s, e, t]
+  (exists (val_t) (eval_witness_pred f s e t)))
+
+(fn mk_eval_witness [f, s, e, t, v, ev, vt]
+  (witness (val_t) (eval_witness_pred f s e t) v (pair (evals f s e v) (eqty (c "value_type" v) t) ev vt)))
+
+(fn cf_un_int [f, s, a, ih0, goal]
+  (let v (n "_v"))
+  (let p (n "_p"))
+  (let m (n "_m"))
+  (let ev (evals f s a v))
+  (let vt (eqty (c "value_type" v) (c "Ty.int")))
+  (apply (apply ih0 (n "_cf") s (n "_st")) goal
+    (lambda_all [["_v" (val_t)] ["_p" (and_p ev vt)]]
+      (c "typed_int_val" v (right ev vt p)
+        (lambda "_x" (val_t) (implies (evals f s a (n "_x")) goal))
+        (lambda "_m" (int_t) (lambda "_ev" (evals f s a (c "Val.int" m))
+          (mk_eval_witness f s (c "Syntax.neg" a) (c "Ty.int") (c "Val.int" (at "MathInt.negate" m))
+            (c "Derives.e_neg" f s a m (n "_ev")) (c "EqTy.refl" (c "Ty.int")))))
+        (left ev vt p)))))
+
+(fn cf_un_bool [f, s, a, ih0, goal]
+  (let v (n "_v"))
+  (let p (n "_p"))
+  (let q (n "_q"))
+  (let ev (evals f s a v))
+  (let vt (eqty (c "value_type" v) (c "Ty.bool")))
+  (apply (apply ih0 (n "_cf") s (n "_st")) goal
+    (lambda_all [["_v" (val_t)] ["_p" (and_p ev vt)]]
+      (c "typed_bool_val" v (right ev vt p)
+        (lambda "_x" (val_t) (implies (evals f s a (n "_x")) goal))
+        (lambda "_q" (bool_t) (lambda "_ev" (evals f s a (c "Val.bool" q))
+          (mk_eval_witness f s (c "Syntax.not" a) (c "Ty.bool") (c "Val.bool" (c "bool_not" q))
+            (c "Derives.e_not" f s a q (n "_ev")) (c "EqTy.refl" (c "Ty.bool")))))
+        (left ev vt p)))))
+
+(fn cf_bin_int [op : Str, out_ty, f, s, a, b, ih0, ih1, result_val]
+  (let expr (c ($to_str "Syntax." op) a b))
+  (let goal (eval_exists f s expr out_ty))
+  (let cfa (c "CallFree" a))
+  (let cfb (c "CallFree" b))
+  (let v1 (n "_v1"))
+  (let v2 (n "_v2"))
+  (let p1 (n "_p1"))
+  (let p2 (n "_p2"))
+  (let m (n "_m"))
+  (let k (n "_k"))
+  (let ev1 (evals f s a v1))
+  (let vt1 (eqty (c "value_type" v1) (c "Ty.int")))
+  (let ev2 (evals f s b v2))
+  (let vt2 (eqty (c "value_type" v2) (c "Ty.int")))
+  (apply (apply ih0 (left cfa cfb (n "_cf")) s (n "_st")) goal
+    (lambda_all [["_v1" (val_t)] ["_p1" (and_p ev1 vt1)]]
+      (c "typed_int_val" v1 (right ev1 vt1 p1)
+        (lambda "_x1" (val_t) (implies (evals f s a (n "_x1")) goal))
+        (lambda "_m" (int_t) (lambda "_e1" (evals f s a (c "Val.int" m))
+          (apply (apply ih1 (right cfa cfb (n "_cf")) s (n "_st")) goal
+            (lambda_all [["_v2" (val_t)] ["_p2" (and_p ev2 vt2)]]
+              (c "typed_int_val" v2 (right ev2 vt2 p2)
+                (lambda "_x2" (val_t) (implies (evals f s b (n "_x2")) goal))
+                (lambda "_k" (int_t) (lambda "_e2" (evals f s b (c "Val.int" k))
+                  (mk_eval_witness f s expr out_ty (result_val m k)
+                    (c ($to_str "Derives.e_" op) f s a b m k (n "_e1") (n "_e2"))
+                    (c "EqTy.refl" out_ty))))
+                (left ev2 vt2 p2))))))
+        (left ev1 vt1 p1)))))
+
+(fn cf_poly_eq [op : Str, f, s, a, b, t, ih0, ih1]
+  (let expr (c ($to_str "Syntax." op) a b))
+  (let goal (eval_exists f s expr (c "Ty.bool")))
+  (let cfa (c "CallFree" a))
+  (let cfb (c "CallFree" b))
+  (let v1 (n "_v1"))
+  (let v2 (n "_v2"))
+  (let p1 (n "_p1"))
+  (let p2 (n "_p2"))
+  (let m (n "_m"))
+  (let k (n "_k"))
+  (let int_case
+    (fn [h0 h1]
+      (let ev1 (evals f s a v1))
+      (let vt1 (eqty (c "value_type" v1) (c "Ty.int")))
+      (let ev2 (evals f s b v2))
+      (let vt2 (eqty (c "value_type" v2) (c "Ty.int")))
+      (apply (apply h0 (left cfa cfb (n "_cf")) s (n "_st")) goal
+        (lambda_all [["_v1" (val_t)] ["_p1" (and_p ev1 vt1)]]
+          (c "typed_int_val" v1 (right ev1 vt1 p1)
+            (lambda "_x1" (val_t) (implies (evals f s a (n "_x1")) goal))
+            (lambda "_m" (int_t) (lambda "_e1" (evals f s a (c "Val.int" m))
+              (apply (apply h1 (right cfa cfb (n "_cf")) s (n "_st")) goal
+                (lambda_all [["_v2" (val_t)] ["_p2" (and_p ev2 vt2)]]
+                  (c "typed_int_val" v2 (right ev2 vt2 p2)
+                    (lambda "_x2" (val_t) (implies (evals f s b (n "_x2")) goal))
+                    (lambda "_k" (int_t) (lambda "_e2" (evals f s b (c "Val.int" k))
+                      (mk_eval_witness f s expr (c "Ty.bool") (c "Val.bool" (c ($to_str "int_" op) m k))
+                        (c ($to_str "Derives.e_" op "_int") f s a b m k (n "_e1") (n "_e2"))
+                        (c "EqTy.refl" (c "Ty.bool")))))
+                    (left ev2 vt2 p2))))))
+            (left ev1 vt1 p1))))))
+  (let bool_case
+    (fn [h0 h1]
+      (let ev1 (evals f s a v1))
+      (let vt1 (eqty (c "value_type" v1) (c "Ty.bool")))
+      (let ev2 (evals f s b v2))
+      (let vt2 (eqty (c "value_type" v2) (c "Ty.bool")))
+      (let res (fn [x y]
+        (if (== op "eq") (c "Val.bool" (c "bool_eq" x y))
+          else (c "Val.bool" (c "bool_not" (c "bool_eq" x y))))))
+      (apply (apply h0 (left cfa cfb (n "_cf")) s (n "_st")) goal
+        (lambda_all [["_v1" (val_t)] ["_p1" (and_p ev1 vt1)]]
+          (c "typed_bool_val" v1 (right ev1 vt1 p1)
+            (lambda "_x1" (val_t) (implies (evals f s a (n "_x1")) goal))
+            (lambda "_m" (bool_t) (lambda "_e1" (evals f s a (c "Val.bool" m))
+              (apply (apply h1 (right cfa cfb (n "_cf")) s (n "_st")) goal
+                (lambda_all [["_v2" (val_t)] ["_p2" (and_p ev2 vt2)]]
+                  (c "typed_bool_val" v2 (right ev2 vt2 p2)
+                    (lambda "_x2" (val_t) (implies (evals f s b (n "_x2")) goal))
+                    (lambda "_k" (bool_t) (lambda "_e2" (evals f s b (c "Val.bool" k))
+                      (mk_eval_witness f s expr (c "Ty.bool") (res m k)
+                        (c ($to_str "Derives.e_" op "_bool") f s a b m k (n "_e1") (n "_e2"))
+                        (c "EqTy.refl" (c "Ty.bool")))))
+                    (left ev2 vt2 p2))))))
+            (left ev1 vt1 p1))))))
+  (let ih_ty (fn [e ty] (implies (c "CallFree" e) (forall "_S" (state_t) (implies (c "StateTyped" (n "ctx") (n "_S")) (eval_exists f (n "_S") e ty))))))
+  (apply (c "Ty.ind" (lambda "_ty" (ty_t) (implies (ih_ty a (n "_ty")) (implies (ih_ty b (n "_ty")) goal)))
+    (lambda_all [["_h0" (ih_ty a (c "Ty.int"))] ["_h1" (ih_ty b (c "Ty.int"))]] (int_case (n "_h0") (n "_h1")))
+    (lambda_all [["_h0" (ih_ty a (c "Ty.bool"))] ["_h1" (ih_ty b (c "Ty.bool"))]] (bool_case (n "_h0") (n "_h1")))
+    t) ih0 ih1))
+
+(fn cf_short_circuit [is_and : Bool, f, s, a, b, ih0, ih1]
+  (let expr (c (if is_and "Syntax.and" else "Syntax.or") a b))
+  (let goal (eval_exists f s expr (c "Ty.bool")))
+  (let cfa (c "CallFree" a))
+  (let cfb (c "CallFree" b))
+  (let v1 (n "_v1"))
+  (let v2 (n "_v2"))
+  (let p1 (n "_p1"))
+  (let p2 (n "_p2"))
+  (let q1 (n "_q1"))
+  (let q2 (n "_q2"))
+  (let ev1 (evals f s a v1))
+  (let vt1 (eqty (c "value_type" v1) (c "Ty.bool")))
+  (let ev2 (evals f s b v2))
+  (let vt2 (eqty (c "value_type" v2) (c "Ty.bool")))
+  (let short_step (fn [flag_val rule_name]
+    (lambda "_e1" (evals f s a (c "Val.bool" flag_val))
+      (mk_eval_witness f s expr (c "Ty.bool") (c "Val.bool" flag_val)
+        (c rule_name f s a b (n "_e1")) (c "EqTy.refl" (c "Ty.bool"))))))
+  (let cont_step (fn [flag_val rule_name]
+    (lambda "_e1" (evals f s a (c "Val.bool" flag_val))
+      (apply (apply ih1 (right cfa cfb (n "_cf")) s (n "_st")) goal
+        (lambda_all [["_v2" (val_t)] ["_p2" (and_p ev2 vt2)]]
+          (c "typed_bool_val" v2 (right ev2 vt2 p2)
+            (lambda "_x2" (val_t) (implies (evals f s b (n "_x2")) goal))
+            (lambda "_q2" (bool_t) (lambda "_e2" (evals f s b (c "Val.bool" q2))
+              (mk_eval_witness f s expr (c "Ty.bool") (c "Val.bool" q2)
+                (c rule_name f s a b q2 (n "_e1") (n "_e2")) (c "EqTy.refl" (c "Ty.bool")))))
+            (left ev2 vt2 p2)))))))
+  (apply (apply ih0 (left cfa cfb (n "_cf")) s (n "_st")) goal
+    (lambda_all [["_v1" (val_t)] ["_p1" (and_p ev1 vt1)]]
+      (c "typed_bool_val" v1 (right ev1 vt1 p1)
+        (lambda "_x1" (val_t) (implies (evals f s a (n "_x1")) goal))
+        (lambda "_q1" (bool_t)
+          (at "Bool.ind" (lambda "_b" (bool_t) (implies (evals f s a (c "Val.bool" (n "_b"))) goal))
+            (if is_and (short_step (no) "Derives.e_and_false") else (cont_step (no) "Derives.e_or_false"))
+            (if is_and (cont_step (yes) "Derives.e_and_true") else (short_step (yes) "Derives.e_or_true"))
+            q1))
+        (left ev1 vt1 p1)))))
+
+(fn prove_cf_branch [rule_name : Str, j, fields, hypotheses]
+  (let f (n "F"))
+  (let ctx (n "ctx"))
+  (let s (n "_S"))
+  (let ih0 (n "_ih_0"))
+  (let ih1 (n "_ih_1"))
+  (let wrap (fn [e t body]
+    (lambda_all [["_cf" (c "CallFree" e)] ["_S" (state_t)] ["_st" (c "StateTyped" ctx s)]] body)))
+  (match rule_name
+    when "Types.lit"
+      (let e (c "Syntax.lit" (n "v")))
+      (wrap e (c "value_type" (n "v"))
+        (mk_eval_witness f s e (c "value_type" (n "v")) (n "v")
+          (c "Derives.e_lit" f s (n "v")) (c "EqTy.refl" (c "value_type" (n "v")))))
+    when "Types.read"
+      (let e (c "Syntax.read" (n "x")))
+      (let t (n "t"))
+      (let m (n "m"))
+      (let goal (eval_exists f s e t))
+      (let cell (n "_cell"))
+      (let slot (n "_slot"))
+      (let bt_motive (lambda_all [["_cell" (ctx_lk_t)] ["_slot" (at "State.Lookup")]]
+        (implies (eqcl cell (c "ContextLookup.some" t m))
+          (implies (at "EqLookup" (at "State.lookup" (n "x") s) slot) goal))))
+      (wrap e t
+        (c "BindingTyped.ind" bt_motive
+          (lambda_all [["_ec" (eqcl (c "ContextLookup.none") (c "ContextLookup.some" t m))]
+                       ["_es" (at "EqLookup" (at "State.lookup" (n "x") s) (at "State.missing"))]]
+            (apply (c "context_none_not_some" t m (n "_ec")) goal))
+          (lambda_all [["_v" (val_t)] ["_m2" (mut_t)]
+                       ["_ec" (eqcl (c "ContextLookup.some" (c "value_type" (n "_v")) (n "_m2")) (c "ContextLookup.some" t m))]
+                       ["_es" (at "EqLookup" (at "State.lookup" (n "x") s) (at "State.present" (n "_v")))]]
+            (do
+              (let vt (c "EqContextLookup.subst" (c "ContextLookup.some" (c "value_type" (n "_v")) (n "_m2"))
+                (c "ContextLookup.some" t m)
+                (lambda "_c" (ctx_lk_t) (eqty (c "value_type" (n "_v")) (env_slot_type (n "_c"))))
+                (n "_ec") (c "EqTy.refl" (c "value_type" (n "_v")))))
+              (mk_eval_witness f s e t (n "_v") (c "Derives.e_var" f s (n "x") (n "_v") (n "_es")) vt)))
+          (context_at ctx (n "x")) (at "State.lookup" (n "x") s)
+          (apply (n "_st") (n "x")) (n "binding") (at "EqLookup.refl" (at "State.lookup" (n "x") s))))
+    when "Types.neg" (wrap (c "Syntax.neg" (n "a")) (c "Ty.int") (cf_un_int f s (n "a") ih0 (eval_exists f s (c "Syntax.neg" (n "a")) (c "Ty.int"))))
+    when "Types.not" (wrap (c "Syntax.not" (n "a")) (c "Ty.bool") (cf_un_bool f s (n "a") ih0 (eval_exists f s (c "Syntax.not" (n "a")) (c "Ty.bool"))))
+    when "Types.add" (wrap (c "Syntax.add" (n "a") (n "b")) (c "Ty.int")  (cf_bin_int "add" (c "Ty.int")  f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.int"  (at "MathInt.add" x y)))))
+    when "Types.sub" (wrap (c "Syntax.sub" (n "a") (n "b")) (c "Ty.int")  (cf_bin_int "sub" (c "Ty.int")  f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.int"  (at "MathInt.sub" x y)))))
+    when "Types.mul" (wrap (c "Syntax.mul" (n "a") (n "b")) (c "Ty.int")  (cf_bin_int "mul" (c "Ty.int")  f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.int"  (at "MathInt.mul" x y)))))
+    when "Types.lt"  (wrap (c "Syntax.lt"  (n "a") (n "b")) (c "Ty.bool") (cf_bin_int "lt"  (c "Ty.bool") f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.bool" (c "int_lt" x y)))))
+    when "Types.le"  (wrap (c "Syntax.le"  (n "a") (n "b")) (c "Ty.bool") (cf_bin_int "le"  (c "Ty.bool") f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.bool" (c "int_le" x y)))))
+    when "Types.gt"  (wrap (c "Syntax.gt"  (n "a") (n "b")) (c "Ty.bool") (cf_bin_int "gt"  (c "Ty.bool") f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.bool" (c "int_gt" x y)))))
+    when "Types.ge"  (wrap (c "Syntax.ge"  (n "a") (n "b")) (c "Ty.bool") (cf_bin_int "ge"  (c "Ty.bool") f s (n "a") (n "b") ih0 ih1 (fn [x y] (c "Val.bool" (c "int_ge" x y)))))
+    when "Types.eq"  (wrap (c "Syntax.eq"  (n "a") (n "b")) (c "Ty.bool") (cf_poly_eq "eq" f s (n "a") (n "b") (n "t") ih0 ih1))
+    when "Types.ne"  (wrap (c "Syntax.ne"  (n "a") (n "b")) (c "Ty.bool") (cf_poly_eq "ne" f s (n "a") (n "b") (n "t") ih0 ih1))
+    when "Types.and" (wrap (c "Syntax.and" (n "a") (n "b")) (c "Ty.bool") (cf_short_circuit true  f s (n "a") (n "b") ih0 ih1))
+    when "Types.or"  (wrap (c "Syntax.or"  (n "a") (n "b")) (c "Ty.bool") (cf_short_circuit false f s (n "a") (n "b") ih0 ih1))
+    when "Types.call"
+      (let e (c "Syntax.call" (n "callee") (n "args")))
+      (wrap e (n "t") (apply (n "_cf") (eval_exists f s e (n "t"))))
+    else (at "True.intro")))
+
+(fn call_free_decls [] : (List Any)
+  (let e (n "e"))
+  (let j (n "j"))
+  (let f (n "F"))
+  (let caller (n "caller"))
+  (let ctx (n "ctx"))
+  (let t (n "T"))
+  (let s (n "S"))
+  (let v (n "_v"))
+  (let p (n "_p"))
+  (let cf_body
+    (syntax_cases e (prop) (fn [tag fields]
+      (match tag
+        when "lit"  (tt)
+        when "read" (tt)
+        when "neg"  (n "_syntax_ih_0")
+        when "not"  (n "_syntax_ih_0")
+        when "add"  (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "sub"  (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "mul"  (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "eq"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "ne"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "lt"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "le"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "gt"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "ge"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "and"  (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        when "or"   (and_p (n "_syntax_ih_0") (n "_syntax_ih_1"))
+        else (ff)))))
+  (let bool_goal (exists (bool_t) (lambda "_q" (bool_t) (evals f s e (c "Val.bool" (n "_q"))))))
+  (let int_goal  (exists (int_t)  (lambda "_m" (int_t)  (evals f s e (c "Val.int"  (n "_m"))))))
+  (let ev_b (evals f s e v))
+  (let vt_b (eqty (c "value_type" v) (c "Ty.bool")))
+  (let ev_i (evals f s e v))
+  (let vt_i (eqty (c "value_type" v) (c "Ty.int")))
+  [(define "CallFree" [["e" (syn_t)]] (prop) cf_body)
+   (define "CallFreeEvaluates" [["j" (c "TypeJudgment")]] (prop)
+     (type_judgment_cases (prop) j
+       (implies (c "CallFree" (n "expr"))
+         (forall "_S" (state_t)
+           (implies (c "StateTyped" ctx (n "_S"))
+             (eval_exists f (n "_S") (n "expr") (n "type")))))
+       (tt) (tt) (tt) (tt) (tt) (tt)))
+   (lemma "call_free_types_evaluate" [["j" (c "TypeJudgment")] ["d" (c "Types" j)]] (c "CallFreeEvaluates" j)
+     (ind_named "Types" (typing_rules) (c "CallFreeEvaluates") j (n "d") prove_cf_branch))
+   (lemma "call_free_expr_evaluates"
+     [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["e" (syn_t)] ["T" (ty_t)]
+      ["ty" (ty_expr f caller ctx e t)] ["cf" (c "CallFree" e)]
+      ["S" (state_t)] ["st" (c "StateTyped" ctx s)]]
+     (eval_exists f s e t)
+     (c "call_free_types_evaluate" (c "TypeJudgment.expr" f caller ctx e t) (n "ty") (n "cf") s (n "st")))
+   (lemma "call_free_bool_evaluates"
+     [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["e" (syn_t)]
+      ["ty" (ty_expr f caller ctx e (c "Ty.bool"))] ["cf" (c "CallFree" e)]
+      ["S" (state_t)] ["st" (c "StateTyped" ctx s)]]
+     bool_goal
+     (apply (c "call_free_expr_evaluates" f caller ctx e (c "Ty.bool") (n "ty") (n "cf") s (n "st")) bool_goal
+       (lambda_all [["_v" (val_t)] ["_p" (and_p ev_b vt_b)]]
+         (c "typed_bool_val" v (right ev_b vt_b p)
+           (lambda "_x" (val_t) (implies (evals f s e (n "_x")) bool_goal))
+           (lambda "_q" (bool_t) (lambda "_ev" (evals f s e (c "Val.bool" (n "_q")))
+             (witness (bool_t) (lambda "_q" (bool_t) (evals f s e (c "Val.bool" (n "_q")))) (n "_q") (n "_ev"))))
+           (left ev_b vt_b p)))))
+   (lemma "call_free_int_evaluates"
+     [["F" (fns_t)] ["caller" (nat)] ["ctx" (ctx_t)] ["e" (syn_t)]
+      ["ty" (ty_expr f caller ctx e (c "Ty.int"))] ["cf" (c "CallFree" e)]
+      ["S" (state_t)] ["st" (c "StateTyped" ctx s)]]
+     int_goal
+     (apply (c "call_free_expr_evaluates" f caller ctx e (c "Ty.int") (n "ty") (n "cf") s (n "st")) int_goal
+       (lambda_all [["_v" (val_t)] ["_p" (and_p ev_i vt_i)]]
+         (c "typed_int_val" v (right ev_i vt_i p)
+           (lambda "_x" (val_t) (implies (evals f s e (n "_x")) int_goal))
+           (lambda "_m" (int_t) (lambda "_ev" (evals f s e (c "Val.int" (n "_m")))
+             (witness (int_t) (lambda "_m" (int_t) (evals f s e (c "Val.int" (n "_m")))) (n "_m") (n "_ev"))))
+           (left ev_i vt_i p)))))])
+
+(fn preservation_library [] : (List Any)
+  (let eqs (helper_equalities))
+  (let inv (types_inversion_decls))
+  (let ctx_blk (context_and_block_decls))
+  (let pres (preservation_decls))
+  (let cf (call_free_decls))
+  [eqs... inv... ctx_blk... pres... cf...])
