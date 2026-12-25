@@ -1,9 +1,0 @@
-# Phase 1 example: integer summation with repeat (design §§9, 15).
-(fn repeat_sum [n : Int] : Int
-  @requires (>= n 0)
-  @ensures (== (* 2 result) (* n (+ n 1)))
-  (var s : Int 0)
-  (repeat i in n
-    @invariant [(<= 0 i) (<= i n) (== (* 2 s) (* i (+ i 1)))]
-    (set s (+ s (+ i 1))))
-  s)
