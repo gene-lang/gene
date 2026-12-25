@@ -19,7 +19,9 @@ elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
   frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.JitFits, frontend.JitNames, frontend.JitMade, frontend.ForeignScope, frontend.constructible, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
-  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds, ir.newKinds
+  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds, ir.newKinds, ir.JitResultWords
+
+when defined(geneJitStats): export codemem.liveCodeBlocks
 
 const jitSupported* =
   (defined(arm64) or defined(amd64)) and codeMemorySupported and not defined(geneNoJit)
@@ -33,7 +35,8 @@ type
     params*: seq[JitKind]    ## of a loop entry: every local, by slot
     start*: int              ## the loop header it enters at, or 0
     ranges*: seq[JitRange]   ## the ranges it takes over there
-    variables*: seq[JitVariable]  ## of a region: its words from 1 on
+    variables*: seq[JitVariable]  ## of a region: its words from
+                                  ## `JitResultWords` on
     ret*: JitKind
     deps*: seq[JitGuard]
     reads*: bool             ## compiled for the values some object held
@@ -54,7 +57,8 @@ type
     ## to the module that uses it.
     depth*, slot*: int
     isFunction*: bool
-    chunk*: Chunk            ## set for a builtin, used at instruction `slot`
+    chunk*: Chunk            ## set for a builtin: a chunk of its own with just
+                             ## the instruction that uses it, at `slot`
     name*: string            ## that operator, or empty for `$range`
     up*: int                 ## where a function's defining scope is
     bits*: uint64            ## the scalar, or the function's `jitId`
@@ -73,6 +77,19 @@ const
     ## compiled again, so there is less to gain from trying it on.
 
 when jitSupported:
+  proc lone(chunk: Chunk, site: int): Chunk =
+    ## A chunk with only the instruction at `site`, for a guard to look its
+    ## builtin up through and to cache the answer in. A guard that held `chunk`
+    ## itself would keep it alive for good: the chunk, or a function in it,
+    ## holds the code that holds the guard.
+    var inst = chunk.instructions[site]
+    result = Chunk()
+    if inst.op == opLoadStdlibPath:
+      result.constants = @[chunk.constants[inst.intArg]]
+      inst.intArg = 0
+      inst.depth = 0                       # where its cache entries start
+    result.instructions = @[inst]
+
   proc assemble(unit: JitUnit, code: JitCode): JitOutcome =
     let bytes = generate(unit.functions)
     if bytes.len == 0:
@@ -92,7 +109,7 @@ when jitSupported:
     code.credit = if unit.reads: JitReadCredit else: JitCredit
     for dep in unit.deps:
       if dep.chunk != nil:
-        code.deps.add JitGuard(chunk: dep.chunk, depth: dep.depth, slot: dep.slot,
+        code.deps.add JitGuard(chunk: lone(dep.chunk, dep.slot), depth: dep.depth,
                                 name: dep.name)
         continue
       code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,

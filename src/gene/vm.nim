@@ -14840,6 +14840,7 @@ proc resolveMessageContract(fn: Value, selfType: Value, rejectSelf = false,
     proto.chunk.dispatchCache = @[]
     proto.chunk.jitRegions = @[]
     proto.chunk.spawnPublished = false
+    proto.chunk.jitShared = false
   if original.scopelessChunk != nil:
     proto.scopelessChunk = Chunk()
     proto.scopelessChunk[] = original.scopelessChunk[]
@@ -14847,6 +14848,7 @@ proc resolveMessageContract(fn: Value, selfType: Value, rejectSelf = false,
     proto.scopelessChunk.dispatchCache = @[]
     proto.scopelessChunk.jitRegions = @[]
     proto.scopelessChunk.spawnPublished = false
+    proto.scopelessChunk.jitShared = false
   proc resolve(expr: Value): Value =
     try:
       discard resolveDeclarationAnnotation(expr, scope, NIL, rejectSelf = true)
@@ -17248,6 +17250,7 @@ proc publishSpawnChunkWalk(chunk: Chunk, seenScopes: var HashSet[pointer],
   if seenChunks.contains(key):
     return
   seenChunks.incl key
+  if not chunk.jitShared: chunk.jitShared = true   # others may be reading it
   for context in chunk.macroContexts:
     for value in macroContextValues(context, seenChunks):
       publishSpawnValue(value, seenScopes, seenValues, seenChunks)
@@ -18383,6 +18386,7 @@ proc cloneSuperChunk(chunk: Chunk, owner: FunctionProto,
   result.dispatchCache = @[]     # sites are per-chunk; the copy starts cold
   result.jitRegions = @[]
   result.spawnPublished = false
+  result.jitShared = false
   template childOwner(body: Chunk): FunctionProto =
     (if body == nil or body.owner == nil: nil
      elif body.owner == chunk.owner: owner
@@ -20155,7 +20159,8 @@ proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
         return false
       let body {.cursor.} = cast[FunctionCode](callee.fnCodeAddr)
       if body == nil or not (body of FunctionProto) or
-          FunctionProto(body).jit.id != guard.bits:
+          atomicLoadN(addr FunctionProto(body).jit.id,
+                      ATOMIC_RELAXED) != guard.bits:
         return false
     elif held[].bits != guard.bits:
       return false
@@ -20302,7 +20307,7 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   if not jitEnabled or interpreterObserved() or scope.jitRefsPending: return false
   # Code shared with other threads is only read: it is entered if it was
   # compiled before it was shared, and its counters are left alone.
-  let shared = proto.chunk == nil or proto.chunk.spawnPublished
+  let shared = proto.chunk == nil or proto.chunk.jitShared
   if proto.jit.phase == jpCold:
     if shared: return false
     if proto.interpretOnly:
@@ -20381,12 +20386,13 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
   ## `header`, with only the ranges of its `for` loops on its operand stack
   ## (`base ..< height`), as compiled code, and give the function's result. False means nothing has changed and the interpreter
   ## goes on from the header. The caller has checked that no budget runs.
+  if chunk.jitShared: return false
   proto.jit.heat = 0                        # what a failure waits for again
   if proto.interpretOnly:
-    if not chunk.spawnPublished: proto.jit.loopPhase = jpNever
+    proto.jit.loopPhase = jpNever
     return false
   if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
-      chunk.spawnPublished or scope.slotMirror or scope.parent == nil or
+      scope.slotMirror or scope.parent == nil or
       scope.strictErrorLease != nil or proto.boundExecutionPolicy != nil or
       not proto.needsCallScope or scope.jitRefsPending:
     return false
@@ -20511,7 +20517,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     return false
   let inst = addr chunk.instructions[site]
   # As for functions, code shared with other threads is only read.
-  let shared = chunk.spawnPublished
+  let shared = chunk.jitShared
   if inst[].depth >= chunk.jitRegions.len:
     if shared:
       if inst[].flag and chunk.owner != nil and
@@ -20585,13 +20591,13 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
     region[].codes.add made.code
     code = made.code
   if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
-  # Word 0 is the result's.
-  var words {.noinit.}: array[65, uint64]
+  # The result's words come first.
+  var words {.noinit.}: array[JitResultWords + 64, uint64]
   for i, known in code.variables:
-    words[i + 1] = 0
+    words[JitResultWords + i] = 0
     if known.kind notin {jkNone, jkMixed}:
       discard jitUnbox(jitOuterSlot(scope, known.depth, known.slot)[],
-                       known.kind, words[i + 1])
+                       known.kind, words[JitResultWords + i])
   if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), shared):
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0:
       if shared: return false
@@ -20614,10 +20620,10 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
   value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
   var held: seq[Value]
   for i, known in code.variables:
-    if known.output in addressKinds: held.add ownedValueFromBits(words[i + 1])
+    if known.output in addressKinds: held.add ownedValueFromBits(words[JitResultWords + i])
   for i, known in code.variables:
     if known.output == jkNone: continue
-    let changed = jitBox(words[i + 1], known.output)
+    let changed = jitBox(words[JitResultWords + i], known.output)
     if known.depth == 0:
       scope.redefineSlot(known.slot, known.name, changed)
       if known.declares.kind != vkNil:
@@ -20628,11 +20634,11 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
 
 proc jitLoopFuel(chunk: Chunk): int {.inline.} =
   ## How many iterations a loop of `chunk` may run before the JIT should look
-  ## at it.
+  ## at it. Those of a shared chunk are not counted: it is not compiled.
   let owner {.cursor.} = chunk.owner
   # A loop in a block with a scope of its own cannot be entered (tryJitLoop).
   if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever or
-      owner.interpretOnly or owner.chunk != chunk: high(int)
+      owner.interpretOnly or owner.chunk != chunk or chunk.jitShared: high(int)
   else: max(1, int(jitHotWork - owner.jit.heat))
 
 when defined(geneFastLoopTests):
@@ -25041,6 +25047,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           proto.chunk.dispatchCache = @[]
           proto.chunk.jitRegions = @[]
           proto.chunk.spawnPublished = false
+          proto.chunk.jitShared = false
           let callback = newFunction(proto.name, proto.params, proto, bound)
           rejectCallerEnvEscape("pipeline callback capture", callback)
           strunc(captureStart)
@@ -27890,7 +27897,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           if backward and jitEnabled:
             let owner {.cursor.} = chunk.owner
             if owner != nil and owner.jit.loopPhase != jpNever and
-                owner.chunk == chunk:
+                owner.chunk == chunk and not chunk.jitShared:
               if owner.jit.heat < jitHotWork:
                 inc owner.jit.heat
               elif evalBudget == nil and

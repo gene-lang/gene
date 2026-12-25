@@ -542,6 +542,7 @@ proc toJsonHook(chunk: Chunk,
   portable.fastLoopJumps = @[]
   portable.jitRegions = @[]
   portable.spawnPublished = false
+  portable.jitShared = false
   portable.spawnPublishedSuperBits = 0
   portable.plainLoopBody = 0
   portable.borrowsScope = false
@@ -762,6 +763,7 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
     chunk.fastLoopJumps = @[]
     chunk.jitRegions = @[]
     chunk.spawnPublished = false
+    chunk.jitShared = false
     chunk.spawnPublishedSuperBits = 0
     chunk.plainLoopBody = 0
     # Never taken from a payload: the VM treats the flag as "this frame owns no
@@ -844,7 +846,7 @@ proc copyExecutionTemplate[T](source: T, copies: var Table[pointer, pointer]): T
       when T is typeof(default(Chunk)[]) and name in ["owner", "dispatchCache", "fastLoopJumps",
                                                   "jitRegions",
                                                   "spawnPublished",
-                                                  "spawnPublishedSuperBits", "plainLoopBody"]:
+                                                  "spawnPublishedSuperBits", "jitShared", "plainLoopBody"]:
         discard
       else:
         copied = copyExecutionTemplate(original, copies)

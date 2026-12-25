@@ -1061,6 +1061,11 @@ type
     ## walk saw; a chunk restamped with another type is walked again.
     spawnPublished*: bool
     spawnPublishedSuperBits*: uint64
+    ## Runtime state: other threads may run this chunk. Set by the first walk
+    ## that reaches it, before they can, and never cleared. The JIT then only
+    ## reads what belongs to the chunk and its function. Unlike
+    ## `spawnPublished` it does not depend on what the chunk contains.
+    jitShared*: bool
     ## Run-time note for a `for` body, never stored: 0 = not yet classified,
     ## 1 = an iteration can only change its own slots, 2 = anything else.
     plainLoopBody*: int8
@@ -4157,9 +4162,13 @@ proc wantsJit*(proto: FunctionProto): bool =
 proc ensureJitId*(proto: FunctionProto): uint64 =
   ## An identity no other prototype of this process has or will have, unlike
   ## an address, which a new one can take over.
-  if proto.jit.id == 0:
-    proto.jit.id = atomicAddFetch(addr jitIds, 1'u64, ATOMIC_RELAXED)
-  proto.jit.id
+  ## Two threads may compile callers of one shared function at a time.
+  result = atomicLoadN(addr proto.jit.id, ATOMIC_RELAXED)
+  if result == 0:
+    let made = atomicAddFetch(addr jitIds, 1'u64, ATOMIC_RELAXED)
+    if atomicCompareExchangeN(addr proto.jit.id, addr result, made, false,
+                              ATOMIC_RELAXED, ATOMIC_RELAXED):
+      result = made
 
 const scopelessOps* = {
   opNoop, opPushConst, opPop, opNot,

@@ -131,6 +131,9 @@ const
   instanceKinds* = {jkNode, jkNodeOrNil} + newKinds
   MaxIntResults* = 5         ## what a result may take: an x86-64 passes them so
   MaxFloatResults* = 6
+  JitResultWords* = MaxIntResults + MaxFloatResults
+    ## The entry writes a result over the first words, one for each field of an
+    ## instance. A region's variables start after them, on the way in and out.
   MaxClassArgs* = 8          ## and a call's arguments
     ## Kinds held as the bits of a value someone else owns.
   irEnds* = {irJmp, irRet, irTailCall, irBail}

@@ -21,7 +21,9 @@ type
 
   JitEntry* = proc (args: ptr UncheckedArray[uint64],
                     context: ptr JitContext): int64 {.cdecl, gcsafe, raises: [].}
-    ## Reads one word per parameter and writes the result word over the first.
+    ## Reads one word per parameter and writes the result over the first, or an
+    ## instance's fields over the first `JitResultWords`. The words from there on
+    ## are a region's variables, read and written back.
     ## Returns 0, or `JitBailed` when the code bailed and `args` still holds the
     ## arguments, or `JitLogFull` when it bailed for want of room for a
     ## `JitWrite`. After a bail the caller takes back what was written.

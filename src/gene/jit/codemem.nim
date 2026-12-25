@@ -12,6 +12,10 @@ type
     base*: pointer
     size: int
 
+when defined(geneJitStats):
+  var liveCodeBlocks*: int
+    ## Blocks not yet freed, for tests that code goes when its program does.
+
 when codeMemorySupported:
   import std/posix
 
@@ -33,6 +37,7 @@ proc `=destroy`*(code: CodeBlock) =
   when codeMemorySupported:
     if code.base != nil:
       discard munmap(code.base, code.size)
+      when defined(geneJitStats): discard atomicDec(liveCodeBlocks)
 
 proc `=copy`*(dst: var CodeBlock, src: CodeBlock) {.error.}
 
@@ -62,3 +67,4 @@ proc newCodeBlock*(code: openArray[uint8]): CodeBlock =
       clearCache(base, cast[pointer](cast[int](base) + bytes))
     result.base = base
     result.size = size
+    when defined(geneJitStats): discard atomicInc(liveCodeBlocks)

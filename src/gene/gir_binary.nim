@@ -21,7 +21,7 @@ const
   maxDepth = 2000
   maxMaskWords = 8
   chunkSkipped = ",owner,dispatchCache,fastLoopJumps,jitRegions,spawnPublished," &
-    "spawnPublishedSuperBits,plainLoopBody,borrowsScope,macroRuntimeLease,"
+    "spawnPublishedSuperBits,jitShared,plainLoopBody,borrowsScope,macroRuntimeLease,"
   functionSkipped = ",bindPlans,smallIntLeafEligible,jit,"
 
 type

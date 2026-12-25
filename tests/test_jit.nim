@@ -17,7 +17,10 @@ proc outcome(source: string, enabled: bool): string =
   try:
     result = run(compileSource(source), newGlobalScope()).print()
   except GeneError as error:
+    # The type as well: two failures can share a message.
     result = "error: " & error.msg
+    if error.hasErrVal and error.errVal.kind == vkNode:
+      result.add " (" & error.errVal.head.print() & ")"
   finally:
     jitEnabled = saved
 
@@ -200,6 +203,19 @@ proc body(g: var Gen, depth: int, inLoop: bool): string =
       if g.marks and result.len > started and g.r.rand(2) == 0:
         result = result[0 ..< started] & "($jit " &
           result[started .. ^1].strip & ")\n"
+    if g.marks and g.insts and g.r.rand(2) == 0:
+      # A region that assigns variables around it and gives an instance.
+      var sets = ""
+      for v in g.vars:
+        # An Int may not fit, and an instance made there cannot be assigned.
+        if v.settable and v.kind in {kFloat, kBool, kStr} and g.r.rand(3) > 0:
+          sets.add "(set " & v.name & " " & g.leaf(v.kind) & ") "
+      let name = "v" & $g.fresh
+      inc g.fresh
+      result.add "(var " & name & " ($jit (do " & sets & "(I ^x " &
+        $g.r.rand(9) & " ^y " & g.leaf(kFloat) & "))))\n"
+      g.vars.add (name, kInst, true)
+      continue
     case g.r.rand(7)
     of 0, 1:
       let kind = g.r.sample(g.kinds([kInt, kInt, kFloat, kBool, kStr]))
@@ -302,8 +318,9 @@ proc function(g: var Gen, name: string, wide: bool): string =
   g.helpers.add (name, params, ret)
 
 proc program(seed: int): string =
+  ## The three features are independent, so that each meets the others.
   var g = Gen(r: initRand(seed), marks: seed mod 2 == 0,
-              data: seed mod 3 == 0, insts: seed mod 4 == 1)
+              data: seed mod 3 == 0, insts: seed div 2 mod 4 == 1)
   if g.insts:
     result.add "(type I ^props {^x Int ^y Float} (message x_of [] self/x) (message y_of [] self/y) " &
       "(message plus [o : I] : I (I ^x (// (+ self/x o/x) 3) ^y (- self/y o/y))))\n" &
@@ -741,6 +758,62 @@ const readPrograms = [
   "(type P ^props {^x Int ^y Int} (message norm [] (+ (* self/x self/x) (* self/y self/y))) (message at [i] (if (== i 0) self/x else self/y))) (let p (P ^x 3 ^y 4)) (var t 0) (repeat i in 700 (set t (+ t (p .norm) (p .at (// i 2))))) t"]
 
 suite "JIT":
+  test "the interpreter runs at all, so that agreeing with it means something":
+    check outcome("(+ 1 2)", false) == "3"
+    check outcome("(let xs [1]) (xs .push 2) xs", false) == "[1 2]"
+
+  test "a region hands back its variables beside an instance's fields":
+    const head = "(type P ^props {^a Int ^b Int}) (type F ^props {^a Float ^b Float ^c Float}) " &
+      "(type M ^props {^s Str ^x Float ^n Int ^y Float}) (type N ^props {^p P ^k Int}) "
+    for (source, expected) in {
+        "(var x 1) (let p ($jit (do (set x 42) (P ^a 3 ^b 7)))) [x p/a p/b]": "[42 3 7]",
+        "(var x 1) (var y 2.5) (let p ($jit (do (set x 42) (set y 0.5) (F ^a 1.5 ^b 2.5 ^c 3.5)))) [x y p/a p/b p/c]":
+          "[42 0.5 1.5 2.5 3.5]",
+        "(var s \"a\") (var t \"b\") (let p ($jit (do (set s \"long enough\") (set t s) (M ^s \"m\" ^x 1.5 ^n 9 ^y 2.5)))) [s t p/s p/x p/n p/y]":
+          "[\"long enough\" \"long enough\" \"m\" 1.5 9 2.5]",
+        "(var x 1) (var y 2) (var z 3) (let p ($jit (do (set x 4) (set y 5) (set z 6) (N ^p (P ^a 7 ^b 8) ^k 9)))) [x y z p/p/a p/p/b p/k]":
+          "[4 5 6 7 8 9]",
+        "(var out []) (var x 0) (repeat i in 3 (let p ($jit (do (set x (+ x 10)) (if (== i 1) nil else (P ^a i ^b x))))) (out .push [x (?? p/b -1)])) out":
+          "[[10 10] [20 -1] [30 30]]",
+        "(fn f [n] (var x n) (let p ($jit (do (set x (* x 2)) (P ^a x ^b 7)))) [x p/a p/b]) [(f 1) (f 5)]":
+          "[[2 2 7] [10 10 7]]"}.items:
+      check outcome(head & source, false) == expected
+      check outcome(head & source, true) == expected
+      when defined(geneJitStats) and jitSupported:
+        let before = jitEntries
+        discard outcome(head & source, true)
+        check jitEntries > before
+
+  test "code goes when its program does":
+    when defined(geneJitStats) and jitSupported:
+      const sources = [
+        "($jit (do (var t 0) (for i in ($range 0 9) (set t (+ t i))) t))",
+        "(fn ^^jit f [xs] (+ ($size xs) (+ 1 2 3))) (f [1 2])",
+        "(fn even [n] (if (== n 0) (+ 1 2 3) else (odd (- n 1)))) " &
+          "(fn odd [n] (var t 0) (for i in ($range 0 2) (set t i)) (if (== n 0) t else (even (- n 1)))) [(even 9) (odd 9)]"]
+      for source in sources:
+        let before = liveCodeBlocks
+        let entries = jitEntries
+        for _ in 0 ..< 20:
+          withHotWork(1): discard outcome(source, true)
+        check jitEntries > entries
+        # A thread's caches may keep the last program.
+        check liveCodeBlocks <= before + 2
+
+  test "code other threads may run is not compiled, whatever it contains":
+    # The type inside keeps the publication walk from settling the chunk.
+    when jitSupported:
+      jitWarningSink = proc (text: string) {.gcsafe, raises: [].} = discard
+      defer: jitWarningSink = nil
+      let chunk = compileSource("(fn work [n] (type Q ^props {^x Int}) ($jit (+ n 1))) " &
+        "(let before (scope (await (spawn (work 1))))) [before (work 2)]")
+      check run(chunk, newGlobalScope()).print() == "[2 3]"
+      let body = chunk.functions[0].chunk
+      check body.jitShared
+      check not body.spawnPublished
+      check body.jitRegions.len == 0
+      check chunk.functions[0].jit.heat == 0
+
   test "known programs give the interpreter's results and errors":
     for source in programs: check agrees(source)
 

@@ -110,7 +110,7 @@ type
   JitUnit* = object
     functions*: seq[IrFunction]
     deps*: seq[JitDep]
-    variables*: seq[JitVariable]  ## of a region; word 1 on, in order
+    variables*: seq[JitVariable]  ## of a region; from word `JitResultWords` on
     reads*: bool             ## compiled for the values some object held
     sends*: bool             ## calls messages found by a type
     writes*: bool            ## writes to a Buffer
@@ -2348,7 +2348,7 @@ proc translate(b: var Builder, index: int): IrFunction =
   if fn.isRegion:
     for i, known in b.variables:
       if known.kind notin {jkNone, jkMixed}:
-        readInput(known.home, known.kind, i + 1)
+        readInput(known.home, known.kind, JitResultWords + i)
   if fn.takesOver:
     for slot, kind in fn.params:           # the locals, by slot
       if kind.kind notin {jkNone, jkMixed}: readInput(slot, kind.kind, slot)
@@ -2595,7 +2595,7 @@ proc translate(b: var Builder, index: int): IrFunction =
       for i, known in b.variables:
         if known.output != jkNone:
           t.emit IrInst(op: irOutput, dst: -1, a: reg(t.locals[known.home][0]),
-                        b: imm(i + 1))
+                        b: imm(JitResultWords + i))
       giveBack value
       live = false
     of skMake:
