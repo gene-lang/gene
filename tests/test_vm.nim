@@ -4131,6 +4131,23 @@ suite "vm — scalar call binding":
     """), scope).print() ==
       "[\"initial\" \"changed\" \"set 'x'\" \"last\"]"
 
+  test "host scope access from every kind of call in a typed body":
+    let scope = newGlobalScope()
+    scope.define("parameter_x", newNativeCallFn("parameter_x", nativeParameterX))
+    check run(compileSource("""
+      (type T ^props {^n Int})
+      (let known parameter_x)
+      (fn slot0 [x : T] : T (known) x)
+      (fn slot1 [x : T, y : T] : T (known y) x)
+      (fn many [x : T, y : T] : T (known y y) x)
+      (fn local [x : Int] : Int (let k (+ x 1)) (known k) (+ x k))
+      (fn bad [x : T] : T (known 5) x)
+      (let a (T ^n 1)) (let b (T ^n 2))
+      [(slot0 a) (slot1 a b) (many a b) (local 5)
+       (try (bad a) catch TypeFault $err/where) a]
+    """), scope).print() ==
+      "[((type T) ^n 1) ((type T) ^n 2) ((type T) ^n 2) 12 \"set 'x'\" ((type T) ^n 1)]"
+
   test "direct outer computed spread and callback calls share scalar checks":
     ck """
       (fn number [x : F64] : F64 (if (> x 0.0) (+ x 1.0) else 0.0))

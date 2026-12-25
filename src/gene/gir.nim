@@ -415,6 +415,7 @@ type
     ## a rebinding of a type name falls back to the general matcher.
     name*: string
     binding*: Value
+    slot*: int       ## where the scope the plan was built in has it, or -1
 
   CheckPlan* = ref object
     ## One resolved type annotation. `exact` means `planSatisfied` answers the
@@ -424,6 +425,7 @@ type
     kind*: CheckPlanKind
     kindMask*: uint64
     nominal*: Value
+    ordinary*: bool  ## `nominal` is just the head of its direct instances
     elem*: CheckPlan
     key*: CheckPlan
     val*: CheckPlan
@@ -551,6 +553,12 @@ type
                                  # scope register, which VM sites then set to
                                  # the callee's defining scope instead of the
                                  # caller's (see deriveScopelessChunk)
+    scopelessChecked*: bool      # the signature has types only the VM can
+                                 # check: its sites test the arguments
+                                 # (`scopelessCheckedArgsOk`) and give the
+                                 # frame the declared result to check
+    scopelessNeedsPlan*: bool    # the declared result is not a plain scalar,
+                                 # so checking it takes the function's plans
 
   ImportSelection* = object
     name*: string         # slash-separated path to the source export
@@ -4186,16 +4194,27 @@ const scopelessDerivedOps* =
   ## What a derived scopeless chunk can hold when it runs on the caller's scope.
 
 const definingDerivedOps* = {opLoadOuterLocal, opCallLocal0, opCallLocal1,
-  opCallOuterLocal0, opCallOuterLocal1}
+  opCallOuterLocal0, opCallOuterLocal1, opCall0, opCall1, opCall2, opCall,
+  opLoadName, opCallName0, opCallName1, opCallNameN}
   ## What deriving rewrites `definingScopeOps` into, for a chunk that runs on its
   ## callee's defining scope in addition to `scopelessDerivedOps`.
 
 const definingScopeOps* = {opLoadOuterLocal, opCallParentLocal0,
-  opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1}
+  opCallParentLocal1, opCallOuterLocal0, opCallOuterLocal1, opCall0, opCall1,
+  opCall2, opCall, opLoadName, opCallName0, opCallName1, opCallNameN}
   ## What a scopeless body may add once its scope register is the callee's
   ## defining scope: reads of, and calls through, a slot of that scope or of one
   ## above it. The activation scope they were written against no longer
-  ## exists, so each depth drops by one.
+  ## exists, so each depth drops by one. A call of a value on the operand stack
+  ## names no scope; its context is the register, as for the others. A name
+  ## that is none of the body's own is found from the defining scope, too: a
+  ## message reads one of its module's this way when it is defined further down.
+
+const typedScopeOps* = {opCall0, opCall1, opCall2, opCall, opLoadName,
+  opCallName0, opCallName1, opCallNameN}
+  ## Those of `definingScopeOps` that only a signature with types brings in:
+  ## a typed classic call costs enough more. An untyped one binds its arguments
+  ## as fast, and its fused reads of a parameter's field are cheaper.
 
 proc localsDefinedWhereUsed(chunk: Chunk, params: int): bool =
   ## For a body whose jumps all go forward: whether every read and `set` of a
@@ -4286,6 +4305,58 @@ proc deriveSmallIntLeaf*(proto: FunctionProto) =
     else:
       return
 
+proc mentionsAny(annotation: Value, names: openArray[string],
+                 depth = 0): bool =
+  ## Whether a type annotation says one of `names`, or is too deep to tell.
+  if depth > 24: return true
+  case annotation.kind
+  of vkSymbol:
+    var name = annotation.symVal
+    while name.len > 1 and name[^1] == '?': name.setLen name.len - 1
+    if name in names: return true
+    let slash = name.find('/')
+    slash > 0 and name[0 ..< slash] in names
+  of vkList:
+    for item in annotation.listItems:
+      if item.mentionsAny(names, depth + 1): return true
+    false
+  of vkMap:
+    for _, item in annotation.mapEntries:
+      if item.mentionsAny(names, depth + 1): return true
+    false
+  of vkNode:
+    if annotation.head.mentionsAny(names, depth + 1): return true
+    for _, item in annotation.props:
+      if item.mentionsAny(names, depth + 1): return true
+    for item in annotation.body:
+      if item.mentionsAny(names, depth + 1): return true
+    false
+  else: false
+
+proc supportsCheckedScopeless(proto: FunctionProto): bool =
+  ## Whether the VM can check the signature around a frame with no scope of its
+  ## own. Its types are then read in the defining scope, so none may be a name
+  ## the activation binds.
+  if proto.isSyntaxFn or proto.isMacroBody or proto.isGenerator or
+      proto.checksErrors or proto.typeParams.len != 0 or
+      proto.frameNeedsImplValidation or
+      proto.positionalSlots.len != proto.params.len or
+      proto.paramDefaults.len != proto.params.len or
+      (proto.hasParamTypes and proto.paramTypes.len != proto.params.len) or
+      (not proto.hasParamTypes and not proto.hasReturnType):
+    return false
+  for value in proto.paramDefaults:
+    if value.optional: return false
+  if proto.hasParamTypes:
+    for annotation in proto.paramTypes:
+      if annotation.mentionsAny(proto.localNames): return false
+  not (proto.hasReturnType and
+       proto.returnType.mentionsAny(proto.localNames))
+
+var scopelessBodiesEnabled* = true
+  ## Whether compiling derives scopeless bodies. Tests turn it off to run the
+  ## same programs on the classic convention and compare.
+
 proc deriveScopelessChunk*(proto: FunctionProto) =
   ## Scopeless calling convention: a leaf, untyped body can run with the
   ## CALLER's scope register — arguments stay on the shared operand stack and
@@ -4308,7 +4379,7 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
   ## names drops by one, and a call through a parent slot becomes a call
   ## through a slot of the register. The frame never makes a scope, so nothing
   ## can see its cells by name or capture them: the body holds no `fn` literal
-  ## and no op that resolves a name, evaluates, or defines one. A tail call
+  ## and no op that resolves one of its names, evaluates, or defines a name. A tail call
   ## replaces the frame as always, dropping its cells (the VM slides the
   ## callee's arguments down over them).
   # Typed admission: all-bare-Int params with a body-proven Int return
@@ -4317,6 +4388,7 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
   # sites check on the stack (or trust inst.flag for compile-time-proven
   # int args) and otherwise fall back to the classic convention, whose
   # binding raises the canonical parameter type error.
+  if not scopelessBodiesEnabled: return
   let typedIntOk =
     (proto.fastBindUnaryInt or proto.fastBindPositionalInt) and
     proto.returnKnownBareInt
@@ -4324,7 +4396,7 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
   # positional scalar binder admits (`supportsScalarBinding`), so binding again
   # reduces to a kind test per argument, made at the VM sites against the
   # annotations themselves; a miss takes the classic convention, which adapts
-  # the value or raises the canonical error. A scopeless frame has no return
+  # the value or raises the canonical error. This frame has no return
   # boundary, so the result must need none: either no return type is declared
   # or the compiler proved the declared one redundant. The body can hold no
   # assignment to a parameter (opSetLocal is not a scopeless op), which is the
@@ -4333,7 +4405,13 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
   let typedScalarOk =
     proto.fastBindPositionalScalars and
     (not proto.hasReturnType or proto.returnBoundaryRedundant)
-  let typedOk = typedIntOk or typedScalarOk
+  # Checked admission: any other signature the VM sites can test against the
+  # function's plans, such as `[b : Vec] : Float`. The frame has a return
+  # boundary like a classic one's, and runs on the defining scope, where the
+  # names of its types are found.
+  let checked = not typedIntOk and not typedScalarOk and
+    proto.supportsCheckedScopeless
+  let typedOk = typedIntOk or typedScalarOk or checked
   if proto.isGenerator or proto.isSyntaxFn or proto.checksErrors or
       not (proto.simpleCall or typedOk) or proto.restParam.len != 0 or
       proto.namedParams.len != 0 or proto.namedRest.len != 0 or
@@ -4350,7 +4428,7 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
   if chunk == nil or chunk.functions.len != 0 or chunk.subchunks.len != 0:
     return
   var readsFields = false
-  var inDefining = false
+  var inDefining = checked
   let extra = proto.localNames.len - proto.params.len
   if extra > 64:
     return
@@ -4360,6 +4438,11 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
         return
       if inst.op in {opLoadOuterLocal, opCallOuterLocal0, opCallOuterLocal1} and
           inst.depth < 1:
+        return
+      if inst.op in typedScopeOps and proto.simpleCall:
+        return
+      if inst.op in {opLoadName, opCallName0, opCallName1, opCallNameN} and
+          inst.name in proto.localNames:
         return
       # A call to itself is recursion, which the compiler rewrites on the
       # classic body to a cheaper form (opRecur1 and its fused variants) after
@@ -4427,6 +4510,10 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
       dec copied.depth
     of opCallParentLocal0: copied.op = opCallLocal0
     of opCallParentLocal1: copied.op = opCallLocal1
+    of opReturn, opReturnBareInt, opReturnIntAdd2:
+      # `fastLoop`, which gives such a body no frame, checks the result here.
+      copied.flag = checked and proto.hasReturnType and
+        not proto.returnKnownBareInt and not proto.returnBoundaryRedundant
     else: discard
     rewritten.add copied
   for loc in chunk.instructionLocs:
@@ -4442,6 +4529,11 @@ proc deriveScopelessChunk*(proto: FunctionProto) =
     # Call sites are keyed by instruction index, which the cells moved.
     for index, site in chunk.callSites:
       alt.callSites[index + extra] = site
+  proto.scopelessChecked = checked
+  proto.scopelessNeedsPlan = checked and proto.hasReturnType and
+    not (proto.returnType.kind == vkSymbol and proto.returnType.symVal in
+      ["Int", "Integer", "Float", "F64", "Str", "String", "Bool", "Sym",
+       "Symbol", "Char", "Any", "Nil"])
   proto.scopelessNeedsIntArgs = proto.hasParamTypes
   proto.scopelessReadsFields = readsFields
   proto.scopelessInDefining = inDefining

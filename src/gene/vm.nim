@@ -12715,6 +12715,22 @@ proc canBypassCallBudget(proto: FunctionProto, calleeScope,
   let calleeRoot = calleeScope.moduleRootAddr()
   calleeRoot != nil and calleeRoot == callerScope.moduleRootAddr()
 
+proc nothingBudgets(proto: FunctionProto, calleeScope,
+                    callerScope: Scope): bool {.noinline.} =
+  not modulePoliciesInstalled() and proto != nil and
+    proto.boundExecutionPolicy == nil and
+    calleeScope != nil and calleeScope.evalBudget == nil and
+    callerScope != nil and callerScope.evalBudget == nil and
+    (activeVmBudget == nil or activeVmBudget[] == nil)
+
+proc needsNoCallBudget(proto: FunctionProto, calleeScope,
+                       callerScope: Scope): bool {.inline.} =
+  ## Whether `applyCallBudget` would do nothing for this call, into another
+  ## module included. The callee must then run in its own module: compiled, in
+  ## place, or in a frame on its defining scope.
+  proto.canBypassCallBudget(calleeScope, callerScope) or
+    proto.nothingBudgets(calleeScope, callerScope)
+
 proc builtinsScope*(app: Application): Scope =
   ## The single built-ins root scope for this application. Every module/program
   ## scope created for `app` shares these built-in protocol/type values, and the
@@ -14110,6 +14126,15 @@ proc checkedFrameReturnType(proto: FunctionProto, returnType: Value): Value {.in
     NIL
   else:
     returnType
+
+proc scopelessReturnType(proto: FunctionProto): Value {.inline.} =
+  ## The result a frame of a checked scopeless body has to check, or nil.
+  if proto.hasReturnType and not proto.returnKnownBareInt:
+    proto.checkedFrameReturnType(proto.returnType)
+  else: NIL
+
+proc scopelessReturnLabel(proto: FunctionProto): string {.inline.} =
+  if proto.name.len == 0: "return from ''" else: ""
 
 proc frameNeedsImplValidation(proto: FunctionProto): bool {.inline.} =
   proto.frameNeedsImplValidation
@@ -19267,20 +19292,31 @@ proc appendVmTrace(e: ref GeneError, curFnName: string, curLoc: SourceLoc,
       appendTailTracesAtDepth(i)
   appendTraceFrames(e, traceFrames)
 
+proc returningReceiver(chunk: Chunk, scope: Scope, stack: seq[Value],
+                       base: int): Value =
+  ## The first argument of the frame that returns, or nil: in its scope, or on
+  ## the operand stack when it has none of its own.
+  let proto {.cursor.} = chunk.owner
+  if proto == nil or proto.params.len == 0 or proto.positionalSlots.len == 0:
+    return NIL
+  if proto.chunk != chunk:
+    return if base >= 0 and base < stack.len: stack[base] else: NIL
+  let slot = proto.positionalSlots[0]
+  if scope == nil or slot < 0 or slot >= scope.slots.len or
+      not scope.slotDefined(slot):
+    return NIL
+  scope.slots[slot]
+
 proc annotateDefaultReturnFailure(error: ref GeneError, proto: FunctionProto,
-                                  callScope: Scope,
+                                  receiver: Value,
                                   callers: openArray[Frame]) =
   ## Recover optional context only after a default's return contract fails.
   ## No message/impl pointer is kept in the hot call frame. Function identity
   ## guards against reporting a newer impl if the visible set changed mid-call.
-  if error == nil or proto == nil or callScope == nil or callers.len == 0 or
-      proto.params.len == 0 or proto.params[0] != "self" or
-      proto.positionalSlots.len == 0:
+  if error == nil or proto == nil or callers.len == 0 or
+      proto.params.len == 0 or proto.params[0] != "self":
     return
-  let slot = proto.positionalSlots[0]
-  if slot < 0 or slot >= callScope.slots.len or not callScope.slotDefined(slot):
-    return
-  let recvType = callScope.slots[slot].receiverType
+  let recvType = receiver.receiverType
   if recvType.kind != vkType:
     return
   let callSite = instructionLocBefore(callers[^1].chunk, callers[^1].ip)
@@ -20242,6 +20278,18 @@ proc jitRefsPending(scope: Scope): bool {.inline.} =
 
 proc jitArgsChecked(proto: FunctionProto, scope: Scope,
                     args: openArray[Value]): bool {.noinline.}
+proc scopelessResultOk(proto: FunctionProto, value: var Value,
+                       calleeScope: Scope): bool {.noinline.} =
+  ## Whether `value` is what `proto`, a checked scopeless function, declares to
+  ## return, with nothing to adapt but a `Nil` result, which any value becomes.
+  if proto.returnType.isStatementReturnType:
+    value = NIL
+    return true
+  bareScalarSatisfied(proto.returnType, value) or
+    protoReturnPlanSatisfied(proto, proto.returnType, value, calleeScope)
+proc scopelessCheckedArgsOk(proto: FunctionProto, calleeScope: Scope,
+                            stack: seq[Value], argsStart, argCount: int):
+    bool {.noinline.}
 
 proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
                 argsStart: int, value: var Value): bool {.noinline.} =
@@ -21002,7 +21050,12 @@ proc scanInlineLeaf(proto: FunctionProto): bool {.noinline.} =
         break
       case inst.op
       of opSetPath:
-        ok = inst.intArg == 1
+        # A result whose check can miss would make the call, and so the write,
+        # run twice.
+        let checked = if proto.scopelessChecked: proto.scopelessReturnType
+                      else: NIL
+        ok = inst.intArg == 1 and
+          (checked.kind == vkNil or checked.isStatementReturnType)
         stored = true
       of opApplySelectorTop:
         ok = inlineLeafFieldRead(body, i - 2)
@@ -21418,6 +21471,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
     var inlineDrop = 0   # 1 when the callee sits on the stack below the arguments
     var inlineCallIp = 0
     var inlineReads = false  # the body reads fields (`scopelessReadsFields`)
+    var inlineScope {.cursor.}: Scope = nil  # where a checked result's type is read
   else:
     # A loop with no call keeps the code it always had: one chunk, fixed.
     let chunk = loopChunk
@@ -21595,7 +21649,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           if callsRun == 0: demote = true
           covMiss(erCallNotFunction)
         let proto {.cursor.} = FunctionProto(code)
-        if not proto.canBypassCallBudget(calleeScope, scope):
+        if not proto.needsNoCallBudget(calleeScope, scope):
           if callsRun == 0: demote = true
           covMiss(erCallBudget)
         if proto.smallIntLeafEligible and argc == 1 and
@@ -21678,10 +21732,13 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
             continue
         var inlineOk = proto.nativeOp == ncoNone and
           proto.scopelessChunk != nil and argc == proto.params.len and
-          not proto.scopelessInDefining and
+          (not proto.scopelessInDefining or proto.scopelessChecked) and
           proto.scopelessFieldReadsOk(calleeScope, scope) and
           scanInlineLeaf(proto)
-        if inlineOk and proto.scopelessNeedsIntArgs:
+        if inlineOk and proto.scopelessChecked:
+          inlineOk = scopelessCheckedArgsOk(proto, calleeScope, stack,
+                                            sp - argc, argc)
+        elif inlineOk and proto.scopelessNeedsIntArgs:
           # Typed parameters: the same kind sweep runLoop makes, stricter, so
           # anything it would send to the classic convention goes there.
           if proto.fastBindUnaryInt or proto.fastBindPositionalInt:
@@ -21701,6 +21758,7 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
         inlineDrop = onStack
         inlineCallIp = ip
         inlineReads = proto.scopelessReadsFields
+        inlineScope = calleeScope
         chunk = proto.scopelessChunk
         count = chunk.instructions.len
         constantCount = chunk.constants.len
@@ -21754,8 +21812,14 @@ proc fastLoopForScope(loopChunk: Chunk, scope: Scope, stack: var seq[Value],
           if not fitsSmallInt(sum):
             covMiss(erNotSmallInt)
           returned = smallIntOf(sum)
+          if unlikely(inst[].flag) and
+              not scopelessResultOk(chunk.owner, returned, inlineScope):
+            covMiss(erCallResult)
         else:
           if op == opReturnBareInt and stack[sp - 1].kind != vkInt:
+            covMiss(erCallResult)
+          if unlikely(inst[].flag) and
+              not scopelessResultOk(chunk.owner, stack[sp - 1], inlineScope):
             covMiss(erCallResult)
           returned = move stack[sp - 1]
         while sp > inlineBase - inlineDrop:
@@ -22561,6 +22625,36 @@ proc resumeFastRegionSlow(state: var FastResumeState, chunk: Chunk,
     result.sp = ran.sp
     if ran.ip < state.loopStart or ran.ip >= state.loopEnd:
       state.active = false
+
+proc nativeSeesCells(chunk: Chunk, callee: Value): bool {.inline.} =
+  ## Whether `callee` is a native that gets the caller's scope, called from a
+  ## typed body that has none: see `applyWithCells`.
+  chunk.borrowsScope and callee.kind == vkNativeFn and
+    callee.nativeCallImpl != nil and
+    (chunk.owner.hasParamTypes or chunk.owner.hasReturnType)
+
+proc applyWithCells(callee: Value, named: NamedArgs, scope: Scope, site: Value,
+                    loc: SourceLoc, owner: FunctionProto,
+                    stack: var seq[Value], base, argsStart, argCount: int):
+    Value {.noinline.} =
+  ## Call a native from a typed scopeless frame with the scope a classic call
+  ## of the function would have given it: a host may read a typed function's
+  ## parameters by name, and set them within their types. What it set goes back
+  ## to the frame's cells.
+  let view = newScope(scope)
+  view.prepareSlots(owner.localNames)
+  let count = owner.localNames.len
+  for i in 0 ..< count:
+    if i < owner.params.len or stack[base + i].kind != vkNil:
+      view.defineFreshCallSlot(i, stack[base + i])
+      if owner.hasParamTypes and i < owner.params.len and
+          owner.paramTypes[i].kind != vkNil:
+        view.declareSlotType(i, owner.paramTypes[i])
+  result = applyCall(callee, stack.toOpenArray(argsStart, argsStart + argCount - 1),
+                     named, view, site, loc)
+  for i in 0 ..< count:
+    if view.slotDefined(i) and view.slots[i].bits != stack[base + i].bits:
+      stack[base + i] = view.slots[i]
 
 proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
              ipArg: var int, stopOnYield: bool,
@@ -23625,7 +23719,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               else:
                 adaptBoundary(returnLabel, returnType, retValue, scope)
           except GeneError as error:
-            annotateDefaultReturnFailure(error, chunk.owner, scope, frames)
+            annotateDefaultReturnFailure(error, chunk.owner,
+              returningReceiver(chunk, scope, stack, curStackBase), frames)
             raise
     finishFrameReturn(retValue)
 
@@ -23926,7 +24021,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
   template tailFallbackReason(nextScope: Scope,
                               operandBase: int,
                               boundValuesMayCapture: bool): TailFallbackReason =
-    (if operandBase != curStackBase: tfrOperandRegion
+    # A frame with its cells on the operand stack gives them up when replaced.
+    (if operandBase != curStackBase and not chunk.borrowsScope: tfrOperandRegion
      elif curFrameKind != fkNormal: tfrStructuredFrame
      elif returnDepth != frames.len: tfrActivationDepth
      elif validateImplRequirements: tfrImplValidation
@@ -25481,20 +25577,27 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   continue
               if proto.jit.phase != jpNever and proto.params.len == 0 and
                   instructionBudget <= 0 and evalBudget == nil and
-                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                  not callee.fnHasErrorLease and proto.needsNoCallBudget(calleeScope, scope):
                 var compiled: Value
                 if tryJitCall(proto, calleeScope, stack, sp, compiled):
                   strunc(sp)
                   spush compiled
                   continue
               if proto.scopelessChunk != nil and proto.params.len == 0 and
-                  proto.canBypassCallBudget(calleeScope, scope) and
-                  proto.scopelessFieldReadsOk(calleeScope, scope):
+                  (if proto.scopelessInDefining:
+                     proto.needsNoCallBudget(calleeScope, scope)
+                   else: proto.canBypassCallBudget(calleeScope, scope)) and
+                  proto.scopelessFieldReadsOk(calleeScope, scope) and
+                  (not proto.scopelessChecked or
+                   scopelessCheckedArgsOk(proto, calleeScope, stack, sp, 0)):
                 # Scopeless 0-arg call (see the direct-call site).
                 let frameScope =
                   if proto.scopelessInDefining: calleeScope else: scope
                 enterBytecodeCall(proto.scopelessChunk, frameScope, false,
-                  false, NIL, "", false, @[], callee.fnName,
+                  false,
+                  (if proto.scopelessChecked: proto.scopelessReturnType else: NIL),
+                  (if proto.scopelessChecked: proto.scopelessReturnLabel else: ""),
+                  false, @[], callee.fnName,
                   sp, inst[].tail,
                   boundValuesMayCapture = false)
               if proto.simpleCall:
@@ -25546,8 +25649,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             NamedArgs(), site, sp, inst[].tail)
           var value: Value
           try:
-            value = applyCall(callee, [], NamedArgs(), scope, site,
-                              instructionLocAt(chunk, ip - 1))
+            value =
+              if chunk.nativeSeesCells(callee):
+                applyWithCells(callee, NamedArgs(), scope, site,
+                               instructionLocAt(chunk, ip - 1), chunk.owner,
+                               stack, curStackBase, sp, 0)
+              else:
+                applyCall(callee, [], NamedArgs(), scope, site,
+                          instructionLocAt(chunk, ip - 1))
           except NativeFrameRequest as request:
             enterBytecodeCall(request.chunk, request.scope, false, request.validateImpls,
               NIL, "", false, @[], request.label, sp, false)
@@ -25655,7 +25764,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   continue
               if proto.jit.phase != jpNever and argCount == proto.params.len and
                   instructionBudget <= 0 and evalBudget == nil and
-                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                  not callee.fnHasErrorLease and proto.needsNoCallBudget(calleeScope, scope):
                 var compiled: Value
                 if tryJitCall(proto, calleeScope, stack, argsStart, compiled):
                   strunc(argsStart)
@@ -25664,9 +25773,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
               if proto.scopelessChunk != nil and argCount == proto.params.len and
                   not scopelessTailWouldKeepFrame(proto, inst[].tail,
                                                   callValuesMayCapture) and
-                  proto.canBypassCallBudget(calleeScope, scope) and
+                  (if proto.scopelessInDefining:
+                     proto.needsNoCallBudget(calleeScope, scope)
+                   else: proto.canBypassCallBudget(calleeScope, scope)) and
                   proto.scopelessFieldReadsOk(calleeScope, scope) and
-                  (not proto.scopelessNeedsIntArgs or
+                  (if proto.scopelessChecked:
+                     scopelessCheckedArgsOk(proto, calleeScope, stack,
+                                            argsStart, argCount)
+                   else: not proto.scopelessNeedsIntArgs or
                    (if proto.fastBindUnaryInt or proto.fastBindPositionalInt:
                       # Every parameter is bare Int, so a compile-time proof
                       # that every argument is one settles it.
@@ -25684,7 +25798,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 let frameScope =
                   if proto.scopelessInDefining: calleeScope else: scope
                 enterBytecodeCall(proto.scopelessChunk, frameScope, false,
-                  false, NIL, "", false, @[], callee.fnName,
+                  false,
+                  (if proto.scopelessChecked: proto.scopelessReturnType else: NIL),
+                  (if proto.scopelessChecked: proto.scopelessReturnLabel else: ""),
+                  false, @[], callee.fnName,
                   argsStart, inst[].tail,
                   keepOperands = true,
                   boundValuesMayCapture = callValuesMayCapture)
@@ -25802,7 +25919,11 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           var value: Value
           try:
             value =
-              if argCount == 0:
+              if chunk.nativeSeesCells(callee):
+                applyWithCells(callee, NamedArgs(), scope, site,
+                               instructionLocAt(chunk, ip - 1), chunk.owner,
+                               stack, curStackBase, argsStart, argCount)
+              elif argCount == 0:
                 applyCall(callee, [], NamedArgs(), scope, site,
                           instructionLocAt(chunk, ip - 1))
               else:
@@ -26298,7 +26419,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   continue
               if proto.jit.phase != jpNever and argCount == proto.params.len and namedCount == 0 and
                   instructionBudget <= 0 and evalBudget == nil and
-                  not callee.fnHasErrorLease and proto.canBypassCallBudget(calleeScope, scope):
+                  not callee.fnHasErrorLease and proto.needsNoCallBudget(calleeScope, scope):
                 var compiled: Value
                 if tryJitCall(proto, calleeScope, stack, argsStart, compiled):
                   strunc(calleeIndex)
@@ -26308,9 +26429,14 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                   argCount == proto.params.len and
                   not scopelessTailWouldKeepFrame(proto, inst[].tail,
                                                   callValuesMayCapture) and
-                  proto.canBypassCallBudget(calleeScope, scope) and
+                  (if proto.scopelessInDefining:
+                     proto.needsNoCallBudget(calleeScope, scope)
+                   else: proto.canBypassCallBudget(calleeScope, scope)) and
                   proto.scopelessFieldReadsOk(calleeScope, scope) and
-                  (not proto.scopelessNeedsIntArgs or
+                  (if proto.scopelessChecked:
+                     scopelessCheckedArgsOk(proto, calleeScope, stack,
+                                            argsStart, argCount)
+                   else: not proto.scopelessNeedsIntArgs or
                    (if proto.fastBindUnaryInt or proto.fastBindPositionalInt:
                       scopelessIntArgsOk(stack, argsStart, argCount)
                     else:
@@ -26324,7 +26450,10 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
                 let frameScope =
                   if proto.scopelessInDefining: calleeScope else: scope
                 enterBytecodeCall(proto.scopelessChunk, frameScope, false,
-                  false, NIL, "", false, @[], callee.fnName,
+                  false,
+                  (if proto.scopelessChecked: proto.scopelessReturnType else: NIL),
+                  (if proto.scopelessChecked: proto.scopelessReturnLabel else: ""),
+                  false, @[], callee.fnName,
                   calleeIndex, inst[].tail,
                   keepOperands = true,
                   boundValuesMayCapture = callValuesMayCapture)
@@ -26443,7 +26572,11 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           var value: Value
           try:
             value =
-              if argCount == 0:
+              if chunk.nativeSeesCells(callee):
+                applyWithCells(callee, named, scope, site,
+                               instructionLocAt(chunk, ip - 1), chunk.owner,
+                               stack, curStackBase, argsStart, argCount)
+              elif argCount == 0:
                 applyCall(callee, [], named, scope, site,
                           instructionLocAt(chunk, ip - 1))
               else:
@@ -31833,7 +31966,7 @@ proc planCollectNames(expr: Value, scope: Scope, names: var seq[PlanName],
     # A type declared in a function is freed with its activation, so retaining
     # it here would keep it alive past the end of its lifetime.
     if target.kind == vkType and typeIsTransient(target): return false
-    names.add PlanName(name: name, binding: resolved)
+    names.add PlanName(name: name, binding: resolved, slot: scope.slotIndex(name))
     true
   of vkNode:
     if expr.head.kind != vkSymbol: return false
@@ -31949,7 +32082,9 @@ proc planBuildClosed(expr: Value, depth: int): CheckPlan =
     if expr.isTypeAlias or expr.isOpaqueAbiAnnotation:
       result = CheckPlan(kind: cpFallback)
     else:
-      result = CheckPlan(kind: cpNominal, nominal: expr, exact: true)
+      result = CheckPlan(kind: cpNominal, nominal: expr, exact: true,
+        ordinary: not expr.isEnumType and expr.bits != gPathType.bits and
+          not gRefinementTypes.contains(expr.bits))
   of vkNode:
     if expr.head.kind != vkSymbol or expr.props.len != 0:
       return CheckPlan(kind: cpFallback)
@@ -32042,6 +32177,12 @@ proc planNamesCurrent(plan: CheckPlan, scope: Scope): bool =
   if plan.names.len == 0: return true
   if scope == nil: return false
   for entry in plan.names:
+    # A scope's own slot is where a lookup from it looks first.
+    if entry.slot >= 0 and entry.slot < scope.slotNames.len and
+        entry.slot < scope.slots.len and scope.slotDefined(entry.slot) and
+        scope.slotNames[entry.slot] == entry.name:
+      if scope.slots[entry.slot].bits != entry.binding.bits: return false
+      continue
     var value: Value
     if not scope.lookupOptional(entry.name, value): return false
     if value.bits != entry.binding.bits: return false
@@ -32126,7 +32267,10 @@ proc planCheck(plan: CheckPlan, value: Value, scope: Scope, nested: bool): bool 
   case plan.kind
   of cpNone, cpAny: true
   of cpKind: ((plan.kindMask shr ord(value.kind)) and 1'u64) != 0
-  of cpNominal: value.isInstanceOfType(plan.nominal)
+  of cpNominal:
+    plan.ordinary and value.isNodeValue and
+      value.borrowedNodeHead.bits == plan.nominal.bits or
+      value.isInstanceOfType(plan.nominal)
   of cpList: planCheckList(plan, value, scope, nested)
   of cpSet: planCheckSet(plan, value, scope, nested)
   of cpMap, cpPropMap, cpHashMap: planCheckMap(plan, value, scope, nested)
@@ -38481,6 +38625,40 @@ proc plannedArgsSatisfied(plans: CheckPlans, calleeScope: Scope,
   for i in 0 ..< args.len:
     if not planSatisfied(plans.params[i], args[i], calleeScope): return false
   true
+
+proc scopelessCheckedArgsOk(proto: FunctionProto, calleeScope: Scope,
+                            stack: seq[Value], argsStart, argCount: int):
+    bool {.noinline.} =
+  ## Whether a call may run `proto`'s scopeless body with a checked signature:
+  ## each argument satisfies its annotation as it is, and the plans its result
+  ## may need exist. The classic binder takes any argument this refuses, to
+  ## adapt it or to raise.
+  var needsPlan = proto.scopelessNeedsPlan
+  if proto.hasParamTypes and not needsPlan:
+    for i in 0 ..< argCount:
+      let annotation {.cursor.} = proto.paramTypes[i]
+      if annotation.kind != vkNil and
+          not bareScalarSatisfied(annotation, stack[argsStart + i]):
+        needsPlan = true
+        break
+  if not needsPlan: return true
+  if activeWorkerThread or checkPlansOff(): return false
+  # Resolving names can fail as it does for the general binder, which is left
+  # to say so.
+  try:
+    if proto.bindPlans == nil:
+      proto.bindPlans = buildFunctionPlans(proto, calleeScope)
+    let plans {.cursor.} = proto.bindPlans
+    if not plans.bindUsable: return false
+    if not proto.hasParamTypes: return true
+    for i in 0 ..< argCount:
+      let annotation {.cursor.} = proto.paramTypes[i]
+      if annotation.kind != vkNil and
+          not bareScalarSatisfied(annotation, stack[argsStart + i]) and
+          not planSatisfied(plans.params[i], stack[argsStart + i], calleeScope):
+        return false
+    true
+  except GeneError: false
 
 proc jitArgsChecked(proto: FunctionProto, scope: Scope,
                     args: openArray[Value]): bool {.noinline.} =

@@ -19,7 +19,8 @@ import ./[gir, printer, reader, types]
 # Explicit Path splices now preserve text as keys, including in opMakeSelector.
 # Path operators (`*, `?, `!, `.msg, `?.msg) are Sym segments, Str is always a
 # literal key, and opPathSplice was removed.
-const GirArtifactFormat* = 52
+# A scopeless body may have a signature the VM checks (`scopelessChecked`).
+const GirArtifactFormat* = 53
 
 proc validateModuleSourcePath*(path: string) =
   # Empty remains available to host-created, explicitly path-bound chunks.
@@ -646,6 +647,7 @@ proc restoreChunkOwners*(root: Chunk, allowRuntimeState = false) =
           of opApplySelectorTop:
             if inst.flag: valid = false
           else: discard
+      if fn.scopelessChecked and not fn.scopelessInDefining: valid = false
       if not valid:
         raise newException(ValueError,
           "encoded GIR contains an invalid scopeless frame layout")

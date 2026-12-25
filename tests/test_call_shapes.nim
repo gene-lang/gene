@@ -134,6 +134,7 @@ suite "call shapes: scopeless frames agree with classic frames":
       for proto in classic.protos:
         proto.scopelessChunk = nil
         proto.scopelessInDefining = false
+        proto.scopelessChecked = false
       check run(scopeless, newGlobalScope()).print() == expected
       check run(classic, newGlobalScope()).print() == expected
 
@@ -147,6 +148,10 @@ suite "call shapes: which bodies run on their defining scope":
     ("(fn f [x] (+ x 1)) (fn top [n] (let a (f n)) (+ a a))", "top", true),
     # A call in tail position replaces the frame, as it does in a classic one.
     ("(fn f [x] (+ x 1)) (fn top [n] (f n))", "top", true),
+    # Typed, so classic calls cost more: calls of any value, and by name.
+    ("(fn top [f x : Int] (+ (f x) 1))", "top", true),
+    ("(fn f [x y] (+ x y)) (fn top [n : Int] (f n 1))", "top", true),
+    ("(fn top [n : Int] : Int (+ (later n) 1)) (fn later [x] x)", "top", true),
   ]
   const refused = [
     # Self-recursion is its own op, which keeps its activation scope.

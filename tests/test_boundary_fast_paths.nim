@@ -2,7 +2,7 @@
 ## observes, so every expected value here was taken from the runtime before
 ## the fast path existed.
 import gene/[compiler, gir, printer, types, vm]
-import std/unittest
+import std/[strutils, unittest]
 
 template fastCk(src, expected: string) =
   check run(compileSource(src), newGlobalScope()).print() == expected
@@ -139,8 +139,10 @@ suite "scalar annotations on the scopeless calling convention":
     for name in ["id_int", "add_p", "addf", "mixed", "ret_any", "ret_const"]:
       checkpoint name
       check chunk.protoNamed(name).scopelessChunk != nil
-    # A declared result the compiler cannot prove keeps its return boundary.
-    check chunk.protoNamed("ret_checked").scopelessChunk == nil
+      check not chunk.protoNamed(name).scopelessChecked
+    # The frame checks a declared result the compiler cannot prove.
+    check chunk.protoNamed("ret_checked").scopelessChunk != nil
+    check chunk.protoNamed("ret_checked").scopelessChecked
 
   test "arguments that satisfy the annotations":
     fastCk calls & """
@@ -183,6 +185,96 @@ suite "scalar annotations on the scopeless calling convention":
       (var f id_int)
       [(f 6) (try (f (quote sym)) catch TypeFault $err/.message) ([1 2 3] .map id_int)]""",
       """[6 "parameter 'a' expected Int, got Sym" [1 2 3]]"""
+
+suite "checked signatures on the scopeless calling convention":
+  # Every program runs as compiled and with its scopeless bodies removed, in a
+  # loop `fastLoop` can run and as single calls, each from the first call on.
+  const prelude = """
+    (type V ^props {^x Float ^y Float}
+      (message dot [b : V] : Float (+ (* self/x b/x) (* self/y b/y)))
+      (message scale [k : Float] : V (vec (* self/x k) (* self/y k)))
+      (message bump [d : Int] : Nil (set self/x (+ self/x 1.0)))
+      (message lie [d] : Int (set self/x (+ self/x 1.0)) self/x))
+    (type W : V)
+    (type Other ^props {^x Float ^y Float})
+    (fn vec [x : Float, y : Float] : V (V ^x x ^y y))
+    (fn first [xs : (List V)] : V xs/0)
+    (fn all [xs : (List V)] : (List V) xs)
+    (fn maybe [v : V?] : V? v)
+    (fn wrong [x] : V x)
+    (fn count [x] : Int x)
+    (fn either [x : (| Int Str)] : (| Int Str) x)
+    (fn nothing [x] : Nil x)
+    (fn zero [] : V (vec 0.0 0.0))
+    (let a (V ^x 1.0 ^y 2.0))
+    (let w (W ^x 3.0 ^y 4.0))
+    (let o (Other ^x 5.0 ^y 6.0))
+    (fn attempt [f] (try (f) catch TypeFault $err/.message))
+    """
+  const programs = [
+    "[(a .dot w) (w .dot a) (w .scale 2.0) (first [w a]) (maybe nil) (maybe a) (zero)]",
+    "[(attempt (fn [] (a .dot o))) (attempt (fn [] (a .dot nil))) (attempt (fn [] (a .dot 1))) (attempt (fn [] (a .scale 2)))]",
+    "[(wrong a) (attempt (fn [] (wrong o))) (attempt (fn [] (wrong nil))) (count 3) (attempt (fn [] (count 3.5))) (count 99999999999999999999)]",
+    "[(all [a w]) (attempt (fn [] (all [a 1]))) (attempt (fn [] (all a))) (first [a]) (attempt (fn [] (first [a 1]))) (attempt (fn [] (first []))) (attempt (fn [] (first [1])))]",
+    "[(either 1) (either \"s\") (attempt (fn [] (either 1.5))) (nothing 5) (attempt (fn [] (maybe 1)))]",
+    # In a loop, with a failure part way.
+    "(var t 0.0) (repeat i in 20 (set t (+ t (a .dot w)))) t",
+    "(fn go [items] (var n 0) (for x in items (count x) (set n (+ n 1))) n) [(go [1 2 3]) (attempt (fn [] (go [1 2 \"x\" 4])))]",
+    "(fn go [items] (var t 0.0) (for x in items (set t (+ t (a .dot x)))) t) [(go [a w a]) (attempt (fn [] (go [a w o])))]",
+    # A write is made once, though the result then fails its check.
+    "(fn go [n] (repeat i in n (a .bump i))) (go 5) (attempt (fn [] (a .lie 1))) (fn bad [] (repeat 3 (a .lie 1))) [(attempt bad) a]",
+    # A type's name that comes to mean another, and one the body shadows.
+    "(var T V) (fn f [x : T] : T x) [(f a) (do (set T Other) (attempt (fn [] (f a)))) (f o)]",
+    "(fn f [V : Int] : Int V) (fn g [x : Int] : Int (let V x) (+ V 1)) [(f 1) (g 1)]",
+    "(fn make [k] (type L ^props {^n Int}) (fn id [x : L] : L x) (id (L ^n k))) [(make 1) (make 2)]",
+    # Tail calls keep the check of each frame.
+    "(fn inner [x] x) (fn outer [x] : Int (inner x)) [(outer 1) (attempt (fn [] (outer \"a\")))]",
+    "(fn down [n : Int, acc : V] : V (if (== n 0) acc else (down (- n 1) acc))) (down 200 a)",
+    "(fn even [n : Int] : Bool (if (== n 0) true else (odd (- n 1)))) (fn odd [n : Int] : Bool (if (== n 0) false else (even (- n 1)))) [(even 100) (even 7)]",
+    # Through values, natives, and too few or many arguments.
+    "[([a w] .map wrong) (try (vec 1.0) catch Fault $err/.message) (try (vec 1.0 2.0 3.0) catch Fault $err/.message) ((fn [v : V] : Float v/x) a)]",
+    # Names defined later, by the body of a message and in calls.
+    "(type P ^props {^n Int} (message next [] : P (later self/n)) (message self_made [] : P (P ^n 0))) (fn later [n : Int] : P (P ^n (+ n 1))) [((P ^n 1) .next) ((P ^n 5) .self_made)]",
+    "(fn f [n] (missing n)) (try (f 1) catch Throwable $err/.message)",
+    "(fn f [g x y] (g x y)) (f (fn [p q] [p q]) 1 2)",
+  ]
+
+  proc outcome(source: string, scopeless: bool): string =
+    let savedBodies = scopelessBodiesEnabled
+    let savedJit = jitEnabled
+    scopelessBodiesEnabled = scopeless
+    jitEnabled = false
+    try: result = run(compileSource(source), newGlobalScope()).print()
+    except GeneError as error: result = "error: " & error.msg
+    finally:
+      scopelessBodiesEnabled = savedBodies
+      jitEnabled = savedJit
+
+  test "they agree with the classic convention":
+    for source in programs:
+      checkpoint source
+      let program = prelude & source
+      check outcome(program, scopeless = true) == outcome(program, scopeless = false)
+
+  test "which signatures are admitted":
+    let chunk = compileSource(prelude & "(fn shadowed [V : V] V) " &
+      "(fn local [x : T] (let T 1) x) (fn (generic T) [x : T] : T x) " &
+      "(fn defaulted [x : V = a] x) nil")
+    for name in ["vec", "all", "maybe", "wrong", "count", "either", "zero"]:
+      checkpoint name
+      check chunk.protoNamed(name).scopelessChecked
+      check chunk.protoNamed(name).scopelessInDefining
+    for name in ["shadowed", "local", "generic", "defaulted"]:
+      checkpoint name
+      check chunk.protoNamed(name).scopelessChunk == nil
+
+  test "a default's failed result still names its caller and conformance":
+    const source = """
+      (protocol Shape (message size [] : Int self/side))
+      (type Square ^props {^side Str}) (impl Shape for Square)
+      (try ((Square ^side "big") .Shape:size) catch TypeFault $err/.message)"""
+    check "expected Int, got Str" in outcome(source, scopeless = true)
+    check outcome(source, scopeless = true) == outcome(source, scopeless = false)
 
 suite "field writes by key id":
   const fieldPrelude = """
