@@ -2914,14 +2914,18 @@ proc analyzeKnownCall(analysis: WebAnalysis, value: Value,
     result.argumentOrder.add namedSlots[key]
   result.argumentOrder.add positionalSlots
 
-proc analyzeCallableInvocation(analysis: WebAnalysis, value: Value,
-    callee: WebExpr, bindings: var Table[string, WebBinding], loc: SourceLoc): WebExpr =
-  result = WebExpr(kind: wekCallableCall, typ: callee.typ.returnType, loc: loc,
-    children: @[callee])
-  for key, argument in value.props:
-    result.keys.add key
-    result.children.add analysis.analyzeExpr(argument, bindings)
-  result.propCount = result.keys.len
+const
+  webBitFolded = ["bit/and", "bit/or", "bit/xor"]
+  webBitUnary = ["bit/not", "bit/popcount", "bit/leading_zeros",
+                 "bit/trailing_zeros"]
+  webBitIndexed = ["bit/shl", "bit/shr", "bit/sar", "bit/rotl", "bit/rotr",
+                   "bit/test?", "bit/set", "bit/clear"]
+  webBitBuiltins = @webBitFolded & @webBitUnary & @webBitIndexed
+
+proc callArguments(value: Value,
+                   loc: SourceLoc): seq[(Value, bool)] =
+  ## A call's positional arguments, each with whether it is spread. The marker
+  ## is a suffix (`xs...`), a separate symbol, or a `(... x)` node.
   var i = 0
   while i < value.body.len:
     var argument = value.body[i]
@@ -2939,9 +2943,20 @@ proc analyzeCallableInvocation(analysis: WebAnalysis, value: Value,
         argument.symVal.endsWith("..."):
       spread = true
       argument = argument.spreadSymbolOperand
+    result.add (argument, spread)
+    inc i
+
+proc analyzeCallableInvocation(analysis: WebAnalysis, value: Value,
+    callee: WebExpr, bindings: var Table[string, WebBinding], loc: SourceLoc): WebExpr =
+  result = WebExpr(kind: wekCallableCall, typ: callee.typ.returnType, loc: loc,
+    children: @[callee])
+  for key, argument in value.props:
+    result.keys.add key
+    result.children.add analysis.analyzeExpr(argument, bindings)
+  result.propCount = result.keys.len
+  for (argument, spread) in callArguments(value, loc):
     result.patterns.add newBool(spread)
     result.children.add analysis.analyzeExpr(argument, bindings)
-    inc i
   result.children.add analysis.analyzeDatum(value, loc)
   return
 
@@ -3481,6 +3496,24 @@ proc analyzeCall(analysis: WebAnalysis, value: Value,
       of "math/clamp":
         paramTypes = @[webType(wtkF64), webType(wtkF64), webType(wtkF64)]
         returnType = webType(wtkF64)
+      # gene/bit. `Int` is `bigint`, so every operation is available; the
+      # helpers in web_bit_emit.nim keep the VM's 64-bit range.
+      of webBitFolded:
+        # Any number of arguments, and a spread List, which is how a caller
+        # combines flags it holds in a collection.
+        result = WebExpr(kind: wekBuiltin, typ: webType(wtkInt), loc: loc,
+                         text: builtin)
+        for (argument, spread) in callArguments(value, loc):
+          result.patterns.add newBool(spread)
+          result.children.add analysis.analyzeExpr(argument, bindings,
+            if spread: webType(wtkList, webType(wtkInt)) else: webType(wtkInt))
+        return
+      of webBitUnary:
+        paramTypes = @[webType(wtkInt)]
+        returnType = webType(wtkInt)
+      of webBitIndexed:
+        paramTypes = @[webType(wtkInt), webType(wtkInt)]
+        returnType = webType(if builtin == "bit/test?": wtkBool else: wtkInt)
       # Numeric conversions are idempotent, as on the VM. A length can be
       # converted without the caller needing to know its host representation.
       of "to_int":
@@ -6803,6 +6836,13 @@ proc emitExpr(emitter: var WebEmitter, expr: WebExpr): string =
         arguments[2] & ")"
     of "buffer": "new " & jsTypedArrayName(expr.keys[0]) & "(" &
       "$gene_buffer_length(" & arguments[0] & "))"
+    of webBitFolded:
+      for i, spread in expr.patterns:
+        if spread.boolVal: arguments[i] = "..." & arguments[i]
+      "$gene_bit_" & expr.text[4 .. ^1] & "(" & arguments.join(", ") & ")"
+    of webBitUnary, webBitIndexed:
+      "$gene_bit_" & expr.text[4 .. ^1].strip(chars = {'?'}) & "(" &
+        arguments.join(", ") & ")"
     of "to_int": "$gene_to_int(" & arguments[0] & ")"
     of "to_str": "$gene_to_str(" & arguments.join(", ") & ")"
     # Widening needs no guard: `Number` on a bigint is exact below 2^53 and the
@@ -9745,6 +9785,8 @@ proc emitModule(module: WebModule, typescript: bool,
       "if (t >= 9223372036854775808 || t < -9223372036854775808) " &
       "throw new $gene_runtime_range_error(\"to_int is out of Int range: \" + x); " &
       "return BigInt(t); }")
+  if moduleUsesBuiltin(module, webBitBuiltins):
+    include web_bit_emit
   if moduleUsesBuiltin(module, ["math/clamp"]):
     let clampParams = if typescript: "x: number, lo: number, hi: number"
                       else: "x, lo, hi"

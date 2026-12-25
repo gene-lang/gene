@@ -7115,6 +7115,398 @@
       "profile": {
         "status": "eligible"
       }
+    },
+    {
+      "id": "bit.combine",
+      "source": "[($bit/and 12 10) ($bit/or 1 2 4) ($bit/xor 1 2 4 1) ($bit/and) ($bit/or) ($bit/xor) ($bit/or 5) ($bit/and -1 255) ($bit/not 0) ($bit/not -1)]",
+      "web_source": "(mod bit_combine ^profile web) (fn run [] : (List Int) [($bit/and 12 10) ($bit/or 1 2 4) ($bit/xor 1 2 4 1) ($bit/and) ($bit/or) ($bit/xor) ($bit/or 5) ($bit/and -1 255) ($bit/not 0) ($bit/not -1)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "8"
+          },
+          {
+            "kind": "int",
+            "value": "7"
+          },
+          {
+            "kind": "int",
+            "value": "6"
+          },
+          {
+            "kind": "int",
+            "value": "-1"
+          },
+          {
+            "kind": "int",
+            "value": "0"
+          },
+          {
+            "kind": "int",
+            "value": "0"
+          },
+          {
+            "kind": "int",
+            "value": "5"
+          },
+          {
+            "kind": "int",
+            "value": "255"
+          },
+          {
+            "kind": "int",
+            "value": "-1"
+          },
+          {
+            "kind": "int",
+            "value": "0"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.spread_flags",
+      "source": "(fn flags [items : (List Int)] : Int ($bit/or 16 items...)) [(flags [1 4 8]) (flags [])]",
+      "web_source": "(mod bit_spread_flags ^profile web) (fn flags [items : (List Int)] : Int ($bit/or 16 items...)) (fn run [] : (List Int) [(flags [1 4 8]) (flags [])])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "29"
+          },
+          {
+            "kind": "int",
+            "value": "16"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.shifts",
+      "source": "[($bit/shl 1 8) ($bit/shl 1 63) ($bit/shl 3 63) ($bit/shr -1 56) ($bit/shr -8 1) ($bit/shr -1 0) ($bit/sar -8 1) ($bit/sar -7 1) ($bit/sar -1 63)]",
+      "web_source": "(mod bit_shifts ^profile web) (fn run [] : (List Int) [($bit/shl 1 8) ($bit/shl 1 63) ($bit/shl 3 63) ($bit/shr -1 56) ($bit/shr -8 1) ($bit/shr -1 0) ($bit/sar -8 1) ($bit/sar -7 1) ($bit/sar -1 63)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "256"
+          },
+          {
+            "kind": "int",
+            "value": "-9223372036854775808"
+          },
+          {
+            "kind": "int",
+            "value": "-9223372036854775808"
+          },
+          {
+            "kind": "int",
+            "value": "255"
+          },
+          {
+            "kind": "int",
+            "value": "9223372036854775804"
+          },
+          {
+            "kind": "int",
+            "value": "-1"
+          },
+          {
+            "kind": "int",
+            "value": "-4"
+          },
+          {
+            "kind": "int",
+            "value": "-4"
+          },
+          {
+            "kind": "int",
+            "value": "-1"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.rotations",
+      "source": "[($bit/rotl 1 63) ($bit/rotl -9223372036854775808 1) ($bit/rotl -2 1) ($bit/rotl -5 0) ($bit/rotr 1 1) ($bit/rotr 256 8) ($bit/rotr -5 0) ($bit/rotr ($bit/rotl -123456789 17) 17)]",
+      "web_source": "(mod bit_rotations ^profile web) (fn run [] : (List Int) [($bit/rotl 1 63) ($bit/rotl -9223372036854775808 1) ($bit/rotl -2 1) ($bit/rotl -5 0) ($bit/rotr 1 1) ($bit/rotr 256 8) ($bit/rotr -5 0) ($bit/rotr ($bit/rotl -123456789 17) 17)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "-9223372036854775808"
+          },
+          {
+            "kind": "int",
+            "value": "1"
+          },
+          {
+            "kind": "int",
+            "value": "-3"
+          },
+          {
+            "kind": "int",
+            "value": "-5"
+          },
+          {
+            "kind": "int",
+            "value": "-9223372036854775808"
+          },
+          {
+            "kind": "int",
+            "value": "1"
+          },
+          {
+            "kind": "int",
+            "value": "-5"
+          },
+          {
+            "kind": "int",
+            "value": "-123456789"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.counts",
+      "source": "[($bit/popcount 0) ($bit/popcount 7) ($bit/popcount -1) ($bit/leading_zeros 0) ($bit/leading_zeros 1) ($bit/leading_zeros 4294967296) ($bit/leading_zeros -1) ($bit/trailing_zeros 0) ($bit/trailing_zeros 8) ($bit/trailing_zeros 2147483648) ($bit/trailing_zeros 4294967296) ($bit/trailing_zeros -9223372036854775808)]",
+      "web_source": "(mod bit_counts ^profile web) (fn run [] : (List Int) [($bit/popcount 0) ($bit/popcount 7) ($bit/popcount -1) ($bit/leading_zeros 0) ($bit/leading_zeros 1) ($bit/leading_zeros 4294967296) ($bit/leading_zeros -1) ($bit/trailing_zeros 0) ($bit/trailing_zeros 8) ($bit/trailing_zeros 2147483648) ($bit/trailing_zeros 4294967296) ($bit/trailing_zeros -9223372036854775808)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "0"
+          },
+          {
+            "kind": "int",
+            "value": "3"
+          },
+          {
+            "kind": "int",
+            "value": "64"
+          },
+          {
+            "kind": "int",
+            "value": "64"
+          },
+          {
+            "kind": "int",
+            "value": "63"
+          },
+          {
+            "kind": "int",
+            "value": "31"
+          },
+          {
+            "kind": "int",
+            "value": "0"
+          },
+          {
+            "kind": "int",
+            "value": "64"
+          },
+          {
+            "kind": "int",
+            "value": "3"
+          },
+          {
+            "kind": "int",
+            "value": "31"
+          },
+          {
+            "kind": "int",
+            "value": "32"
+          },
+          {
+            "kind": "int",
+            "value": "63"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.single_bits",
+      "source": "[($bit/set 5 1) ($bit/set 0 63) ($bit/clear 7 1) ($bit/clear -1 63) ($bit/clear -1 0)]",
+      "web_source": "(mod bit_single_bits ^profile web) (fn run [] : (List Int) [($bit/set 5 1) ($bit/set 0 63) ($bit/clear 7 1) ($bit/clear -1 63) ($bit/clear -1 0)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "int",
+            "value": "7"
+          },
+          {
+            "kind": "int",
+            "value": "-9223372036854775808"
+          },
+          {
+            "kind": "int",
+            "value": "5"
+          },
+          {
+            "kind": "int",
+            "value": "9223372036854775807"
+          },
+          {
+            "kind": "int",
+            "value": "-2"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.test",
+      "source": "[($bit/test? 5 2) ($bit/test? 5 1) ($bit/test? -1 63) ($bit/test? 1 63)]",
+      "web_source": "(mod bit_test ^profile web) (fn run [] : (List Bool) [($bit/test? 5 2) ($bit/test? 5 1) ($bit/test? -1 63) ($bit/test? 1 63)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": false
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": false
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.wide_int_is_a_type_fault",
+      "source": "[(try (== ($bit/and 9223372036854775808 1) 0) catch TypeFault true) (try (== ($bit/or 1 -9223372036854775809) 0) catch TypeFault true) (try (== ($bit/not 9223372036854775808) 0) catch TypeFault true) (try (== ($bit/shl 9223372036854775808 1) 0) catch TypeFault true) (try (== ($bit/shl 1 9223372036854775808) 0) catch TypeFault true) (try (== ($bit/popcount 18446744073709551616) 0) catch TypeFault true)]",
+      "web_source": "(mod bit_wide_int_is_a_type_fault ^profile web) (fn run [] : (List Bool) [(try (== ($bit/and 9223372036854775808 1) 0) catch TypeFault true) (try (== ($bit/or 1 -9223372036854775809) 0) catch TypeFault true) (try (== ($bit/not 9223372036854775808) 0) catch TypeFault true) (try (== ($bit/shl 9223372036854775808 1) 0) catch TypeFault true) (try (== ($bit/shl 1 9223372036854775808) 0) catch TypeFault true) (try (== ($bit/popcount 18446744073709551616) 0) catch TypeFault true)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          },
+          {
+            "kind": "bool",
+            "value": true
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.count_out_of_range",
+      "source": "[(try ($to_str ($bit/shl 1 64)) catch RuntimeFault $err/.message) (try ($to_str ($bit/rotr 1 -1)) catch RuntimeFault $err/.message) (try ($to_str ($bit/set 0 64)) catch RuntimeFault $err/.message)]",
+      "web_source": "(mod bit_count_out_of_range ^profile web) (fn run [] : (List Str) [(try ($to_str ($bit/shl 1 64)) catch RuntimeFault $err/.message) (try ($to_str ($bit/rotr 1 -1)) catch RuntimeFault $err/.message) (try ($to_str ($bit/set 0 64)) catch RuntimeFault $err/.message)])",
+      "web_export": "run",
+      "expected_value": {
+        "kind": "list",
+        "items": [
+          {
+            "kind": "str",
+            "value": "bit/shl shift count must be in 0..63, got 64"
+          },
+          {
+            "kind": "str",
+            "value": "bit/rotr rotate count must be in 0..63, got -1"
+          },
+          {
+            "kind": "str",
+            "value": "bit/set bit index must be in 0..63, got 64"
+          }
+        ]
+      },
+      "expected_error": null,
+      "expected_stdout": "",
+      "profile": {
+        "status": "eligible"
+      }
+    },
+    {
+      "id": "bit.arity",
+      "source": "($bit/shl 1)",
+      "web_source": "(mod bit_arity ^profile web) (fn run [] : Int ($bit/shl 1))",
+      "expected_error": "bit/shl expects 2 arguments, got 1",
+      "expected_stdout": "",
+      "profile": {
+        "status": "rejected",
+        "reason": "a shift takes a value and a count",
+        "diagnostic": "web bit/shl expects 2 argument(s)"
+      }
     }
   ]
 }

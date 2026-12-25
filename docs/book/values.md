@@ -122,6 +122,7 @@ There are two right shifts. `shr` fills with zeros, and `sar` keeps the sign:
 - `test?`, `set`, and `clear` work on one bit, numbered from 0 at the least
   significant end: `($bit/set 5 1)` is `7`.
 - Shift counts and bit numbers must be in 0..63.
+- The web profile has the same functions, with the same 64-bit results.
 
 Import the functions to shorten the calls. Give `not` and `set` another name,
 because the plain names already mean something else:

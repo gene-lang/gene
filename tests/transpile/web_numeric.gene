@@ -28,3 +28,13 @@
 
 (fn eval [value : Int] : Int
   value)
+
+(fn bit_mix [x : Int n : Int flags : (List Int)] : (List Int)
+  [($bit/and x n) ($bit/or n flags...) ($bit/xor x n) ($bit/not x)
+   ($bit/shl x n) ($bit/shr x n) ($bit/sar x n)
+   ($bit/rotl x n) ($bit/rotr x n)
+   ($bit/popcount x) ($bit/leading_zeros x) ($bit/trailing_zeros x)
+   ($bit/set x n) ($bit/clear x n)])
+
+(fn bit_on? [x : Int n : Int] : Bool
+  ($bit/test? x n))
