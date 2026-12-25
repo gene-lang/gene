@@ -81,5 +81,5 @@
         (with_session_gate service/runtime/sessions ($to_str "round/" data/session)
           (fn [] (resolve_claim service/runtime/services/values/channel_queues data/session data/revision
             data/batch data/decision data/reason)))
-      when _ (return nil)))
+      else (return nil)))
   {^status 200 ^body body})

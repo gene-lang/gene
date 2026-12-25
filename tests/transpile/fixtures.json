@@ -1325,8 +1325,8 @@
     },
     {
       "id": "macro.residual_pin",
-      "source": "(macro is_same [x y] `(do (let a %x) (match %y when %(quote (unquote a)) true when _ false))) [(is_same 1 1) (is_same 1 2)]",
-      "web_source": "(mod macro_residual_pin ^profile web) (macro is_same [x y] `(do (let a %x) (match %y when %(quote (unquote a)) true when _ false))) (fn run [] : (List Bool) [(is_same 1 1) (is_same 1 2)])",
+      "source": "(macro is_same [x y] `(do (let a %x) (match %y when %(quote (unquote a)) true else false))) [(is_same 1 1) (is_same 1 2)]",
+      "web_source": "(mod macro_residual_pin ^profile web) (macro is_same [x y] `(do (let a %x) (match %y when %(quote (unquote a)) true else false))) (fn run [] : (List Bool) [(is_same 1 1) (is_same 1 2)])",
       "web_export": "run",
       "expected_value": {
         "kind": "list",

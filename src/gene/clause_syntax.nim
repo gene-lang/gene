@@ -228,6 +228,8 @@ proc splitMatchArms(node: Value): MatchSplit =
     if item.isClauseMarker(["when"]):
       if i + 1 >= body.len:
         return failMatch("when requires a pattern")
+      if body[i + 1].isSymbolNamed("_"):
+        return failMatch("when _ is not allowed; use (match x ... else ...)")
       var arm = ClauseArm(kind: cakWhen, header: body[i + 1])
       i += 2
       while i < body.len and not body[i].isClauseMarker(["when", "else"]):

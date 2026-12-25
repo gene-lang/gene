@@ -923,7 +923,8 @@ suite "spec — macros from design":
       "((fn [] (let x 7) x))", "(if true (let x 7) x else 0)",
       "(do (var total 0) (loop (let x 7) (set total x) (break)) total)",
       "(do (var total 0) (for i in [1] (let x 7) (set total x)) total)",
-      "(scope (let x 7) x)", "(match 0 when _ (let x 7) x)",
+      "(scope (let x 7) x)", "(match 0 when 0 (let x 7) x else 0)",
+      "(match 0 else (let x 7) x)",
       "(try (let x 7) x catch Error 99)"
     ]:
       checkpoint templateBody
@@ -943,7 +944,7 @@ suite "spec — macros from design":
       "(macro pick [k] `(do (let key %k) (path data %(quote (unquote key))))) " &
       "(pick \"a\")", "1")
     check_eval("(macro is_same [x y] `(do (let a %x) " &
-      "(match %y when %(quote (unquote a)) true when _ false))) " &
+      "(match %y when %(quote (unquote a)) true else false))) " &
       "[(is_same 1 1) (is_same 1 2)]", "[true false]")
     check_eval("(macro identity [x] x) (let key \"a\") (let data {^a 1}) " &
       "(identity data/%key)", "1")
@@ -951,10 +952,10 @@ suite "spec — macros from design":
       "(macro pick [k] `(do (let key %k) data/%key)) (pick \"a\")",
       "undefined symbol: key")
     check_compile_error("(macro is_same [x y] " &
-      "`(do (let a %x) (match %y when %a true when _ false))) (is_same 1 2)",
+      "`(do (let a %x) (match %y when %a true else false))) (is_same 1 2)",
       "undefined symbol: a")
     check_compile_error("(let a 1) (macro is_same [x] " &
-      "`(match %x when %%a true when _ false)) (is_same 2)",
+      "`(match %x when %%a true else false)) (is_same 2)",
       "undefined symbol: unquote")
 
   test "macro splices use ordinary quasiquote node anatomy":

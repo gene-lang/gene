@@ -2187,8 +2187,8 @@ suite "vm — quasiquote templates":
     ck "(let x 5) `#{^items #[%x]}", "#{^items #[5]}"
     ck "(let x 5) `[1 `[2 %x] %x]",
        "[1 (quasiquote [2 (unquote x)]) 5]"
-    ck "(let a 1) (match [1 2] when [%a b] b when _ \"no\")", "2"
-    ck "(let a 3) (match [1 2] when [%a b] b when _ \"no\")", "\"no\""
+    ck "(let a 1) (match [1 2] when [%a b] b else \"no\")", "2"
+    ck "(let a 3) (match [1 2] when [%a b] b else \"no\")", "\"no\""
 
   test "nested quasiquote preserves inner splice depth":
     ck "(var xs [1 2]) `(outer `(inner %xs...))",
@@ -2656,7 +2656,7 @@ suite "vm — macros":
     ck "(macro lam [p body] `(fn [%p] %body)) ((lam n (* n 2)) 4)", "8"
     ck "(macro is_same [x y] " &
        "`(do (let a %x) (match %y " &
-       "when %(quote (unquote a)) true when _ false))) " &
+       "when %(quote (unquote a)) true else false))) " &
        "(is_same 1 2)", "false"
     ck "(macro make_adder [n] " &
        "`(do (macro add_n [x] `(+ %x %%n)) (add_n 2))) " &

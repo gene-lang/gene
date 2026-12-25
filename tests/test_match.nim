@@ -19,15 +19,27 @@ suite "match — scalars and selection":
     ck "(match 1 ^!exhaustive when 1 \"one\")", "\"one\""
     ck "(match ^!exhaustive 1 when 1 \"one\")", "\"one\""
     expect GeneError:
-      discard compileSource("(match 1 ^exhaustive 1 when _ 1)")
+      discard compileSource("(match 1 ^exhaustive 1 else 1)")
     expect GeneError:
-      discard compileSource("(match 1 ^^unknown when _ 1)")
+      discard compileSource("(match 1 ^^unknown else 1)")
     expect GeneError:
-      discard compileSource("(match 1 else 1 when _ 2)")
+      discard compileSource("(match 1 else 1 when 2 2)")
   test "bare name binds the whole value":
     ck "(match 7 when x (* x x))", "49"
-  test "wildcard matches anything":
-    ck "(match 42 when _ \"yes\")", "\"yes\""
+  test "when _ is rejected in favor of else":
+    for src in [
+      "(match 42 when _ \"yes\")",
+      "(match 2 when 1 \"one\" when _ \"other\")",
+      "(macro emit_match [pat] `(match 42 when %pat \"yes\")) (emit_match _)"
+    ]:
+      try:
+        discard compileSource(src)
+        fail()
+      except GeneError as e:
+        check "when _" in e.msg
+        check "(match x ... else ...)" in e.msg
+    ck "(match 42 else \"yes\")", "\"yes\""
+    ck "(match [1 2] when [1 _] \"yes\" else \"no\")", "\"yes\""
   test "%name compares to a lexical value":
     ck "(var k 3) (match 3 when %k \"hit\" else \"miss\")", "\"hit\""
     ck "(var k 3) (match 4 when %k \"hit\" else \"miss\")", "\"miss\""

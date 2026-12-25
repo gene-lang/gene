@@ -1466,3 +1466,17 @@ suite "web match enum exhaustiveness":
       except WebProfileError as e:
         msg = e.msg
       check expected in msg
+
+  test "web match rejects when _ in favor of else":
+    for source in [
+      "(fn f [x : Int] : Int (match x when _ 1))",
+      "(fn f [x : Int] : Int (match x when 1 10 when _ 20))"
+    ]:
+      var msg = ""
+      try:
+        discard analyzeWebModule("(mod bad_wild ^profile web) " & source, "bad_wild.gene")
+        fail()
+      except WebProfileError as e:
+        msg = e.msg
+      check "when _" in msg
+      check "(match x ... else ...)" in msg
