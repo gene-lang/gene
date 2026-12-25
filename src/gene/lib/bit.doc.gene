@@ -1,0 +1,106 @@
+(mod bit)
+
+(fn and [values...] : Int
+  ^errors []
+  @doc "Returns the bits set in every argument. With no arguments it is `-1`, all bits set. Example: `($bit/and 12 10)` is `8`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/and"
+  nil)
+
+(fn clear [n : Int, index : Int] : Int
+  ^errors []
+  @doc "Returns `n` with the bit at `index` set to 0. Bit 0 is the least significant, and an `index` outside 0..63 is a fault. Example: `($bit/clear 7 1)` is `5`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/clear"
+  nil)
+
+(fn leading_zeros [n : Int] : Int
+  ^errors []
+  @doc "Returns the number of zero bits above the highest set bit of `n`, counted in 64 bits: `64` for 0 and `0` for a negative `n`. Example: `($bit/leading_zeros 1)` is `63`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/leading_zeros"
+  nil)
+
+(fn not [n : Int] : Int
+  ^errors []
+  @doc "Returns `n` with all 64 bits inverted, which is `(- -1 n)`. Example: `($bit/not 0)` is `-1`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/not"
+  nil)
+
+(fn or [values...] : Int
+  ^errors []
+  @doc "Returns the bits set in any argument. With no arguments it is `0`, so `($bit/or flags...)` combines a List of flags, empty or not. Example: `($bit/or 1 2 4)` is `7`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/or"
+  nil)
+
+(fn popcount [n : Int] : Int
+  ^errors []
+  @doc "Returns the number of set bits in `n`, counted in 64 bits. Example: `($bit/popcount 7)` is `3` and `($bit/popcount -1)` is `64`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/popcount"
+  nil)
+
+(fn rotl [n : Int, count : Int] : Int
+  ^errors []
+  @doc "Returns the 64 bits of `n` rotated left by `count`: bits that leave the high end return at the low end. A `count` outside 0..63 is a fault. Example: `($bit/rotl ($bit/shl 1 63) 1)` is `1`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/rotl"
+  nil)
+
+(fn rotr [n : Int, count : Int] : Int
+  ^errors []
+  @doc "Returns the 64 bits of `n` rotated right by `count`: bits that leave the low end return at the high end. A `count` outside 0..63 is a fault. Example: `($bit/rotr 256 8)` is `1`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/rotr"
+  nil)
+
+(fn sar [n : Int, count : Int] : Int
+  ^errors []
+  @doc "Returns `n` shifted right by `count` bits, copying the sign bit into the high end, so a negative `n` stays negative. It rounds down: `($bit/sar -7 1)` is `-4`. A `count` outside 0..63 is a fault. Use `$bit/shr` to fill with zeros. Example: `($bit/sar -8 1)` is `-4`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/sar"
+  nil)
+
+(fn set [n : Int, index : Int] : Int
+  ^errors []
+  @doc "Returns `n` with the bit at `index` set to 1. Bit 0 is the least significant, and an `index` outside 0..63 is a fault. Example: `($bit/set 5 1)` is `7`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/set"
+  nil)
+
+(fn shl [n : Int, count : Int] : Int
+  ^errors []
+  @doc "Returns `n` shifted left by `count` bits. The result is 64 bits wide: bits moved past bit 63 are dropped, and `($bit/shl 1 63)` is negative. A `count` outside 0..63 is a fault. Example: `($bit/shl 1 8)` is `256`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/shl"
+  nil)
+
+(fn shr [n : Int, count : Int] : Int
+  ^errors []
+  @doc "Returns `n` shifted right by `count` bits, filling the high end with zeros, so a negative `n` gives a non-negative result unless `count` is 0. A `count` outside 0..63 is a fault. Use `$bit/sar` to keep the sign. Example: `($bit/shr -1 56)` is `255`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/shr"
+  nil)
+
+(fn test? [n : Int, index : Int] : Bool
+  ^errors []
+  @doc "Returns whether the bit at `index` of `n` is 1. Bit 0 is the least significant, and an `index` outside 0..63 is a fault. Example: `($bit/test? 5 2)` is `true`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/test?"
+  nil)
+
+(fn trailing_zeros [n : Int] : Int
+  ^errors []
+  @doc "Returns the number of zero bits below the lowest set bit of `n`: `64` for 0. Example: `($bit/trailing_zeros 8)` is `3`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/trailing_zeros"
+  nil)
+
+(fn xor [values...] : Int
+  ^errors []
+  @doc "Returns the bits set in an odd number of the arguments. With no arguments it is `0`. Example: `($bit/xor 12 10)` is `6`."
+  @see ["book/values/bitwise_operations"]
+  @for "gene/bit/xor"
+  nil)

@@ -26,7 +26,7 @@
 # 187	src/gene/native_managed.nim
 # 29	src/gene/path_eval.nim
 # 13	src/gene/path_write.nim
-# 270	src/gene/stdlib.nim
+# 267	src/gene/stdlib.nim
 # 19	src/gene/testing.nim
 # 2	src/gene/type_contracts.nim
 # 64	src/gene/types.nim
@@ -928,6 +928,7 @@ src/gene/path_write.nim	set path segment must be a name, an Int, a List, a Range
 src/gene/stdlib.nim	<expr if ctx.message.len > 0: ctx.message>
 src/gene/stdlib.nim	<expr label & " expects a web_module or web/load asset")>
 src/gene/stdlib.nim	<expr message & ": " & path)>
+src/gene/stdlib.nim	<expr name & " " & what & " must be in 0..63, got " & $n)>
 src/gene/stdlib.nim	<expr name & " ^radix must be an Int in 2..36, got " & value.print>
 src/gene/stdlib.nim	<expr name & " accepts only ^radix as a named argument, got ^" & k>
 src/gene/stdlib.nim	<expr name & " cannot emit LogLevel/off")>
@@ -943,7 +944,6 @@ src/gene/stdlib.nim	<expr name & " expects a number, got " & $v.kind)>
 src/gene/stdlib.nim	<expr name & " expects a repl/Session")>
 src/gene/stdlib.nim	<expr name & " expects an FsWatcher")>
 src/gene/stdlib.nim	<expr name & " expects an Int, got " & $args[0].kind)>
-src/gene/stdlib.nim	<expr name & " expects an Int, got " & $v.kind)>
 src/gene/stdlib.nim	<expr name & " expects one value")>
 src/gene/stdlib.nim	<expr name & " expects one value")>
 src/gene/stdlib.nim	<expr name & " fill must be a one-character Str, got " & $fill.run>
@@ -956,7 +956,6 @@ src/gene/stdlib.nim	<expr name & " received an invalid FsWatcher")>
 src/gene/stdlib.nim	<expr name & " received an invalid repl/Session")>
 src/gene/stdlib.nim	<expr name & " requires a scheduler scope")>
 src/gene/stdlib.nim	<expr name & " result is out of range")>
-src/gene/stdlib.nim	<expr name & " shift count must be in 0..63")>
 src/gene/stdlib.nim	<expr name & " value out of range " & $lo & ".." & $hi & ": " & $v>
 src/gene/stdlib.nim	<expr name & " watcher belongs to another application")>
 src/gene/stdlib.nim	<expr name & " watcher is owned by another lane")>
@@ -993,8 +992,6 @@ src/gene/stdlib.nim	Store/put expects (store, key, value)
 src/gene/stdlib.nim	aot/load expects one Str path
 src/gene/stdlib.nim	base64/encode expects Bytes or a Str
 src/gene/stdlib.nim	binary/unpack_le expects a numeric type and Bytes
-src/gene/stdlib.nim	bit/shl expects 2 arguments
-src/gene/stdlib.nim	bit/shr expects 2 arguments
 src/gene/stdlib.nim	bytes/concat expects a List of Bytes
 src/gene/stdlib.nim	bytes/from_list element acc of range 0..255: 
 src/gene/stdlib.nim	bytes/from_list expects Int elements, got 

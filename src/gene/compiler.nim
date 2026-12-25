@@ -10968,7 +10968,7 @@ proc compileNode(c: var Compiler, node: Value, allowModDecl: bool,
         name & " is a special form, but a binding named " & name &
         " is in scope; a call (" & name &
         " ...) would not call it. Rename the binding or import it under an " &
-        "alias such as [" & name & " : other_name]")
+        "alias such as [" & name & ":other_name]")
   if node.props.hasKey("private"):
     if h.kind != vkSymbol or h.symVal notin
         ["var", "let", "const", "fn", "asm", "macro", "type", "alias", "enum",

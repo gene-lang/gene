@@ -5340,7 +5340,54 @@ suite "spec — gene/bit and gene/binary from design (§7.9)":
   test "shift counts outside 0..63 are rejected":
     check_runtime_error("($bit/shl 1 64)", "0..63")
     check_runtime_error("($bit/shr 1 -1)", "0..63")
-    check_runtime_error("($bit/and 1 1.5)", "expects an Int")
+    check_runtime_error("($bit/sar 1 64)", "0..63")
+    check_runtime_error("($bit/rotl 1 64)", "0..63")
+    check_runtime_error("($bit/set 0 64)", "0..63")
+    check_runtime_error("($bit/shl 1)", "expects 2 arguments, got 1")
+  test "and, or, and xor take any number of arguments":
+    check_eval("[($bit/or 1 2 4) ($bit/and 15 7 3) ($bit/xor 1 2 4 1)]",
+               "[7 3 6]")
+    check_eval("[($bit/and) ($bit/or) ($bit/xor)]", "[-1 0 0]")
+    check_eval("[($bit/and 5) ($bit/or 5) ($bit/xor 5)]", "[5 5 5]")
+    check_eval("(var flags [1 4 8]) ($bit/or flags...)", "13")
+  test "a non-Int or an Int outside 64 bits is a TypeFault":
+    # Reading a big Int as int64 used to end the process.
+    check_runtime_error("($bit/and 1 1.5)", "expected a 64-bit Int")
+    for call in ["($bit/and 9223372036854775808 1)",
+                 "($bit/or 1 2 -9223372036854775809)",
+                 "($bit/not 9223372036854775808)",
+                 "($bit/shl 9223372036854775808 1)",
+                 "($bit/shl 1 9223372036854775808)",
+                 "($bit/popcount 9223372036854775808)"]:
+      check_runtime_error(call, "outside the signed 64-bit range")
+      check_eval("(try " & call & " catch TypeFault $err/expected)",
+                 "\"a 64-bit Int\"")
+  test "shl drops the bits it moves past bit 63":
+    check_eval("[($bit/shl 1 63) ($bit/shl 3 63) ($bit/shl 5 0)]",
+               "[-9223372036854775808 -9223372036854775808 5]")
+  test "sar keeps the sign and shr does not":
+    check_eval("[($bit/sar -8 1) ($bit/sar -1 63) ($bit/sar 8 1) ($bit/sar -7 1)]",
+               "[-4 -1 4 -4]")
+    check_eval("($bit/shr -8 1)", "9223372036854775804")
+  test "rotations wrap around 64 bits":
+    check_eval("[($bit/rotl 1 63) ($bit/rotl -9223372036854775808 1) " &
+               "($bit/rotr 1 1) ($bit/rotl 5 0) ($bit/rotr 5 0)]",
+               "[-9223372036854775808 1 -9223372036854775808 5 5]")
+    check_eval("($bit/rotr ($bit/rotl 123456789 17) 17)", "123456789")
+  test "bit counts cover zero and negative values":
+    check_eval("[($bit/popcount 0) ($bit/popcount 7) ($bit/popcount -1)]",
+               "[0 3 64]")
+    check_eval("[($bit/leading_zeros 0) ($bit/leading_zeros 1) " &
+               "($bit/leading_zeros -1)]", "[64 63 0]")
+    check_eval("[($bit/trailing_zeros 0) ($bit/trailing_zeros 8) " &
+               "($bit/trailing_zeros -9223372036854775808)]", "[64 3 63]")
+  test "single bits can be tested, set, and cleared":
+    check_eval("[($bit/test? 5 2) ($bit/test? 5 1) ($bit/test? -1 63)]",
+               "[true false true]")
+    check_eval("[($bit/set 5 1) ($bit/set 5 0) ($bit/set 0 63)]",
+               "[7 5 -9223372036854775808]")
+    check_eval("[($bit/clear 7 1) ($bit/clear 5 1) ($bit/clear -1 63)]",
+               "[5 5 9223372036854775807]")
   test "Bytes round-trip through a List of Int":
     check_eval("($binary/from_list [137 80 78 71])", "#B16#89504e47")
     check_eval("($binary/to_list ($binary/from_list [1 2 255]))", "[1 2 255]")
@@ -7304,6 +7351,9 @@ suite "spec — binding forms from design §12.1":
                         "mod is a special form, but a binding named mod is in scope")
     check_compile_error("(fn f [loop] (loop (break)))",
                         "loop is a special form")
+    # The suggested alias is the spelling the import reader accepts.
+    check_compile_error("(import $bit/[set]) (set 5 1)", "[set:other_name]")
+    check_eval("(import $bit/[set:bit_set]) (bit_set 5 1)", "7")
     check_compile_error("(fn outer [loop] (fn inner [] (loop (break))))",
                         "loop is a special form")
     check_compile_error("(import loop ^from \"./unused.gene\") (loop)",

@@ -2,6 +2,8 @@
 
 import std/[algorithm, atomics, base64, dynlib, hashes, json, locks, math, monotimes, net, os,
             options, osproc, sets, strtabs, strutils, tables, times, unicode]
+from std/bitops import countLeadingZeroBits, countSetBits, countTrailingZeroBits,
+                       rotateLeftBits, rotateRightBits
 import ./[compiler, diagnostics, digest, equality, execution_limits, gir, keyindex, package, printer, reader, types,
           type_contracts]
 import ./[callable_reflection, embedded_source, error_analysis, gir_codec,

@@ -316,57 +316,103 @@ proc fsTryLock(path: string, token: var string): int =
 # format needs; without them CRC32 and Adler-32 cannot be written in Gene at
 # all, which is what kept every binary encoder in the host language.
 #
-# Operands are the I64 fast path, not the arbitrary-precision range: a bit
-# operation on a value wider than 64 bits has no single obvious meaning (two's
-# complement of what width?), so it is rejected rather than silently truncated.
+# Operands and results are 64-bit two's complement, not arbitrary precision: a
+# bit operation on a wider value has no single obvious meaning (two's
+# complement of what width?), so it is a TypeFault rather than silently
+# truncated. `shl` drops the bits it moves past bit 63.
 
 proc requireBitInt(name: string, v: Value): int64 =
-  if v.kind != vkInt:
-    raise newException(GeneError, name & " expects an Int, got " & $v.kind)
-  v.intVal
+  # `intVal` on an Int outside int64 ends the process; `tryIntVal` reports it.
+  if not tryIntVal(v, result):
+    raiseTypeError(name, "a 64-bit Int", v, nil,
+                   if v.kind == vkInt: "the Int is outside the signed 64-bit range"
+                   else: "")
 
-proc requireBitTwo(name: string, args: openArray[Value]): (int64, int64) =
+proc requireBitIndex(name, what: string, v: Value): int =
+  let n = requireBitInt(name, v)
+  if n < 0 or n > 63:
+    raise newException(GeneError, name & " " & what & " must be in 0..63, got " & $n)
+  int(n)
+
+proc requireBitTwo(name, what: string, args: openArray[Value]): (int64, int) =
+  ## A value and a shift count or bit index.
   if args.len != 2:
     raise newException(GeneError,
       name & " expects 2 arguments, got " & $args.len)
-  (requireBitInt(name, args[0]), requireBitInt(name, args[1]))
+  (requireBitInt(name, args[0]), requireBitIndex(name, what, args[1]))
 
-proc requireShift(name: string, v: Value): int64 =
-  let n = requireBitInt(name, v)
-  if n < 0 or n > 63:
-    raise newException(GeneError, name & " shift count must be in 0..63")
-  n
+# `and`, `or`, and `xor` fold any number of arguments from the operation's
+# identity, so spreading a possibly empty list of flags needs no special case.
 
 proc biBitAnd(args: openArray[Value]): Value {.nimcall.} =
-  let (a, b) = requireBitTwo("bit/and", args)
-  newInt(a and b)
+  var acc = -1'i64
+  for arg in args: acc = acc and requireBitInt("bit/and", arg)
+  newInt(acc)
 
 proc biBitOr(args: openArray[Value]): Value {.nimcall.} =
-  let (a, b) = requireBitTwo("bit/or", args)
-  newInt(a or b)
+  var acc = 0'i64
+  for arg in args: acc = acc or requireBitInt("bit/or", arg)
+  newInt(acc)
 
 proc biBitXor(args: openArray[Value]): Value {.nimcall.} =
-  let (a, b) = requireBitTwo("bit/xor", args)
-  newInt(a xor b)
+  var acc = 0'i64
+  for arg in args: acc = acc xor requireBitInt("bit/xor", arg)
+  newInt(acc)
 
 proc biBitNot(args: openArray[Value]): Value {.nimcall.} =
   requireOne("bit/not", args)
   newInt(not requireBitInt("bit/not", args[0]))
 
 proc biBitShl(args: openArray[Value]): Value {.nimcall.} =
-  if args.len != 2:
-    raise newException(GeneError, "bit/shl expects 2 arguments")
-  let v = requireBitInt("bit/shl", args[0])
-  newInt(v shl requireShift("bit/shl", args[1]))
+  let (v, n) = requireBitTwo("bit/shl", "shift count", args)
+  newInt(v shl n)
 
 proc biBitShr(args: openArray[Value]): Value {.nimcall.} =
   ## Logical (zero-filling) shift, so it composes with masking the way a
   ## checksum expects. An arithmetic shift on a negative value would sign-extend
   ## and corrupt the high byte.
-  if args.len != 2:
-    raise newException(GeneError, "bit/shr expects 2 arguments")
-  let v = cast[uint64](requireBitInt("bit/shr", args[0]))
-  newInt(cast[int64](v shr uint64(requireShift("bit/shr", args[1]))))
+  let (v, n) = requireBitTwo("bit/shr", "shift count", args)
+  newInt(cast[int64](cast[uint64](v) shr n))
+
+proc biBitSar(args: openArray[Value]): Value {.nimcall.} =
+  ## Arithmetic (sign-extending) shift: floor division by a power of two.
+  let (v, n) = requireBitTwo("bit/sar", "shift count", args)
+  newInt(ashr(v, n))
+
+proc biBitRotl(args: openArray[Value]): Value {.nimcall.} =
+  let (v, n) = requireBitTwo("bit/rotl", "rotate count", args)
+  newInt(cast[int64](rotateLeftBits(cast[uint64](v), n)))
+
+proc biBitRotr(args: openArray[Value]): Value {.nimcall.} =
+  let (v, n) = requireBitTwo("bit/rotr", "rotate count", args)
+  newInt(cast[int64](rotateRightBits(cast[uint64](v), n)))
+
+proc biBitPopcount(args: openArray[Value]): Value {.nimcall.} =
+  requireOne("bit/popcount", args)
+  newInt(countSetBits(cast[uint64](requireBitInt("bit/popcount", args[0]))))
+
+proc biBitLeadingZeros(args: openArray[Value]): Value {.nimcall.} =
+  requireOne("bit/leading_zeros", args)
+  let v = cast[uint64](requireBitInt("bit/leading_zeros", args[0]))
+  # The hardware count is undefined for zero.
+  newInt(if v == 0: 64 else: countLeadingZeroBits(v))
+
+proc biBitTrailingZeros(args: openArray[Value]): Value {.nimcall.} =
+  requireOne("bit/trailing_zeros", args)
+  let v = cast[uint64](requireBitInt("bit/trailing_zeros", args[0]))
+  newInt(if v == 0: 64 else: countTrailingZeroBits(v))
+
+proc biBitTest(args: openArray[Value]): Value {.nimcall.} =
+  let (v, n) = requireBitTwo("bit/test?", "bit index", args)
+  newBool((v and (1'i64 shl n)) != 0)
+
+proc biBitSet(args: openArray[Value]): Value {.nimcall.} =
+  let (v, n) = requireBitTwo("bit/set", "bit index", args)
+  newInt(v or (1'i64 shl n))
+
+proc biBitClear(args: openArray[Value]): Value {.nimcall.} =
+  let (v, n) = requireBitTwo("bit/clear", "bit index", args)
+  newInt(v and not (1'i64 shl n))
 
 # --- gene/binary -------------------------------------------------------------
 # Operations on the immutable `Bytes` value (design §7.5). Building one is a
@@ -11446,6 +11492,15 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
   bitScope.define("not", builtinNativeFn("bit/not", biBitNot))
   bitScope.define("shl", builtinNativeFn("bit/shl", biBitShl))
   bitScope.define("shr", builtinNativeFn("bit/shr", biBitShr))
+  bitScope.define("sar", builtinNativeFn("bit/sar", biBitSar))
+  bitScope.define("rotl", builtinNativeFn("bit/rotl", biBitRotl))
+  bitScope.define("rotr", builtinNativeFn("bit/rotr", biBitRotr))
+  bitScope.define("popcount", builtinNativeFn("bit/popcount", biBitPopcount))
+  bitScope.define("leading_zeros", builtinNativeFn("bit/leading_zeros", biBitLeadingZeros))
+  bitScope.define("trailing_zeros", builtinNativeFn("bit/trailing_zeros", biBitTrailingZeros))
+  bitScope.define("test?", builtinNativeFn("bit/test?", biBitTest))
+  bitScope.define("set", builtinNativeFn("bit/set", biBitSet))
+  bitScope.define("clear", builtinNativeFn("bit/clear", biBitClear))
   root.define("bit", newNamespace("bit", bitScope))
   let orderScope = newScope(root)
   orderScope.define("compare", builtinNativeFn("order/compare", biOrderCompare))

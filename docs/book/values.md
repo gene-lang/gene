@@ -96,6 +96,42 @@ IEEE would invent a value:
 > `(var inf 3)` is an error. `(* 1e308 10)` is `inf`, because `+`, `-`, and
 > `*` are not checked.
 
+## Bitwise operations
+
+Bitwise operations are functions in `$bit`; there are no operators such as
+`&` or `<<`. `and`, `or`, and `xor` take any number of arguments:
+
+```gene runnable
+[($bit/and 12 10) ($bit/or 1 2 4) ($bit/xor 12 10) ($bit/not 0) ($bit/shl 1 8)]
+# [8 7 6 -1 256]
+```
+
+`$bit` works on signed 64-bit values, although an Int has arbitrary
+precision. An Int outside that range raises a `TypeFault`, and `shl` drops
+the bits it moves past bit 63.
+
+There are two right shifts. `shr` fills with zeros, and `sar` keeps the sign:
+
+```gene runnable
+[($bit/shr -1 56) ($bit/sar -8 1)]
+# [255 -4]
+```
+
+- `rotl` and `rotr` rotate all 64 bits.
+- `popcount`, `leading_zeros`, and `trailing_zeros` count bits.
+- `test?`, `set`, and `clear` work on one bit, numbered from 0 at the least
+  significant end: `($bit/set 5 1)` is `7`.
+- Shift counts and bit numbers must be in 0..63.
+
+Import the functions to shorten the calls. Give `not` and `set` another name,
+because the plain names already mean something else:
+
+```gene runnable
+(import $bit/[and not:bit_not shr])
+[(and (shr 43981 8) 255) (bit_not 0)]
+# [171 -1]
+```
+
 ## Text
 
 A string is written in double quotes. An interpolated string starts with

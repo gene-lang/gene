@@ -13,7 +13,7 @@
   {^id "lib/gene/aot" ^doc "Loads modules compiled ahead of time to native code."}
   {^id "lib/gene/base64" ^doc "Base64 encoding and decoding for text and bytes."}
   {^id "lib/gene/binary" ^doc "Byte buffers and endian-aware reading and writing of fixed-width values."}
-  {^id "lib/gene/bit" ^doc "Bitwise operations on integers: and, or, xor, shifts, and complement."}
+  {^id "lib/gene/bit" ^doc "Bitwise operations on 64-bit integers: and, or, xor, complement, shifts, rotations, bit counts, and single-bit test, set, and clear. Values are signed 64-bit two's complement; an Int outside that range is a `TypeFault`."}
   {^id "lib/gene/crypto" ^doc "Cryptographic helpers: SHA-256, constant-time equality, and random hex."}
   {^id "lib/gene/css" ^doc "CSS as data: rules, declarations, classes, keyframes, media queries, and scoped rendering."}
   {^id "lib/gene/csv" ^doc "CSV rows and documents: encoding, parsing, and streaming readers."}
