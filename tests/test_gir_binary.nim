@@ -25,6 +25,13 @@ const sources = [
   ("jit.gene",
    "(mod jit) (var n 9) (var x ($jit (do (var t 0) (repeat i in n (set t (+ t i))) t))) " &
    "(fn f [q] ($jit (+ q 1)) ($jit (* q 2)))"),
+  # The try's own declaration gives it a block frame, whose slots the inlined
+  # `for` and `if` in the try body reserve.
+  ("try_for.gene",
+   "(mod try_for) (fn total [items] (try (var t 0) " &
+   "(for x in items (var y (+ x 1)) (set t (+ t y))) " &
+   "(if (> t 3) (var z t) (set t (+ z 1))) t catch Error -1)) " &
+   "(var r (total [1 2 3]))"),
   ("ffi.gene", "(mod ffi) (ffi/fn strlen ^library libc ^symbol \"strlen\" [s : C/Int] : C/Int)")
 ]
 

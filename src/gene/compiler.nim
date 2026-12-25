@@ -9541,6 +9541,9 @@ proc compileAttempt(c: var Compiler, node: Value, owned: bool) =
     c.compileBody(tryForms)
     discard c.emit(opReturn)
     tp.body = c.chunk
+    # It runs in the block's frame, so it names that frame's slots. Its private
+    # slots and inlined `for`s index them, and decoding GIR checks that they do.
+    tp.body.localNames = c.localNames
     wrapper.privateLocalSlots = tp.body.privateLocalSlots
     c.chunk = wrapper
   else:
