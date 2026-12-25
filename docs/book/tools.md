@@ -222,20 +222,28 @@ functions to machine code while the program runs. Nothing in the source asks for
 it, and a compiled function gives the same results and errors as an interpreted
 one. Other platforms interpret everything.
 
-A function is compiled when its only effect is its result: arithmetic,
-comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
-`$range`, `break`, `continue`, local variables, and calls to other such
-functions. It works on `Int`, `Float`, `Bool`, `nil`, and `Str`, and it can read
+A function is compiled when it does no more than compute, make instances, and
+write to Buffers: arithmetic, comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
+`$range`, `break`, `continue`, `return`, local variables, and calls to other
+such functions, those of other modules included. It works on `Int`, `Float`, `Bool`, `nil`, and `Str`, and it can read
 them out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
 A `Str` can be passed, returned, kept in a variable, and compared with `==` and
 `!=`; anything else done to one is the interpreter's.
-`(b .get i)` and `(b .len)` compile for a `Buffer` of a fixed-width number type,
-such as `F32`. So do `$math/sqrt` and `$math/floor`.
-It can send messages to instances whose bodies are of the same kind. A function
-that makes a string, that makes or changes a List, a Map, a Buffer, or an instance, or that
-assigns an outer variable stays interpreted.
+`(b .get i)`, `(b .set i v)`, and `(b .len)` compile for a `Buffer` of a
+fixed-width number type, such as `F32`. So do `$math/sqrt`, `$math/floor`, and
+`$to_int` of a `Float`.
 
-Type annotations are optional. The kinds come from the arguments of the call
+It can send messages to instances whose bodies are of the same kind, and make
+instances of types without a `ctor`: `(Vec ^x x ^y y)`. One that is only used
+inside compiled code is never allocated: its fields are local variables of the
+machine code, so small types cost little there. A function stays interpreted
+when it returns an instance of more than six `Float` fields or five others, or
+one that holds two others it made. So does one that makes a string, that makes or changes a List or a
+Map, that changes an instance, or that assigns an outer variable.
+
+Type annotations are optional, on parameters, results, and variables, and those
+the compiled code can prove cost nothing, as `Int`, `Float`, and the name of a
+type usually are. The kinds come from the arguments of the call
 that triggers the compile, and a function later called with other kinds is
 compiled again for those. What a field or a List holds is learned the same way,
 so a List of only `Int`s or only `Float`s suits it best. A function is compiled once its calls, its calls to

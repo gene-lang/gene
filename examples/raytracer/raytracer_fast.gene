@@ -132,7 +132,6 @@
   (+ (+ (* (level red) 65536.0) (* (level green) 256.0)) (level blue)))
 
 (fn render [width, height, out]
-  # This loop is interpreted: compiled code does not write to a Buffer.
   (var at 0)
   (for y in ($range 0 height)
     (for x in ($range 0 width)

@@ -190,8 +190,8 @@ result is the same either way:
 # 332833500
 ```
 
-Number work can be compiled, reading from Lists, Maps, and instances included,
-but not changing them. For any other body, a warning on standard
+Number work can be compiled, with reading from Lists, Maps, and instances,
+making instances, and writing to Buffers. For any other body, a warning on standard
 error gives the reason, and the function runs interpreted. A `message` can be
 marked too; a constructor or a fexpr cannot.
 [Compiling an expression](tools.md#compiling-an-expression) lists the details.

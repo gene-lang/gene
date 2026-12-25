@@ -30,7 +30,7 @@
   (Entry ^name "Lua" ^command (other "lua" "raytracer.lua") ^frames 3)
   (Entry ^name "Python" ^command (other "python3" "raytracer.py") ^frames 3)
   (Entry ^name "Gene, numbers only (JIT)" ^command (gene_program "raytracer_fast.gene") ^frames 15)
-  (Entry ^name "Gene" ^command (gene_program "raytracer.gene") ^frames 3)])
+  (Entry ^name "Gene" ^command (gene_program "raytracer.gene") ^frames 15)])
 
 (fn build_c []
   # An earlier build must not stand in for one that fails.

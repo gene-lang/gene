@@ -3,18 +3,18 @@
 (import $math/sqrt)
 
 (type Vec ^props {^x Float ^y Float ^z Float}
-  (message add [b]
+  (message add [b : Vec] : Vec
     (vec (+ self/x b/x) (+ self/y b/y) (+ self/z b/z)))
-  (message sub [b]
+  (message sub [b : Vec] : Vec
     (vec (- self/x b/x) (- self/y b/y) (- self/z b/z)))
-  (message scale [k]
+  (message scale [k : Float] : Vec
     (vec (* self/x k) (* self/y k) (* self/z k)))
-  (message dot [b]
+  (message dot [b : Vec] : Float
     (+ (+ (* self/x b/x) (* self/y b/y)) (* self/z b/z)))
-  (message unit []
+  (message unit [] : Vec
     (self .scale (/ 1.0 (sqrt (self .dot self))))))
 
-(fn vec [x, y, z]
+(fn vec [x : Float, y : Float, z : Float] : Vec
   (Vec ^x x ^y y ^z z))
 
 (type Sphere ^props {^center Vec ^radius Float ^color Vec ^mirror Float})
