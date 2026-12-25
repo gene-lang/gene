@@ -1,0 +1,180 @@
+# Differential tests comparing the Gene VM against the elaborated Core reference
+# interpreter on shared external-oracle integer vectors and Phase 1 programs (§13.3).
+(import $test/[describe it])
+(fn assert_eq [a, b] : Nil ($assert (== a b)))
+(import $fs/[read_text])
+(import $fs/path/[join parent])
+(import elaborate_source ^from "../src/elaboration")
+(import run_core_function ^from "../src/interpreter")
+
+(let TESTS_DIR (parent this_mod/.path))
+(let PKG_DIR (parent TESTS_DIR))
+(let VECTORS_PATH (join TESTS_DIR "fixtures/int_vectors.gene"))
+(let VECTORS ($first ($into ($parse/read_all (read_text VECTORS_PATH)) [])))
+
+# Reference Gene VM definitions identical to examples/*.gene for differential runs.
+(fn vm_abs [x : Int] : Int
+  (var r : Int x)
+  (if (< x 0) (set r (- x)) else (do))
+  r)
+
+(fn vm_max [x : Int y : Int] : Int
+  (var r : Int x)
+  (if (< x y) (set r y) else (do))
+  r)
+
+(fn vm_caller [x : Int] : Int
+  (vm_abs x))
+
+(fn vm_sum [n : Int] : Int
+  (var i : Int 0)
+  (var s : Int 0)
+  (while (< i n)
+    (set i (+ i 1))
+    (set s (+ s i)))
+  s)
+
+(fn vm_sum_to [n : Int] : Int
+  (var s : Int 0)
+  (for i in ($range 1 (+ n 1))
+    (set s (+ s i)))
+  s)
+
+(fn vm_repeat_sum [n : Int] : Int
+  (var s : Int 0)
+  (repeat i in n
+    (set s (+ s (+ i 1))))
+  s)
+
+(describe "differential tests on external-oracle integer vectors (§13.3)"
+  (it "agrees across external oracle, Gene VM, and Core interpreter on every vector" []
+    (let op_src "
+      (fn op_add [a : Int, b : Int] : Int (+ a b))
+      (fn op_sub [a : Int, b : Int] : Int (- a b))
+      (fn op_mul [a : Int, b : Int] : Int (* a b))
+      (fn op_neg [a : Int] : Int (- a))
+      (fn op_lt  [a : Int, b : Int] : Bool (< a b))
+      (fn op_eq  [a : Int, b : Int] : Bool (== a b))
+      (fn op_ne  [a : Int, b : Int] : Bool (!= a b))
+    ")
+    (let prog (elaborate_source op_src ^source "vectors.gene"))
+    (for vec in VECTORS
+      (let op vec/op)
+      (let expected vec/expected)
+      (let vm_val
+        (match op
+          when "+"   (+ vec/a vec/b)
+          when "-"   (- vec/a vec/b)
+          when "*"   (* vec/a vec/b)
+          when "neg" (- vec/a)
+          when "<"   (< vec/a vec/b)
+          when "=="  (== vec/a vec/b)
+          when "!="  (!= vec/a vec/b)
+          else nil))
+      (let core_res
+        (match op
+          when "+"   (run_core_function prog "op_add" [vec/a vec/b])
+          when "-"   (run_core_function prog "op_sub" [vec/a vec/b])
+          when "*"   (run_core_function prog "op_mul" [vec/a vec/b])
+          when "neg" (run_core_function prog "op_neg" [vec/a])
+          when "<"   (run_core_function prog "op_lt"  [vec/a vec/b])
+          when "=="  (run_core_function prog "op_eq"  [vec/a vec/b])
+          when "!="  (run_core_function prog "op_ne"  [vec/a vec/b])
+          else nil))
+      (assert_eq vm_val expected)
+      (assert_eq core_res/status "Normal")
+      (assert_eq core_res/value expected))))
+
+(describe "differential tests on all six Phase 1 example programs"
+  (it "agrees between VM and elaborated Core interpreter on abs, max, caller" []
+    (let abs_prog (elaborate_source (read_text (join PKG_DIR "examples/abs.gene"))))
+    (let max_prog (elaborate_source (read_text (join PKG_DIR "examples/max.gene"))))
+    (let caller_prog (elaborate_source (read_text (join PKG_DIR "examples/caller.gene"))))
+    (for x in [-9223372036854775808 -100 -1 0 1 42 9223372036854775808]
+      (let r_abs (run_core_function abs_prog "abs" [x]))
+      (assert_eq r_abs/status "Normal")
+      (assert_eq r_abs/value (vm_abs x))
+      (let r_caller (run_core_function caller_prog "caller" [x]))
+      (assert_eq r_caller/status "Normal")
+      (assert_eq r_caller/value (vm_caller x)))
+    (for pair in [[-5 -5] [-5 3] [10 -2] [0 0] [9223372036854775808 9223372036854775807]]
+      (let x (pair .get 0))
+      (let y (pair .get 1))
+      (let r_max (run_core_function max_prog "max" [x y]))
+      (assert_eq r_max/status "Normal")
+      (assert_eq r_max/value (vm_max x y))))
+
+  (it "agrees between VM and elaborated Core interpreter on sum, sum_to, repeat_sum" []
+    (let sum_prog (elaborate_source (read_text (join PKG_DIR "examples/sum.gene"))))
+    (let sum_to_prog (elaborate_source (read_text (join PKG_DIR "examples/sum_to.gene"))))
+    (let repeat_prog (elaborate_source (read_text (join PKG_DIR "examples/repeat_sum.gene"))))
+    (for n in [-3 -1 0 1 2 5 12 25]
+      (let r1 (run_core_function sum_prog "sum" [n]))
+      (let r2 (run_core_function sum_to_prog "sum_to" [n]))
+      (let r3 (run_core_function repeat_prog "repeat_sum" [n]))
+      (assert_eq r1/status "Normal")
+      (assert_eq r2/status "Normal")
+      (assert_eq r3/status "Normal")
+      (assert_eq r1/value (vm_sum n))
+      (assert_eq r2/value (vm_sum_to n))
+      (assert_eq r3/value (vm_repeat_sum n)))))
+
+(describe "differential tests on tricky Phase 1 constructs and OutOfFuel"
+  (it "matches VM on shadowing, value-if, short-circuit, duplicate match arms, and reversed ranges" []
+    (let src "
+      (fn tricky [x : Int, b : Bool] : Int
+        (var acc : Int 0)
+        (let flag (&& b (if (< x 0) true else false)))
+        (if flag
+          (var acc : Int 999)
+          (set acc 1)
+        else
+          (set acc 2))
+        (for i in ($range 5 2)
+          (set acc (+ acc 100)))
+        (repeat i in -4
+          (set acc (+ acc 100)))
+        (let m (match x
+          when 0 10
+          when 0 20
+          when 1 30
+          else (+ x 100)))
+        (+ acc m))
+    ")
+    (fn vm_tricky [x : Int, b : Bool] : Int
+      (var acc : Int 0)
+      (let flag (&& b (if (< x 0) true else false)))
+      (if flag
+        (var acc : Int 999)
+        (set acc 1)
+      else
+        (set acc 2))
+      (for i in ($range 5 2)
+        (set acc (+ acc 100)))
+      (repeat i in -4
+        (set acc (+ acc 100)))
+      (let m (match x
+        when 0 10
+        when 0 20
+        when 1 30
+        else (+ x 100)))
+      (+ acc m))
+    (let prog (elaborate_source src))
+    (for x in [-5 0 1 7]
+      (for b in [false true]
+        (let res (run_core_function prog "tricky" [x b]))
+        (assert_eq res/status "Normal")
+        (assert_eq res/value (vm_tricky x b)))))
+
+  (it "returns OutOfFuel with non-divergence disclaimer on (while true ...)" []
+    (let src "
+      (fn spin [x : Int] : Int
+        (while true
+          @invariant []
+          (do))
+        x)
+    ")
+    (let prog (elaborate_source src))
+    (let res (run_core_function prog "spin" [0] ^fuel 200))
+    (assert_eq res/status "OutOfFuel")
+    ($assert ($str/contains? res/note "not a semantic proof of divergence"))))

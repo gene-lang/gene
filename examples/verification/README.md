@@ -8,6 +8,8 @@ This package contains Gene Core declarations, checked derivation fixtures, and t
 
 [Milestone 2: Checked Core program logic](docs/milestone-2.md) describes the manual total-correctness proofs, mutation checks, and boundary to Milestone 3 source verification.
 
+[Milestone 3: Automated verification](docs/milestone-3.md) documents the Phase 1 source and `@`-spec elaborator, fuel-bounded reference interpreter, VC generator and proof assembler, end-to-end verifier pipeline, artifact provenance, and trust boundaries.
+
 See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, including:
 
 - the default-profile `Int` arithmetic and comparison audit,
@@ -28,6 +30,9 @@ cd examples/verification
 
 - `src/library.gene` — ordered Core declaration bundle for Gene Math replay (including `determinism.gene` and `preservation.gene`).
 - `src/correctness.gene`, `src/hoare.gene`, and `src/loop_logic.gene` — checked program-logic definitions and rule builders.
+- `src/errors.gene`, `src/elaboration.gene`, `src/interpreter.gene`, `src/verify_lemmas.gene`, `src/vcgen.gene`, and `src/verifier.gene` — Milestone 3 automated verification pipeline (typed errors, Phase 1 source/spec elaborator, reference interpreter, checked helper lemmas, VC/certificate assembler, and artifact-producing verifier).
+- `examples/{abs,max,caller,sum,sum_to,repeat_sum}.gene` — runnable Phase 1 example source files with `@` specifications.
+- `tests/elaboration_spec.gene`, `tests/interpreter_differential_spec.gene`, `tests/verifier_spec.gene`, and `tests/fixtures/golden_core_asts.gene` — Milestone 3 golden AST, reject-list, annotation, differential, and end-to-end kernel-checked verification suites.
 - `tests/*_correctness_spec.gene` and `tests/loop_logic_spec.gene` — exact Core contracts, counterexamples, and nontermination checks.
 - `tests/core_*_spec.gene` — kernel-checked Core data, typing, execution, and metatheory fixtures.
 - `docs/milestone-0b.md` — Milestone 0b findings, `Int` audit, encodings, and open decisions.

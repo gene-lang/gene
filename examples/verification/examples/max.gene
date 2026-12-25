@@ -1,0 +1,10 @@
+# Phase 1 example: maximum of two integers (design §15).
+(fn max [x : Int y : Int] : Int
+  @requires true
+  @ensures (&& (>= result x) (&& (>= result y) (|| (== result x) (== result y))))
+  (var r : Int x)
+  (if (< x y)
+    (set r y)
+  else
+    (do))
+  r)

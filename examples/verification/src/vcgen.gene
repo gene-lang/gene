@@ -1,0 +1,2359 @@
+# Verification condition generation and kernel-checked proof assembly
+# (design §§7–10, §13.2, §15).
+#
+# Everything produced here is an untrusted candidate declaration bundle.
+# Soundness rests exclusively on the Gene Math kernel checking the final
+# theorem against the exact elaborated Core AST and exact elaborated spec.
+(mod verification_vcgen
+  @doc "Core-to-Math translation, obligation generation, and proof certificate assembly")
+
+(import c n define ^from "./core")
+(import lemma ^from "./induction")
+(import execs evals args_eval invokes binds ^from "./semantics")
+(import state total partial completion complete guard exists witness and_p pair left right
+        function_total function_partial call_result return_value return_assertion return_pred
+        args_match found ^from "./correctness")
+(import progress_fact progress_outcome ^from "./loop_logic")
+(import vconst ^from "./verify_lemmas")
+(import at nat zero succ le_nat bind_all lambda_all ^from "./foundation" ^pkg "math")
+(import apply lambda forall implies prop const_ref ^from "./build" ^pkg "math")
+(import math_int_literal ^from "./binary_int" ^pkg "math")
+(import next_model ^from "./int_sum_step" ^pkg "math")
+(import sym trans congr ^from "./nat_arithmetic" ^pkg "math")
+(import canonical_spec_expr ^from "./elaboration")
+
+(let INT64_MAX 9223372036854775807)
+(let INT64_MIN -9223372036854775808)
+
+# ---------------------------------------------------------------------------
+# Basic Math term constructors
+# ---------------------------------------------------------------------------
+
+(fn ity [] (at "MathInt"))
+(fn bty [] (at "Bool"))
+(fn order_ty [] (at "MathInt.Ordering"))
+(fn bt [] (at "Bool.true"))
+(fn bf [] (at "Bool.false"))
+(fn iz [] (at "MathInt.zero"))
+(fn io [] (at "MathInt.pos" (at "Positive.one")))
+(fn itwo [] (at "MathInt.pos" (at "Positive.bit0" (at "Positive.one"))))
+(fn vi [x] (c "Val.int" x))
+(fn vb [b] (c "Val.bool" b))
+(fn nn [a] (at "MathInt.nonnegative" a))
+(fn nat_of [a] (at "MathInt.to_nat" a))
+(fn eq_int [a b] (at "EqMathInt" a b))
+(fn eq_bool [a b] (at "EqBool" a b))
+(fn eq_ord [a b] (at "EqOrdering" a b))
+(fn lt_o [] (at "MathInt.Ordering.lt"))
+(fn eq_o [] (at "MathInt.Ordering.eq"))
+(fn gt_o [] (at "MathInt.Ordering.gt"))
+
+(fn nat_to_math [k : Int]
+  (var res (zero))
+  (repeat _ in k
+    (set res (succ res)))
+  res)
+
+(fn int_to_math [k : Int]
+  (math_int_literal k))
+
+(fn bool_to_math [b : Bool]
+  (if b (bt) else (bf)))
+
+(fn ty_to_math [ty : Str]
+  (if (== ty "Int") (c "Ty.int") else (c "Ty.bool")))
+
+(fn carrier_for [ty : Str]
+  (if (== ty "Int") (ity) else (bty)))
+
+(fn wrap_val [ty : Str, term]
+  (if (== ty "Int") (vi term) else (vb term)))
+
+(fn mut_to_math [mut : Str]
+  (if (== mut "fixed") (c "Mut.fixed") else (c "Mut.mutable")))
+
+# ---------------------------------------------------------------------------
+# Exact Core AST -> Gene Math Core.Syntax / Core.Function / Core.Functions
+# ---------------------------------------------------------------------------
+
+(fn expr_to_math [expr : Map]
+  (match expr/tag
+    when "lit"
+      (if (== expr/ty "Int")
+        (c "Syntax.lit" (vi (int_to_math expr/value)))
+      else
+        (c "Syntax.lit" (vb (bool_to_math expr/value))))
+    when "var"
+      (c "Syntax.read" (nat_to_math expr/id))
+    when "unary"
+      (c ($to_str "Syntax." expr/op) (expr_to_math expr/arg))
+    when "binary"
+      (c ($to_str "Syntax." expr/op) (expr_to_math expr/lhs) (expr_to_math expr/rhs))
+    when "call"
+      (c "Syntax.call" (nat_to_math expr/callee) (args_to_math expr/args 0))
+    else
+      (c "Syntax.skip")))
+
+(fn args_to_math [args : (List Any), idx : Int]
+  (if (>= idx ($size args))
+    (c "Syntax.no_args")
+  else
+    (c "Syntax.arg" (expr_to_math (args .get idx)) (args_to_math args (+ idx 1)))))
+
+(fn stmt_seq_to_math [stmts : (List Any), idx : Int]
+  (let n ($size stmts))
+  (if (>= idx n)
+    (c "Syntax.skip")
+  elif (== idx (- n 1))
+    (stmt_to_math (stmts .get idx))
+  else
+    (c "Syntax.seq" (stmt_to_math (stmts .get idx)) (stmt_seq_to_math stmts (+ idx 1)))))
+
+(fn stmt_to_math [stmt : Map]
+  (match stmt/tag
+    when "skip"
+      (c "Syntax.skip")
+    when "declare"
+      (c "Syntax.declare" (nat_to_math stmt/id) (ty_to_math stmt/ty)
+         (mut_to_math stmt/mut) (expr_to_math stmt/init))
+    when "assign"
+      (c "Syntax.assign" (nat_to_math stmt/id) (expr_to_math stmt/rhs))
+    when "seq"
+      (stmt_seq_to_math stmt/stmts 0)
+    when "block"
+      (c "Syntax.block" (stmt_to_math stmt/body))
+    when "if"
+      (c "Syntax.branch" (expr_to_math stmt/cond)
+         (stmt_to_math stmt/then) (stmt_to_math stmt/else))
+    when "while"
+      (c "Syntax.while" (expr_to_math stmt/cond) (stmt_to_math stmt/body))
+    else
+      (c "Syntax.skip")))
+
+(fn params_to_math [params : (List Any), idx : Int]
+  (if (>= idx ($size params))
+    (c "Params.nil")
+  else
+    (let p (params .get idx))
+    (c "Params.cons" (nat_to_math p/id) (ty_to_math p/ty) (params_to_math params (+ idx 1)))))
+
+(fn function_to_math [fun : Map]
+  (c "Function.make"
+     (params_to_math fun/params 0)
+     (ty_to_math fun/return_type)
+     (stmt_to_math fun/body)
+     (expr_to_math fun/result)))
+
+(fn program_to_math [program : Map]
+  (var fns (c "Functions.nil"))
+  (for fun in program/functions
+    (set fns (c "Functions.cons" (nat_to_math fun/id) (function_to_math fun) fns)))
+  fns)
+
+# ---------------------------------------------------------------------------
+# Exact Spec AST -> Gene Math term and Prop
+# ---------------------------------------------------------------------------
+
+(fn bool_and_term [a b]
+  (at "Bool.rec" (lambda "_" (bty) (bty)) (bf) b a))
+
+(fn bool_or_term [a b]
+  (at "Bool.rec" (lambda "_" (bty) (bty)) b (bt) a))
+
+(fn spec_term_to_math [expr : Map, vmap : Map]
+  (match expr/tag
+    when "lit"
+      (if (== expr/ty "Int") (int_to_math expr/value) else (bool_to_math expr/value))
+    when "var"
+      (vmap .get expr/name)
+    when "result"
+      (vmap .get "result")
+    when "unary"
+      (let a (spec_term_to_math expr/arg vmap))
+      (if (== expr/op "neg") (at "MathInt.negate" a) else (c "bool_not" a))
+    when "binary"
+      (let l (spec_term_to_math expr/lhs vmap))
+      (let r (spec_term_to_math expr/rhs vmap))
+      (match expr/op
+        when "add" (at "MathInt.add" l r)
+        when "sub" (at "MathInt.sub" l r)
+        when "mul" (at "MathInt.mul" l r)
+        when "lt"  (c "int_lt" l r)
+        when "le"  (c "int_le" l r)
+        when "gt"  (c "int_gt" l r)
+        when "ge"  (c "int_ge" l r)
+        when "eq"  (if (== expr/lhs/ty "Int") (c "int_eq" l r) else (c "bool_eq" l r))
+        when "ne"  (if (== expr/lhs/ty "Int") (c "int_ne" l r) else (c "bool_not" (c "bool_eq" l r)))
+        when "and" (bool_and_term l r)
+        when "or"  (bool_or_term l r)
+        else (bf))
+    else (bf)))
+
+(fn spec_prop_to_math [expr : Map, vmap : Map]
+  (match expr/tag
+    when "lit"
+      (if expr/value (at "True") else (at "False"))
+    when "unary"
+      (if (== expr/op "not")
+        (eq_bool (spec_term_to_math expr/arg vmap) (bf))
+      else
+        (eq_bool (spec_term_to_math expr vmap) (bt)))
+    when "binary"
+      (match expr/op
+        when "and" (and_p (spec_prop_to_math expr/lhs vmap) (spec_prop_to_math expr/rhs vmap))
+        when "or"  (at "Or" (spec_prop_to_math expr/lhs vmap) (spec_prop_to_math expr/rhs vmap))
+        when "eq"
+          (let l (spec_term_to_math expr/lhs vmap))
+          (let r (spec_term_to_math expr/rhs vmap))
+          (if (== expr/lhs/ty "Int") (eq_int l r) else (eq_bool l r))
+        when "ne"
+          (let l (spec_term_to_math expr/lhs vmap))
+          (let r (spec_term_to_math expr/rhs vmap))
+          (if (== expr/lhs/ty "Int")
+            (eq_bool (c "int_ne" l r) (bt))
+          else
+            (eq_bool (c "bool_not" (c "bool_eq" l r)) (bt)))
+        when "lt" (eq_bool (c "int_lt" (spec_term_to_math expr/lhs vmap) (spec_term_to_math expr/rhs vmap)) (bt))
+        when "le" (eq_bool (c "int_le" (spec_term_to_math expr/lhs vmap) (spec_term_to_math expr/rhs vmap)) (bt))
+        when "gt" (eq_bool (c "int_gt" (spec_term_to_math expr/lhs vmap) (spec_term_to_math expr/rhs vmap)) (bt))
+        when "ge" (eq_bool (c "int_ge" (spec_term_to_math expr/lhs vmap) (spec_term_to_math expr/rhs vmap)) (bt))
+        else (eq_bool (spec_term_to_math expr vmap) (bt)))
+    else
+      (eq_bool (spec_term_to_math expr vmap) (bt))))
+
+# ---------------------------------------------------------------------------
+# Exact Closed Function Contract Definitions (Pre, Post, Total, Partial)
+# ---------------------------------------------------------------------------
+
+(fn values_from_terms [params : (List Any), terms : (List Any), idx : Int]
+  (if (>= idx ($size params))
+    (c "Values.nil")
+  else
+    (let p (params .get idx))
+    (c "Values.cons" (wrap_val p/ty (terms .get idx))
+       (values_from_terms params terms (+ idx 1)))))
+
+(fn wrap_exists_params [params : (List Any), idx : Int, var_prefix : Str, body_fn, acc_vmap : Map, acc_terms : (List Any)]
+  (if (>= idx ($size params))
+    (body_fn acc_vmap acc_terms)
+  else
+    (let p (params .get idx))
+    (let vname ($to_str var_prefix p/name))
+    (let next_map (acc_vmap .assoc p/name (n vname)))
+    (let next_terms [acc_terms... (n vname)])
+    (exists (carrier_for p/ty)
+      (lambda vname (carrier_for p/ty)
+        (wrap_exists_params params (+ idx 1) var_prefix body_fn next_map next_terms)))))
+
+(fn build_pre_body [fun : Map, vs_term]
+  (wrap_exists_params fun/params 0 "_pre_"
+    (fn [vmap terms]
+      (let actuals (values_from_terms fun/params terms 0))
+      (and_p (c "EqValues" actuals vs_term) (spec_prop_to_math fun/spec/requires vmap)))
+    {} []))
+
+(fn build_post_body [fun : Map, vs_term, ret_term]
+  (let rty (carrier_for fun/return_type))
+  (wrap_exists_params fun/params 0 "_post_"
+    (fn [vmap terms]
+      (let actuals (values_from_terms fun/params terms 0))
+      (let res_var (n "_post_result"))
+      (let full_map (vmap .assoc "result" res_var))
+      (exists rty
+        (lambda "_post_result" rty
+          (and_p (c "EqValues" actuals vs_term)
+                 (and_p (c "EqVal" (wrap_val fun/return_type res_var) ret_term)
+                        (spec_prop_to_math fun/spec/ensures full_map))))))
+    {} []))
+
+(fn build_contract_spec [prog_const : Str, fun : Map, prefix : Str] : Map
+  (let pre_name ($to_str prefix ".Pre"))
+  (let post_name ($to_str prefix ".Post"))
+  (let f_const (c prog_const))
+  (let fn_math (function_to_math fun))
+  (let id_math (nat_to_math fun/id))
+  (let pre_decl
+    (define pre_name [["vs" (c "Values")]] (prop)
+      (build_pre_body fun (n "vs"))))
+  (let post_decl
+    (define post_name [["vs" (c "Values")] ["r" (c "Val")]] (prop)
+      (build_post_body fun (n "vs") (n "r"))))
+  (let total_stmt (function_total f_const id_math fn_math (c pre_name) (c post_name)))
+  (let partial_stmt (function_partial f_const id_math fn_math (c pre_name) (c post_name)))
+  {^pre_name pre_name
+   ^post_name post_name
+   ^pre_decl pre_decl
+   ^post_decl post_decl
+   ^fn_math fn_math
+   ^id_math id_math
+   ^f_const f_const
+   ^total_stmt total_stmt
+   ^partial_stmt partial_stmt})
+
+# ---------------------------------------------------------------------------
+# Structured Obligation Generation (§10, §13.2)
+# ---------------------------------------------------------------------------
+
+(fn collect_stmt_obligations [stmt : Map, fn_name : Str, out : (List Any)] : Nil
+  (match stmt/tag
+    when "skip" nil
+    when "declare" (collect_expr_obligations stmt/init fn_name out)
+    when "assign"  (collect_expr_obligations stmt/rhs fn_name out)
+    when "seq"
+      (for s in stmt/stmts (collect_stmt_obligations s fn_name out))
+    when "block"
+      (collect_stmt_obligations stmt/body fn_name out)
+    when "if"
+      (collect_expr_obligations stmt/cond fn_name out)
+      (collect_stmt_obligations stmt/then fn_name out)
+      (collect_stmt_obligations stmt/else fn_name out)
+    when "while"
+      (let lp stmt/spec)
+      (let lid stmt/loop_id)
+      (out .push {^id $"${fn_name}.loop_${lid}.invariant_init"
+                  ^kind "loop_invariant_init"
+                  ^description $"loop ${lid} (${lp/origin}) invariant holds at entry"
+                  ^loc lp/loc
+                  ^status "pending"})
+      (out .push {^id $"${fn_name}.loop_${lid}.invariant_preservation"
+                  ^kind "loop_invariant_preservation"
+                  ^description $"loop ${lid} (${lp/origin}) body preserves invariant"
+                  ^loc lp/loc
+                  ^status "pending"})
+      (out .push {^id $"${fn_name}.loop_${lid}.exit"
+                  ^kind "loop_exit"
+                  ^description $"loop ${lid} (${lp/origin}) invariant and false guard imply postcondition"
+                  ^loc lp/loc
+                  ^status "pending"})
+      (out .push {^id $"${fn_name}.loop_${lid}.termination"
+                  ^kind "loop_termination"
+                  ^description $"loop ${lid} (${lp/origin}) variant decreases strictly in Nat"
+                  ^loc lp/loc
+                  ^status "pending"})
+      (if (&& (== lp/origin "for") ($present? lp/range_bounds))
+        (out .push {^id $"${fn_name}.loop_${lid}.range_int64_bounds"
+                    ^kind "range_int64_bounds"
+                    ^description $"$range bounds fit signed int64 [${INT64_MIN}, ${INT64_MAX}] (§13.2)"
+                    ^loc lp/range_bounds/loc
+                    ^status "pending"}))
+      (collect_stmt_obligations stmt/body fn_name out)
+    else nil))
+
+(fn collect_expr_obligations [expr : Map, fn_name : Str, out : (List Any)] : Nil
+  (match expr/tag
+    when "unary"  (collect_expr_obligations expr/arg fn_name out)
+    when "binary"
+      (collect_expr_obligations expr/lhs fn_name out)
+      (collect_expr_obligations expr/rhs fn_name out)
+    when "call"
+      (for a in expr/args (collect_expr_obligations a fn_name out))
+      (out .push {^id $"${fn_name}.call_${expr/callee_name}_${($size out)}"
+                  ^kind "call_precondition"
+                  ^description $"callee '${expr/callee_name}' @requires holds at call site"
+                  ^loc {^source "" ^line 0 ^col 0}
+                  ^status "pending"})
+    else nil))
+
+(fn generate_obligations [program : Map, fun : Map, ^mode : Str = "total"] : (List Any)
+  (let out [])
+  (collect_stmt_obligations fun/body fun/name out)
+  (collect_expr_obligations fun/result fun/name out)
+  (out .push {^id $"${fun/name}.contract_${mode}"
+              ^kind $"function_${mode}_contract"
+              ^description $"${fun/name} satisfies @ensures under @requires (${mode} correctness)"
+              ^loc fun/loc
+              ^status "pending"})
+  out)
+
+(fn mark_obligations [obligations : (List Any), status : Str, ^only_kind : Str? = nil, ^detail : Str? = nil] : (List Any)
+  ($map obligations (fn [ob]
+    (if (|| ($absent? only_kind) (== ob/kind only_kind))
+      (let u (ob .assoc "status" status))
+      (if ($present? detail) (u .assoc "detail" detail) else u)
+    else ob))))
+
+# ---------------------------------------------------------------------------
+# Symbolic Expression Keys & Fact Base for Loop-Free Proof Assembly
+# ---------------------------------------------------------------------------
+
+(fn mk_sym_lit [ty : Str, val] : Map {^tag "lit" ^ty ty ^value val})
+(fn mk_sym_atom [name : Str, ty : Str] : Map {^tag "atom" ^name name ^ty ty})
+(fn mk_sym_unary [op : Str, arg : Map, ty : Str] : Map {^tag "unary" ^op op ^arg arg ^ty ty})
+(fn mk_sym_binary [op : Str, lhs : Map, rhs : Map, ty : Str] : Map
+  {^tag "binary" ^op op ^lhs lhs ^rhs rhs ^ty ty})
+
+(fn sym_key [e : Map] : Str
+  (match e/tag
+    when "lit"    $"L:${e/ty}:${($to_str e/value)}"
+    when "atom"   $"A:${e/name}:${e/ty}"
+    when "unary"  $"(${e/op} ${(sym_key e/arg)})"
+    when "binary" $"(${e/op} ${(sym_key e/lhs)} ${(sym_key e/rhs)})"
+    else          $"U:${e/tag}"))
+
+(fn sym_to_math [e : Map, amap : Map]
+  (match e/tag
+    when "lit"    (if (== e/ty "Int") (int_to_math e/value) else (bool_to_math e/value))
+    when "atom"   (amap .get e/name)
+    when "unary"
+      (let a (sym_to_math e/arg amap))
+      (if (== e/op "neg") (at "MathInt.negate" a) else (c "bool_not" a))
+    when "binary"
+      (let l (sym_to_math e/lhs amap))
+      (let r (sym_to_math e/rhs amap))
+      (match e/op
+        when "add" (at "MathInt.add" l r)
+        when "sub" (at "MathInt.sub" l r)
+        when "mul" (at "MathInt.mul" l r)
+        when "lt"  (c "int_lt" l r)
+        when "le"  (c "int_le" l r)
+        when "gt"  (c "int_gt" l r)
+        when "ge"  (c "int_ge" l r)
+        when "eq"  (if (== e/lhs/ty "Int") (c "int_eq" l r) else (c "bool_eq" l r))
+        when "ne"  (if (== e/lhs/ty "Int") (c "int_ne" l r) else (c "bool_not" (c "bool_eq" l r)))
+        when "and" (bool_and_term l r)
+        when "or"  (bool_or_term l r)
+        else (bf))
+    else (bf)))
+
+# Substitute a spec AST against a map of variable name -> symbolic AST.
+(fn subst_spec_sym [spec_ast : Map, sym_env : Map] : Map
+  (match spec_ast/tag
+    when "lit"    (mk_sym_lit spec_ast/ty spec_ast/value)
+    when "var"    (sym_env .get spec_ast/name)
+    when "result" (sym_env .get "result")
+    when "unary"  (mk_sym_unary spec_ast/op (subst_spec_sym spec_ast/arg sym_env) spec_ast/ty)
+    when "binary" (mk_sym_binary spec_ast/op
+                    (subst_spec_sym spec_ast/lhs sym_env)
+                    (subst_spec_sym spec_ast/rhs sym_env)
+                    spec_ast/ty)
+    else spec_ast))
+
+(fn sym_prop_key [p : Map] : Str (sym_key p))
+
+(fn sym_prop_to_math [p : Map, amap : Map]
+  (match p/tag
+    when "lit" (if p/value (at "True") else (at "False"))
+    when "unary"
+      (if (== p/op "not") (eq_bool (sym_to_math p/arg amap) (bf))
+        else (eq_bool (sym_to_math p amap) (bt)))
+    when "binary"
+      (match p/op
+        when "and" (and_p (sym_prop_to_math p/lhs amap) (sym_prop_to_math p/rhs amap))
+        when "or"  (at "Or" (sym_prop_to_math p/lhs amap) (sym_prop_to_math p/rhs amap))
+        when "eq"
+          (let l (sym_to_math p/lhs amap))
+          (let r (sym_to_math p/rhs amap))
+          (if (== p/lhs/ty "Int") (eq_int l r) else (eq_bool l r))
+        when "ne"
+          (let l (sym_to_math p/lhs amap))
+          (let r (sym_to_math p/rhs amap))
+          (if (== p/lhs/ty "Int") (eq_bool (c "int_ne" l r) (bt))
+            else (eq_bool (c "bool_not" (c "bool_eq" l r)) (bt)))
+        when "lt" (eq_bool (c "int_lt" (sym_to_math p/lhs amap) (sym_to_math p/rhs amap)) (bt))
+        when "le" (eq_bool (c "int_le" (sym_to_math p/lhs amap) (sym_to_math p/rhs amap)) (bt))
+        when "gt" (eq_bool (c "int_gt" (sym_to_math p/lhs amap) (sym_to_math p/rhs amap)) (bt))
+        when "ge" (eq_bool (c "int_ge" (sym_to_math p/lhs amap) (sym_to_math p/rhs amap)) (bt))
+        else (eq_bool (sym_to_math p amap) (bt)))
+    else (eq_bool (sym_to_math p amap) (bt))))
+
+# Unpack a proven spec proposition into atomic facts (splitting And).
+(fn add_prop_fact [facts : (List Any), p : Map, amap : Map, proof] : (List Any)
+  (let p_math (sym_prop_to_math p amap))
+  (let entry {^kind "prop" ^key (sym_prop_key p) ^ast p ^math p_math ^proof proof})
+  (var res [facts... entry])
+  (if (&& (== p/tag "binary") (== p/op "and"))
+    (let lm (sym_prop_to_math p/lhs amap))
+    (let rm (sym_prop_to_math p/rhs amap))
+    (set res (add_prop_fact res p/lhs amap (left lm rm proof)))
+    (set res (add_prop_fact res p/rhs amap (right lm rm proof)))
+  elif (&& (== p/tag "binary") (== p/op "lt"))
+    # Extract EqOrdering (compare l r) lt via Core.Verify.int_lt_true_to_order.
+    (let lm (sym_to_math p/lhs amap))
+    (let rm (sym_to_math p/rhs amap))
+    (res .push {^kind "order" ^lhs_key (sym_key p/lhs) ^rhs_key (sym_key p/rhs)
+                ^lhs_math lm ^rhs_math rm ^ord "lt"
+                ^proof (vconst "int_lt_true_to_order" lm rm proof)})
+  elif (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Int"))
+    (res .push {^kind "eq_int" ^lhs_key (sym_key p/lhs) ^rhs_key (sym_key p/rhs)
+                ^lhs_math (sym_to_math p/lhs amap) ^rhs_math (sym_to_math p/rhs amap)
+                ^proof proof})
+  elif (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Bool"))
+    (res .push {^kind "eq_bool" ^lhs_key (sym_key p/lhs) ^rhs_key (sym_key p/rhs)
+                ^lhs_math (sym_to_math p/lhs amap) ^rhs_math (sym_to_math p/rhs amap)
+                ^proof proof})
+  elif (&& (== p/tag "binary") (== p/op "or"))
+    (res .push {^kind "or" ^lhs_ast p/lhs ^rhs_ast p/rhs
+                ^lhs_math (sym_prop_to_math p/lhs amap) ^rhs_math (sym_prop_to_math p/rhs amap)
+                ^proof proof}))
+  res)
+
+# Evaluate a constant symbolic expression if all leaves are literals.
+(fn eval_const_sym [e : Map] : Map?
+  (match e/tag
+    when "lit" {^val e/value}
+    when "unary"
+      (let a (eval_const_sym e/arg))
+      (if ($absent? a) nil
+       elif (== e/op "neg") {^val (- a/val)}
+       elif (== e/op "not") {^val (! a/val)}
+       else nil)
+    when "binary"
+      (let l (eval_const_sym e/lhs))
+      (let r (eval_const_sym e/rhs))
+      (if (|| ($absent? l) ($absent? r)) nil
+       else
+         (match e/op
+           when "add" {^val (+ l/val r/val)}
+           when "sub" {^val (- l/val r/val)}
+           when "mul" {^val (* l/val r/val)}
+           when "eq"  {^val (== l/val r/val)}
+           when "ne"  {^val (!= l/val r/val)}
+           when "lt"  {^val (< l/val r/val)}
+           when "le"  {^val (<= l/val r/val)}
+           when "gt"  {^val (> l/val r/val)}
+           when "ge"  {^val (>= l/val r/val)}
+           when "and" {^val (&& l/val r/val)}
+           when "or"  {^val (|| l/val r/val)}
+           else nil))
+    else nil))
+
+# Find an ordering fact relating lk and rk (either direct or flipped).
+(fn find_order_fact [facts : (List Any), lk : Str, rk : Str] : Map?
+  (for f in facts
+    (if (== f/kind "order")
+      (if (&& (== f/lhs_key lk) (== f/rhs_key rk))
+        (return {^dir "direct" ^fact f})
+      elif (&& (== f/lhs_key rk) (== f/rhs_key lk))
+        (return {^dir "flipped" ^fact f}))))
+  nil)
+
+# Discharge a symbolic proposition using checked Math lemmas and facts.
+# Returns a Math proof term, or nil if unprovable.
+(fn prove_sym_prop [p : Map, amap : Map, facts : (List Any), depth : Int = 0]
+  (let p_key (sym_prop_key p))
+  (let p_math (sym_prop_to_math p amap))
+  # 1. Exact fact hit.
+  (for f in facts
+    (if (&& (== f/kind "prop") (== f/key p_key))
+      (return f/proof)))
+  # 2. Constant evaluation.
+  (let cv (eval_const_sym p))
+  (if (&& ($present? cv) (== cv/val true))
+    (if (== p/tag "lit") (return (at "True.intro"))
+     elif (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Int"))
+       (return (at "EqMathInt.refl" (sym_to_math p/lhs amap)))
+     elif (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Bool"))
+       (return (at "EqBool.refl" (sym_to_math p/lhs amap)))
+     elif (&& (== p/tag "binary") (|| (== p/op "lt") (|| (== p/op "le") (|| (== p/op "gt") (|| (== p/op "ge") (== p/op "ne"))))))
+       (return (at "EqBool.refl" (bt)))
+     elif (&& (== p/tag "unary") (== p/op "not"))
+       (return (at "EqBool.refl" (bf)))))
+  # 3. Structural connectives.
+  (if (&& (== p/tag "lit") (== p/value true))
+    (return (at "True.intro")))
+  (if (&& (== p/tag "binary") (== p/op "and"))
+    (let lp (prove_sym_prop p/lhs amap facts depth))
+    (let rp (prove_sym_prop p/rhs amap facts depth))
+    (if (&& ($present? lp) ($present? rp))
+      (return (pair (sym_prop_to_math p/lhs amap) (sym_prop_to_math p/rhs amap) lp rp))
+    else
+      (return nil)))
+  (if (&& (== p/tag "binary") (== p/op "or"))
+    (let lm (sym_prop_to_math p/lhs amap))
+    (let rm (sym_prop_to_math p/rhs amap))
+    (let lp (prove_sym_prop p/lhs amap facts depth))
+    (if ($present? lp) (return (at "Or.left" lm rm lp)))
+    (let rp (prove_sym_prop p/rhs amap facts depth))
+    (if ($present? rp) (return (at "Or.right" lm rm rp))))
+  # 4. Equality over MathInt.
+  (if (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Int"))
+    (let lk (sym_key p/lhs))
+    (let rk (sym_key p/rhs))
+    (let lm (sym_to_math p/lhs amap))
+    (let rm (sym_to_math p/rhs amap))
+    (if (== lk rk) (return (at "EqMathInt.refl" lm)))
+    # (- (- x)) == x or x == (- (- x))
+    (if (&& (== p/lhs/tag "unary") (== p/lhs/op "neg")
+            (== p/lhs/arg/tag "unary") (== p/lhs/arg/op "neg")
+            (== (sym_key p/lhs/arg/arg) rk))
+      (return (at "MathInt.negate_involutive" rm)))
+    (if (&& (== p/rhs/tag "unary") (== p/rhs/op "neg")
+            (== p/rhs/arg/tag "unary") (== p/rhs/arg/op "neg")
+            (== (sym_key p/rhs/arg/arg) lk))
+      (return (at "EqMathInt.symm" rm lm (at "MathInt.negate_involutive" lm))))
+    # Direct or symmetric eq_int fact
+    (for f in facts
+      (if (== f/kind "eq_int")
+        (if (&& (== f/lhs_key lk) (== f/rhs_key rk)) (return f/proof)
+         elif (&& (== f/lhs_key rk) (== f/rhs_key lk))
+           (return (at "EqMathInt.symm" f/lhs_math f/rhs_math f/proof))))))
+  # 5. Equality over Bool.
+  (if (&& (== p/tag "binary") (== p/op "eq") (== p/lhs/ty "Bool"))
+    (let lk (sym_key p/lhs))
+    (let rk (sym_key p/rhs))
+    (let lm (sym_to_math p/lhs amap))
+    (if (== lk rk) (return (at "EqBool.refl" lm)))
+    (for f in facts
+      (if (== f/kind "eq_bool")
+        (if (&& (== f/lhs_key lk) (== f/rhs_key rk)) (return f/proof)
+         elif (&& (== f/lhs_key rk) (== f/rhs_key lk))
+           (return (at "EqBool.subst" f/lhs_math f/rhs_math
+             (lambda "_b" (bty) (eq_bool (n "_b") f/lhs_math))
+             f/proof (at "EqBool.refl" f/lhs_math)))))))
+  # 6. Integer comparisons (ge, le, lt, gt, ne) via reflexivity & ordering facts.
+  (if (&& (== p/tag "binary") (== p/lhs/ty "Int")
+          (|| (== p/op "ge") (|| (== p/op "le") (|| (== p/op "lt") (|| (== p/op "gt") (== p/op "ne"))))))
+    (let lk (sym_key p/lhs))
+    (let rk (sym_key p/rhs))
+    (let lm (sym_to_math p/lhs amap))
+    (let rm (sym_to_math p/rhs amap))
+    # Reflexive ge / le: a >= a, a <= a.
+    (if (== lk rk)
+      (if (== p/op "ge") (return (vconst "int_ge_refl" lm))
+       elif (== p/op "le") (return (vconst "int_le_refl" lm))))
+    # Special sign lemma: (- a) >= 0 when compare a 0 = lt.
+    (if (&& (== p/op "ge") (== p/lhs/tag "unary") (== p/lhs/op "neg")
+            (== p/rhs/tag "lit") (== p/rhs/value 0))
+      (let ak (sym_key p/lhs/arg))
+      (let found (find_order_fact facts ak "L:Int:0"))
+      (if (&& ($present? found) (== found/dir "direct") (== found/fact/ord "lt"))
+        (return (vconst "lt_zero_to_neg_ge_zero" found/fact/lhs_math found/fact/proof))))
+    # Direct or flipped ordering fact.
+    (let found (find_order_fact facts lk rk))
+    (if ($present? found)
+      (let ord found/fact/ord)
+      (let pf found/fact/proof)
+      (if (== found/dir "direct")
+        (let lname
+          (if (&& (== p/op "lt") (== ord "lt")) "int_lt_from_lt"
+           elif (&& (== p/op "le") (== ord "lt")) "int_le_from_lt"
+           elif (&& (== p/op "le") (== ord "eq")) "int_le_from_eq"
+           elif (&& (== p/op "ge") (== ord "eq")) "int_ge_from_eq"
+           elif (&& (== p/op "ge") (== ord "gt")) "int_ge_from_gt"
+           elif (&& (== p/op "gt") (== ord "gt")) "int_gt_from_gt"
+           elif (&& (== p/op "ne") (== ord "lt")) "int_ne_from_lt"
+           elif (&& (== p/op "ne") (== ord "gt")) "int_ne_from_gt"
+           else nil))
+        (if ($present? lname) (return (vconst lname lm rm pf))))
+      (if (== found/dir "flipped")
+        (let lname
+          (if (&& (== p/op "ge") (== ord "lt")) "int_ge_from_flipped_lt"
+           elif (&& (== p/op "ge") (== ord "eq")) "int_ge_from_flipped_eq"
+           elif (&& (== p/op "gt") (== ord "lt")) "int_gt_from_flipped_lt"
+           elif (&& (== p/op "le") (== ord "gt")) "int_le_from_flipped_gt"
+           elif (&& (== p/op "le") (== ord "eq")) "int_le_from_flipped_eq"
+           elif (&& (== p/op "lt") (== ord "gt")) "int_lt_from_flipped_gt"
+           elif (&& (== p/op "ne") (== ord "lt")) "int_ne_from_flipped_lt"
+           elif (&& (== p/op "ne") (== ord "gt")) "int_ne_from_flipped_gt"
+           else nil))
+        (if ($present? lname) (return (vconst lname lm rm pf))))))
+  # 7. Contradiction in facts (False or false = true or true = false).
+  (for f in facts
+    (if (&& (== f/kind "prop") (== f/ast/tag "lit") (== f/ast/value false))
+      (return (apply f/proof p_math)))
+    (if (&& (== f/kind "eq_bool") (== f/lhs_key "L:Bool:false") (== f/rhs_key "L:Bool:true"))
+      (return (apply (vconst "bool_false_neq_true" f/proof) p_math)))
+    (if (&& (== f/kind "eq_bool") (== f/lhs_key "L:Bool:true") (== f/rhs_key "L:Bool:false"))
+      (return (apply (vconst "bool_true_neq_false" f/proof) p_math))))
+  # 8. Case split on an Or hypothesis in facts (bounded depth).
+  (if (< depth 3)
+    (repeat i in ($size facts)
+      (let f (facts .get i))
+      (if (== f/kind "or")
+        (let rest ($filter facts (fn [x] (!= x f))))
+        (let hl_name ($to_str "_orl_" depth "_" i))
+        (let hr_name ($to_str "_orr_" depth "_" i))
+        (let fl (add_prop_fact rest f/lhs_ast amap (n hl_name)))
+        (let fr (add_prop_fact rest f/rhs_ast amap (n hr_name)))
+        (let pl (prove_sym_prop p amap fl (+ depth 1)))
+        (let pr (prove_sym_prop p amap fr (+ depth 1)))
+        (if (&& ($present? pl) ($present? pr))
+          (return (apply f/proof p_math
+            (lambda hl_name f/lhs_math pl)
+            (lambda hr_name f/rhs_math pr)))))))
+  nil)
+
+# ---------------------------------------------------------------------------
+# Concrete-order symbolic State helper (matches State.put / State.restrict)
+# ---------------------------------------------------------------------------
+
+(fn state_list_to_math [entries : (List Any), idx : Int]
+  (if (>= idx ($size entries))
+    (at "State.empty")
+  else
+    (let e (entries .get idx))
+    (at "State.cons" (nat_to_math e/id) (wrap_val e/ty e/val_math)
+        (state_list_to_math entries (+ idx 1)))))
+
+(fn state_list_lookup [entries : (List Any), id : Int] : Map
+  (for e in entries
+    (if (== e/id id) (return e)))
+  nil)
+
+(fn state_list_put [entries : (List Any), id : Int, ty : Str, val_math, val_sym : Map] : (List Any)
+  (let kept ($filter entries (fn [e] (!= e/id id))))
+  [{^id id ^ty ty ^val_math val_math ^val_sym val_sym} kept...])
+
+(fn state_list_restrict [entries : (List Any), outer : (List Any)] : (List Any)
+  (let outer_ids ($map outer (fn [e] e/id)))
+  ($filter entries (fn [e] ($contains? outer_ids e/id))))
+
+# ---------------------------------------------------------------------------
+# General Loop-Free CPS Proof Assembler (handles abs, max, caller, match,
+# value-if, short-circuit &&/||, nested blocks, and acyclic calls)
+# ---------------------------------------------------------------------------
+
+(fn fresh_sym [counter, prefix : Str] : Str
+  (let k (counter .get))
+  (counter .set (+ k 1))
+  ($to_str prefix "_" k))
+
+(fn build_args_match [params : (List Any), vals : (List Any), idx : Int]
+  (if (>= idx ($size params))
+    (c "ArgsMatch.nil")
+  else
+    (let p (params .get idx))
+    (let v (vals .get idx))
+    (c "ArgsMatch.cons" (nat_to_math p/id) (ty_to_math p/ty)
+       (params_to_math params (+ idx 1))
+       (wrap_val p/ty v/val_math)
+       (values_from_terms params ($map vals (fn [x] x/val_math)) (+ idx 1))
+       (c "EqTy.refl" (ty_to_math p/ty))
+       (build_args_match params vals (+ idx 1)))))
+
+(fn build_callee_pre_proof [callee_fun : Map, arg_vals : (List Any), amap : Map, facts : (List Any)]
+  (let actuals_list ($map arg_vals (fn [v] v/val_math)))
+  (let actuals (values_from_terms callee_fun/params actuals_list 0))
+  (let callee_sym_env {})
+  (repeat i in ($size callee_fun/params)
+    (let p (callee_fun/params .get i))
+    (callee_sym_env .set p/name ((arg_vals .get i) .get "val_sym")))
+  (let req_sym (subst_spec_sym callee_fun/spec/requires callee_sym_env))
+  (let req_pf (prove_sym_prop req_sym amap facts))
+  (if ($absent? req_pf) (return nil))
+  # Build existential witnesses for callee.Pre actuals.
+  (fn wrap_wit [idx : Int, vmap : Map, terms : (List Any)]
+    (if (>= idx ($size callee_fun/params))
+      (let a_m (values_from_terms callee_fun/params terms 0))
+      (pair (c "EqValues" a_m actuals) (spec_prop_to_math callee_fun/spec/requires vmap)
+            (c "EqValues.refl" actuals) req_pf)
+    else
+      (let p (callee_fun/params .get idx))
+      (let v (arg_vals .get idx))
+      (let pred_lam
+        (lambda ($to_str "_pre_" p/name) (carrier_for p/ty)
+          (wrap_exists_params callee_fun/params (+ idx 1) "_pre_"
+            (fn [vm ts]
+              (and_p (c "EqValues" (values_from_terms callee_fun/params ts 0) actuals)
+                     (spec_prop_to_math callee_fun/spec/requires vm)))
+            (vmap .assoc p/name (n ($to_str "_pre_" p/name)))
+            [terms... (n ($to_str "_pre_" p/name))])))
+      (witness (carrier_for p/ty) pred_lam v/val_math
+        (wrap_wit (+ idx 1) (vmap .assoc p/name v/val_math) [terms... v/val_math]))))
+  (wrap_wit 0 {} []))
+
+# Transport callee_ens(q_0..q_{m-1}, res) along q_i = arg_i to callee_ens(arg_0..arg_{m-1}, res).
+(fn transport_callee_ens [callee_fun : Map, eq_list : (List Any), q_terms : (List Any),
+                          arg_terms : (List Any), res_term, idx : Int, pf]
+  (if (>= idx ($size callee_fun/params))
+    pf
+  else
+    (let p (callee_fun/params .get idx))
+    (let q_i (q_terms .get idx))
+    (let a_i (arg_terms .get idx))
+    (let eq_i (eq_list .get idx))
+    (let x_var (n "_tr_x"))
+    (let vmap {})
+    (repeat j in ($size callee_fun/params)
+      (let pj (callee_fun/params .get j))
+      (if (< j idx) (vmap .set pj/name (arg_terms .get j))
+       elif (== j idx) (vmap .set pj/name x_var)
+       else (vmap .set pj/name (q_terms .get j))))
+    (vmap .set "result" res_term)
+    (let motive (lambda "_tr_x" (carrier_for p/ty) (spec_prop_to_math callee_fun/spec/ensures vmap)))
+    (let next_pf
+      (if (== p/ty "Int")
+        (at "EqMathInt.subst" q_i a_i motive eq_i pf)
+      else
+        (at "EqBool.subst" q_i a_i motive eq_i pf)))
+    (transport_callee_ens callee_fun eq_list q_terms arg_terms res_term (+ idx 1) next_pf)))
+
+# Unpack callee Post existentials, derive q_i = arg_i, transport ensures, and invoke cont.
+(fn unpack_callee_post [callee_fun : Map, actuals, ret_val_term, post_pf,
+                        arg_vals : (List Any), goal_math, counter, cont]
+  (fn peel_params [idx : Int, vmap : Map, q_terms : (List Any), pf]
+    (if (>= idx ($size callee_fun/params))
+      (let rty (carrier_for callee_fun/return_type))
+      (let res_name (fresh_sym counter "_cres"))
+      (let res_var (n res_name))
+      (let full_map (vmap .assoc "result" res_var))
+      (let q_vals (values_from_terms callee_fun/params q_terms 0))
+      (let eq_vs_t (c "EqValues" q_vals actuals))
+      (let eq_v_t (c "EqVal" (wrap_val callee_fun/return_type res_var) ret_val_term))
+      (let ens_t (spec_prop_to_math callee_fun/spec/ensures full_map))
+      (let inner_pair_t (and_p eq_v_t ens_t))
+      (let outer_pair_t (and_p eq_vs_t inner_pair_t))
+      (let pair_name (fresh_sym counter "_cpair"))
+      (let pair_n (n pair_name))
+      (let eq_vs_pf (left eq_vs_t inner_pair_t pair_n))
+      (let rest_pf (right eq_vs_t inner_pair_t pair_n))
+      (let eq_v_pf (left eq_v_t ens_t rest_pf))
+      (let ens_pf (right eq_v_t ens_t rest_pf))
+      # Extract q_i = arg_i from EqValues q_vals actuals.
+      (let eq_list [])
+      (var cur_eq eq_vs_pf)
+      (repeat j in ($size callee_fun/params)
+        (let pj (callee_fun/params .get j))
+        (let qj (q_terms .get j))
+        (let aj ((arg_vals .get j) .get "val_math"))
+        (let q_tail (values_from_terms callee_fun/params q_terms (+ j 1)))
+        (let a_tail (values_from_terms callee_fun/params ($map arg_vals (fn [v] v/val_math)) (+ j 1)))
+        (let head_val_eq (vconst "eq_values_head" (wrap_val pj/ty qj) (wrap_val pj/ty aj) q_tail a_tail cur_eq))
+        (let head_eq
+          (if (== pj/ty "Int") (vconst "eq_val_int_inj" qj aj head_val_eq)
+            else (vconst "eq_val_bool_inj" qj aj head_val_eq)))
+        (eq_list .push head_eq)
+        (set cur_eq (vconst "eq_values_tail" (wrap_val pj/ty qj) (wrap_val pj/ty aj) q_tail a_tail cur_eq)))
+      (let arg_terms ($map arg_vals (fn [v] v/val_math)))
+      (let transported_ens (transport_callee_ens callee_fun eq_list q_terms arg_terms res_var 0 ens_pf))
+      (let body_res (cont res_name res_var eq_v_pf transported_ens))
+      (if ($absent? body_res) (return nil))
+      (apply pf goal_math (lambda_all [[res_name rty] [pair_name outer_pair_t]] body_res))
+    else
+      (let p (callee_fun/params .get idx))
+      (let qname (fresh_sym counter ($to_str "_cq_" p/name)))
+      (let qvar (n qname))
+      (let next_map (vmap .assoc p/name qvar))
+      (let next_q [q_terms... qvar])
+      (let next_body_t
+        (wrap_exists_params callee_fun/params (+ idx 1) "_post_"
+          (fn [vm ts]
+            (let rv (n "_post_result"))
+            (exists (carrier_for callee_fun/return_type)
+              (lambda "_post_result" (carrier_for callee_fun/return_type)
+                (and_p (c "EqValues" (values_from_terms callee_fun/params ts 0) actuals)
+                       (and_p (c "EqVal" (wrap_val callee_fun/return_type rv) ret_val_term)
+                              (spec_prop_to_math callee_fun/spec/ensures (vm .assoc "result" rv)))))))
+          next_map next_q))
+      (let hname (fresh_sym counter "_ch"))
+      (let inner (peel_params (+ idx 1) next_map next_q (n hname)))
+      (if ($absent? inner) (return nil))
+      (apply pf goal_math (lambda_all [[qname (carrier_for p/ty)] [hname next_body_t]] inner))))
+  (peel_params 0 {} [] post_pf))
+
+(fn sym_eval_args [ctx : Map, exprs : (List Any), idx : Int, st : Map, acc : (List Any), cont]
+  (let f ctx/f_const)
+  (let s_math (state_list_to_math st/entries 0))
+  (if (>= idx ($size exprs))
+    (cont acc (c "Derives.args_nil" f s_math) (c "Values.nil") st)
+  else
+    (let e (exprs .get idx))
+    (sym_eval_expr ctx e st (fn [v_info eval_pf st1]
+      (sym_eval_args ctx exprs (+ idx 1) st1 [acc... v_info] (fn [all_vals tail_pf tail_vals st2]
+        (let wv (wrap_val v_info/ty v_info/val_math))
+        (let step_pf (c "Derives.args_cons" f s_math
+          (expr_to_math e) (args_to_math exprs (+ idx 1))
+          wv tail_vals eval_pf tail_pf))
+        (cont all_vals step_pf (c "Values.cons" wv tail_vals) st2)))))))
+
+(fn sym_eval_expr [ctx : Map, expr : Map, st : Map, cont]
+  (let f ctx/f_const)
+  (let s_math (state_list_to_math st/entries 0))
+  (match expr/tag
+    when "lit"
+      (let vm (if (== expr/ty "Int") (int_to_math expr/value) else (bool_to_math expr/value)))
+      (let wv (wrap_val expr/ty vm))
+      (let pf (c "Derives.e_lit" f s_math wv))
+      (cont {^ty expr/ty ^val_math vm ^val_sym (mk_sym_lit expr/ty expr/value)} pf st)
+    when "var"
+      (let slot (state_list_lookup st/entries expr/id))
+      (let wv (wrap_val slot/ty slot/val_math))
+      (let pf (c "Derives.e_var" f s_math (nat_to_math expr/id) wv
+                 (at "EqLookup.refl" (at "State.present" wv))))
+      (cont {^ty slot/ty ^val_math slot/val_math ^val_sym slot/val_sym} pf st)
+    when "unary"
+      (sym_eval_expr ctx expr/arg st (fn [a_info a_pf st1]
+        (if (== expr/op "neg")
+          (let vm (at "MathInt.negate" a_info/val_math))
+          (let pf (c "Derives.e_neg" f s_math (expr_to_math expr/arg) a_info/val_math a_pf))
+          (cont {^ty "Int" ^val_math vm ^val_sym (mk_sym_unary "neg" a_info/val_sym "Int")} pf st1)
+        else
+          (let vm (c "bool_not" a_info/val_math))
+          (let pf (c "Derives.e_not" f s_math (expr_to_math expr/arg) a_info/val_math a_pf))
+          (cont {^ty "Bool" ^val_math vm ^val_sym (mk_sym_unary "not" a_info/val_sym "Bool")} pf st1))))
+    when "binary"
+      (if (|| (== expr/op "and") (== expr/op "or"))
+        # Short-circuit boolean evaluation via Bool.ind on LHS.
+        (sym_eval_expr ctx expr/lhs st (fn [l_info l_pf st1]
+          (let lm l_info/val_math)
+          (let l_sym l_info/val_sym)
+          (let cv (eval_const_sym l_sym))
+          (let am (expr_to_math expr/lhs))
+          (let bm (expr_to_math expr/rhs))
+          (if (&& ($present? cv) (== expr/op "and") (! cv/val))
+            (let pf (c "Derives.e_and_false" f s_math am bm l_pf))
+            (cont {^ty "Bool" ^val_math (bf) ^val_sym (mk_sym_lit "Bool" false)} pf st1)
+          elif (&& ($present? cv) (== expr/op "and") cv/val)
+            (sym_eval_expr ctx expr/rhs st1 (fn [r_info r_pf st2]
+              (let pf (c "Derives.e_and_true" f s_math am bm r_info/val_math l_pf r_pf))
+              (cont r_info pf st2)))
+          elif (&& ($present? cv) (== expr/op "or") cv/val)
+            (let pf (c "Derives.e_or_true" f s_math am bm l_pf))
+            (cont {^ty "Bool" ^val_math (bt) ^val_sym (mk_sym_lit "Bool" true)} pf st1)
+          elif (&& ($present? cv) (== expr/op "or") (! cv/val))
+            (sym_eval_expr ctx expr/rhs st1 (fn [r_info r_pf st2]
+              (let pf (c "Derives.e_or_false" f s_math am bm r_info/val_math l_pf r_pf))
+              (cont r_info pf st2)))
+          else
+            # General Bool.ind split on symbolic boolean LHS.
+            (let bname (fresh_sym ctx/counter "_scb"))
+            (let ename (fresh_sym ctx/counter "_sce"))
+            (let bvar (n bname))
+            (let evar (n ename))
+            (let transport (fn [target_bool]
+              (at "EqBool.subst" lm target_bool
+                (lambda "_tb" (bty) (evals f s_math am (vb (n "_tb")))) evar l_pf)))
+            (let f_false {^kind "eq_bool" ^lhs_key (sym_key l_sym) ^rhs_key "L:Bool:false"
+                          ^lhs_math lm ^rhs_math (bf) ^proof evar})
+            (let f_true  {^kind "eq_bool" ^lhs_key (sym_key l_sym) ^rhs_key "L:Bool:true"
+                          ^lhs_math lm ^rhs_math (bt) ^proof evar})
+            (let st_false (st1 .assoc "facts" [st1/facts... f_false]))
+            (let st_true  (st1 .assoc "facts" [st1/facts... f_true]))
+            (let on_false
+              (if (== expr/op "and")
+                (cont {^ty "Bool" ^val_math (bf) ^val_sym (mk_sym_lit "Bool" false)}
+                      (c "Derives.e_and_false" f s_math am bm (transport (bf))) st_false)
+              else
+                (sym_eval_expr ctx expr/rhs st_false (fn [r_info r_pf st2]
+                  (cont r_info (c "Derives.e_or_false" f s_math am bm r_info/val_math (transport (bf)) r_pf) st2)))))
+            (let on_true
+              (if (== expr/op "and")
+                (sym_eval_expr ctx expr/rhs st_true (fn [r_info r_pf st2]
+                  (cont r_info (c "Derives.e_and_true" f s_math am bm r_info/val_math (transport (bt)) r_pf) st2)))
+              else
+                (cont {^ty "Bool" ^val_math (bt) ^val_sym (mk_sym_lit "Bool" true)}
+                      (c "Derives.e_or_true" f s_math am bm (transport (bt))) st_true)))
+            (if (|| ($absent? on_false) ($absent? on_true)) (return nil))
+            (apply (at "Bool.ind"
+              (lambda bname (bty) (implies (eq_bool lm bvar) ctx/goal_math))
+              (lambda ename (eq_bool lm (bf)) on_false)
+              (lambda ename (eq_bool lm (bt)) on_true) lm) (at "EqBool.refl" lm)))))
+      else
+        (sym_eval_expr ctx expr/lhs st (fn [l_info l_pf st1]
+          (sym_eval_expr ctx expr/rhs st1 (fn [r_info r_pf st2]
+            (let am (expr_to_math expr/lhs))
+            (let bm (expr_to_math expr/rhs))
+            (let lm l_info/val_math)
+            (let rm r_info/val_math)
+            (let res_sym (mk_sym_binary expr/op l_info/val_sym r_info/val_sym expr/ty))
+            (match expr/op
+              when "add"
+                (cont {^ty "Int" ^val_math (at "MathInt.add" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_add" f s_math am bm lm rm l_pf r_pf) st2)
+              when "sub"
+                (cont {^ty "Int" ^val_math (at "MathInt.sub" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_sub" f s_math am bm lm rm l_pf r_pf) st2)
+              when "mul"
+                (cont {^ty "Int" ^val_math (at "MathInt.mul" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_mul" f s_math am bm lm rm l_pf r_pf) st2)
+              when "lt"
+                (cont {^ty "Bool" ^val_math (c "int_lt" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_lt" f s_math am bm lm rm l_pf r_pf) st2)
+              when "le"
+                (cont {^ty "Bool" ^val_math (c "int_le" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_le" f s_math am bm lm rm l_pf r_pf) st2)
+              when "gt"
+                (cont {^ty "Bool" ^val_math (c "int_gt" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_gt" f s_math am bm lm rm l_pf r_pf) st2)
+              when "ge"
+                (cont {^ty "Bool" ^val_math (c "int_ge" lm rm) ^val_sym res_sym}
+                      (c "Derives.e_ge" f s_math am bm lm rm l_pf r_pf) st2)
+              when "eq"
+                (if (== expr/lhs/ty "Int")
+                  (cont {^ty "Bool" ^val_math (c "int_eq" lm rm) ^val_sym res_sym}
+                        (c "Derives.e_eq_int" f s_math am bm lm rm l_pf r_pf) st2)
+                else
+                  (cont {^ty "Bool" ^val_math (c "bool_eq" lm rm) ^val_sym res_sym}
+                        (c "Derives.e_eq_bool" f s_math am bm lm rm l_pf r_pf) st2))
+              when "ne"
+                (if (== expr/lhs/ty "Int")
+                  (cont {^ty "Bool" ^val_math (c "int_ne" lm rm) ^val_sym res_sym}
+                        (c "Derives.e_ne_int" f s_math am bm lm rm l_pf r_pf) st2)
+                else
+                  (cont {^ty "Bool" ^val_math (c "bool_not" (c "bool_eq" lm rm)) ^val_sym res_sym}
+                        (c "Derives.e_ne_bool" f s_math am bm lm rm l_pf r_pf) st2))
+              else nil))))))
+    when "call"
+      (if (! ($has_key? ctx/callees expr/callee_name))
+        (return nil))
+      (let callee (ctx/callees .get expr/callee_name))
+      (sym_eval_args ctx expr/args 0 st [] (fn [arg_vals args_pf actuals st1]
+        (let pre_pf (build_callee_pre_proof callee/fun arg_vals st1/amap st1/facts))
+        (if ($absent? pre_pf) (return nil))
+        (let typed_pf (build_args_match callee/fun/params arg_vals 0))
+        (let callee_id_m (nat_to_math callee/fun/id))
+        (let outcome
+          (c "invoke_with_contract" f callee_id_m callee/fn_math
+             (c callee/pre_name) (c callee/post_name) (c callee/theorem_name)
+             actuals typed_pf pre_pf))
+        (let rval_name (fresh_sym ctx/counter "_crv"))
+        (let rpair_name (fresh_sym ctx/counter "_crp"))
+        (let rval_var (n rval_name))
+        (let inv_t (invokes f callee_id_m actuals rval_var))
+        (let post_t (apply (c callee/post_name) actuals rval_var))
+        (let inv_pf (left inv_t post_t (n rpair_name)))
+        (let post_pf (right inv_t post_t (n rpair_name)))
+        (let unpacked
+          (unpack_callee_post callee/fun actuals rval_var post_pf arg_vals ctx/goal_math ctx/counter
+            (fn [res_name res_var eq_v_pf transported_ens]
+              (let next_amap (st1/amap .assoc res_name res_var))
+              (let res_atom (mk_sym_atom res_name callee/fun/return_type))
+              (let callee_sym_env {^result res_atom})
+              (repeat i in ($size callee/fun/params)
+                (let p (callee/fun/params .get i))
+                (callee_sym_env .set p/name ((arg_vals .get i) .get "val_sym")))
+              (let ens_sym (subst_spec_sym callee/fun/spec/ensures callee_sym_env))
+              (let next_facts (add_prop_fact st1/facts ens_sym next_amap transported_ens))
+              (let next_st ((st1 .assoc "amap" next_amap) .assoc "facts" next_facts))
+              # Transport Derives.invoke from rval_var to wrap_val(res_var) using symm(eq_v_pf).
+              (let wrapped (wrap_val callee/fun/return_type res_var))
+              (let sym_eq_v (c "EqVal.symm" wrapped rval_var eq_v_pf))
+              (let inv_wrapped
+                (c "EqVal.subst" rval_var wrapped
+                  (lambda "_rv" (c "Val") (invokes f callee_id_m actuals (n "_rv")))
+                  sym_eq_v inv_pf))
+              (let call_pf (c "Derives.e_call" f s_math callee_id_m
+                (args_to_math expr/args 0) actuals wrapped args_pf inv_wrapped))
+              (cont {^ty callee/fun/return_type ^val_math res_var ^val_sym res_atom} call_pf next_st))))
+        (if ($absent? unpacked) (return nil))
+        (apply outcome ctx/goal_math
+          (lambda_all [[rval_name (c "Val")] [rpair_name (and_p inv_t post_t)]] unpacked))))
+    else nil))
+
+(fn cmp_op_bool [op : Str, on_lt, on_eq, on_gt, o]
+  (at "MathInt.Ordering.rec" (lambda "_" (order_ty) (bty)) on_lt on_eq on_gt o))
+
+(fn int_cmp_truth_table [op : Str] : Map
+  (match op
+    when "lt" {^lt true  ^eq false ^gt false}
+    when "le" {^lt true  ^eq true  ^gt false}
+    when "gt" {^lt false ^eq false ^gt true}
+    when "ge" {^lt false ^eq true  ^gt true}
+    when "eq" {^lt false ^eq true  ^gt false}
+    when "ne" {^lt true  ^eq false ^gt true}
+    else nil))
+
+(fn sym_exec_seq [ctx : Map, stmts : (List Any), idx : Int, st : Map, cont]
+  (let n ($size stmts))
+  (let f ctx/f_const)
+  (if (>= idx n)
+    (cont st (c "Derives.s_skip" f (state_list_to_math st/entries 0)))
+  elif (== idx (- n 1))
+    (sym_exec_stmt ctx (stmts .get idx) st cont)
+  else
+    (let first_s (stmts .get idx))
+    (let rest_m (stmt_seq_to_math stmts (+ idx 1)))
+    (let s0_math (state_list_to_math st/entries 0))
+    (sym_exec_stmt ctx first_s st (fn [mid_st pf1]
+      (let mid_math (state_list_to_math mid_st/entries 0))
+      (sym_exec_seq ctx stmts (+ idx 1) mid_st (fn [out_st pf2]
+        (let out_math (state_list_to_math out_st/entries 0))
+        (cont out_st (c "Derives.s_seq" f s0_math (stmt_to_math first_s) rest_m mid_math out_math pf1 pf2))))))))
+
+(fn sym_exec_stmt [ctx : Map, stmt : Map, st : Map, cont]
+  (let f ctx/f_const)
+  (let s_math (state_list_to_math st/entries 0))
+  (match stmt/tag
+    when "skip"
+      (cont st (c "Derives.s_skip" f s_math))
+    when "declare"
+      (sym_eval_expr ctx stmt/init st (fn [v_info eval_pf st1]
+        (let wv (wrap_val stmt/ty v_info/val_math))
+        (let pf (c "Derives.s_declare" f s_math (nat_to_math stmt/id)
+          (ty_to_math stmt/ty) (mut_to_math stmt/mut) (expr_to_math stmt/init) wv
+          (at "EqLookup.refl" (at "State.missing")) eval_pf))
+        (let next_entries (state_list_put st1/entries stmt/id stmt/ty v_info/val_math v_info/val_sym))
+        (cont (st1 .assoc "entries" next_entries) pf)))
+    when "assign"
+      (sym_eval_expr ctx stmt/rhs st (fn [v_info eval_pf st1]
+        (let wv (wrap_val v_info/ty v_info/val_math))
+        (let pf (c "Derives.s_assign" f s_math (nat_to_math stmt/id)
+          (expr_to_math stmt/rhs) wv (at "EqBool.refl" (bt)) eval_pf))
+        (let next_entries (state_list_put st1/entries stmt/id v_info/ty v_info/val_math v_info/val_sym))
+        (cont (st1 .assoc "entries" next_entries) pf)))
+    when "seq"
+      (sym_exec_seq ctx stmt/stmts 0 st cont)
+    when "block"
+      (let outer_entries st/entries)
+      (sym_exec_stmt ctx stmt/body st (fn [out_st body_pf]
+        (let out_math (state_list_to_math out_st/entries 0))
+        (let pf (c "Derives.s_block" f s_math (stmt_to_math stmt/body) out_math body_pf))
+        (let restricted (state_list_restrict out_st/entries outer_entries))
+        (cont (out_st .assoc "entries" restricted) pf)))
+    when "if"
+      (let cond_m (expr_to_math stmt/cond))
+      (let then_m (stmt_to_math stmt/then))
+      (let else_m (stmt_to_math stmt/else))
+      (sym_eval_expr ctx stmt/cond st (fn [c_info c_pf st1]
+        (let c_sym c_info/val_sym)
+        (let cv (eval_const_sym c_sym))
+        (if ($present? cv)
+          (if cv/val
+            (sym_exec_stmt ctx stmt/then st1 (fn [out_st br_pf]
+              (cont out_st (c "Derives.s_if_true" f s_math cond_m then_m else_m
+                (state_list_to_math out_st/entries 0) c_pf br_pf))))
+          else
+            (sym_exec_stmt ctx stmt/else st1 (fn [out_st br_pf]
+              (cont out_st (c "Derives.s_if_false" f s_math cond_m then_m else_m
+                (state_list_to_math out_st/entries 0) c_pf br_pf)))))
+        elif (&& (== c_sym/tag "binary") (== c_sym/lhs/ty "Int")
+                 ($present? (int_cmp_truth_table c_sym/op)))
+          # Integer comparison: reuse an already-known ordering fact if present,
+          # otherwise split on MathInt.Ordering.ind (MathInt.compare lhs rhs).
+          (let tt (int_cmp_truth_table c_sym/op))
+          (let lm (sym_to_math c_sym/lhs st1/amap))
+          (let rm (sym_to_math c_sym/rhs st1/amap))
+          (let cmp (at "MathInt.compare" lm rm))
+          (let tbl_lt (bool_to_math tt/lt))
+          (let tbl_eq (bool_to_math tt/eq))
+          (let tbl_gt (bool_to_math tt/gt))
+          (let existing (find_order_fact st1/facts (sym_key c_sym/lhs) (sym_key c_sym/rhs)))
+          (if ($present? existing)
+            (var eff_ord existing/fact/ord)
+            (var eff_pf existing/fact/proof)
+            (if (== existing/dir "flipped")
+              (let raw_ord_c
+                (if (== eff_ord "lt") (lt_o) elif (== eff_ord "eq") (eq_o) else (gt_o)))
+              (set eff_pf
+                (at "EqOrdering.subst" (at "MathInt.compare" rm lm) raw_ord_c
+                  (lambda "_xo" (order_ty) (eq_ord cmp (vconst "flip_order" (n "_xo"))))
+                  eff_pf (vconst "MathInt.compare_flip" rm lm)))
+              (set eff_ord (if (== eff_ord "lt") "gt" elif (== eff_ord "gt") "lt" else "eq")))
+            (let ord_c (if (== eff_ord "lt") (lt_o) elif (== eff_ord "eq") (eq_o) else (gt_o)))
+            (let takes_then (tt .get eff_ord))
+            (let guard_pf
+              (at "EqOrdering.subst" cmp ord_c
+                (lambda "_oo" (order_ty)
+                  (evals f s_math cond_m (vb (cmp_op_bool c_sym/op tbl_lt tbl_eq tbl_gt (n "_oo")))))
+                eff_pf c_pf))
+            (if takes_then
+              (sym_exec_stmt ctx stmt/then st1 (fn [out_st br_pf]
+                (cont out_st (c "Derives.s_if_true" f s_math cond_m then_m else_m
+                  (state_list_to_math out_st/entries 0) guard_pf br_pf))))
+            else
+              (sym_exec_stmt ctx stmt/else st1 (fn [out_st br_pf]
+                (cont out_st (c "Derives.s_if_false" f s_math cond_m then_m else_m
+                  (state_list_to_math out_st/entries 0) guard_pf br_pf)))))
+          else
+            (let oname (fresh_sym ctx/counter "_ord"))
+            (let hname (fresh_sym ctx/counter "_oh"))
+            (let ovar (n oname))
+            (let hvar (n hname))
+            (let build_case (fn [ord_str : Str, ord_c, takes_then : Bool]
+              (let guard_pf
+                (at "EqOrdering.subst" cmp ord_c
+                  (lambda "_oo" (order_ty)
+                    (evals f s_math cond_m (vb (cmp_op_bool c_sym/op tbl_lt tbl_eq tbl_gt (n "_oo")))))
+                  hvar c_pf))
+              (let ofact {^kind "order" ^lhs_key (sym_key c_sym/lhs) ^rhs_key (sym_key c_sym/rhs)
+                          ^lhs_math lm ^rhs_math rm ^ord ord_str ^proof hvar})
+              (let br_st (st1 .assoc "facts" [st1/facts... ofact]))
+              (if takes_then
+                (sym_exec_stmt ctx stmt/then br_st (fn [out_st br_pf]
+                  (cont out_st (c "Derives.s_if_true" f s_math cond_m then_m else_m
+                    (state_list_to_math out_st/entries 0) guard_pf br_pf))))
+              else
+                (sym_exec_stmt ctx stmt/else br_st (fn [out_st br_pf]
+                  (cont out_st (c "Derives.s_if_false" f s_math cond_m then_m else_m
+                    (state_list_to_math out_st/entries 0) guard_pf br_pf)))))))
+            (let b_lt (build_case "lt" (lt_o) tt/lt))
+            (let b_eq (build_case "eq" (eq_o) tt/eq))
+            (let b_gt (build_case "gt" (gt_o) tt/gt))
+            (if (|| ($absent? b_lt) (|| ($absent? b_eq) ($absent? b_gt))) (return nil))
+            (apply (at "MathInt.Ordering.ind"
+              (lambda oname (order_ty) (implies (eq_ord cmp ovar) ctx/goal_math))
+              (lambda hname (eq_ord cmp (lt_o)) b_lt)
+              (lambda hname (eq_ord cmp (eq_o)) b_eq)
+              (lambda hname (eq_ord cmp (gt_o)) b_gt) cmp) (at "EqOrdering.refl" cmp)))
+        else
+          # General Bool condition: split on Bool.ind.
+          (let bname (fresh_sym ctx/counter "_ifb"))
+          (let ename (fresh_sym ctx/counter "_ife"))
+          (let bvar (n bname))
+          (let evar (n ename))
+          (let cm c_info/val_math)
+          (let transport (fn [target_bool]
+            (at "EqBool.subst" cm target_bool
+              (lambda "_tb" (bty) (evals f s_math cond_m (vb (n "_tb")))) evar c_pf)))
+          (let f_false {^kind "eq_bool" ^lhs_key (sym_key c_sym) ^rhs_key "L:Bool:false"
+                        ^lhs_math cm ^rhs_math (bf) ^proof evar})
+          (let f_true  {^kind "eq_bool" ^lhs_key (sym_key c_sym) ^rhs_key "L:Bool:true"
+                        ^lhs_math cm ^rhs_math (bt) ^proof evar})
+          (let st_false (st1 .assoc "facts" [st1/facts... f_false]))
+          (let st_true  (st1 .assoc "facts" [st1/facts... f_true]))
+          (let on_false
+            (sym_exec_stmt ctx stmt/else st_false (fn [out_st br_pf]
+              (cont out_st (c "Derives.s_if_false" f s_math cond_m then_m else_m
+                (state_list_to_math out_st/entries 0) (transport (bf)) br_pf)))))
+          (let on_true
+            (sym_exec_stmt ctx stmt/then st_true (fn [out_st br_pf]
+              (cont out_st (c "Derives.s_if_true" f s_math cond_m then_m else_m
+                (state_list_to_math out_st/entries 0) (transport (bt)) br_pf)))))
+          (if (|| ($absent? on_false) ($absent? on_true)) (return nil))
+          (apply (at "Bool.ind"
+            (lambda bname (bty) (implies (eq_bool cm bvar) ctx/goal_math))
+            (lambda ename (eq_bool cm (bf)) on_false)
+            (lambda ename (eq_bool cm (bt)) on_true) cm) (at "EqBool.refl" cm)))))
+    when "while"
+      # Handle constant-false zero-trip while loops directly in symbolic execution.
+      (if (&& (== stmt/cond/tag "lit") (== stmt/cond/value false))
+        (let g_pf (c "Derives.e_lit" f s_math (vb (bf))))
+        (cont st (c "Derives.s_while_false" f s_math (expr_to_math stmt/cond) (stmt_to_math stmt/body) g_pf))
+      else
+        nil)
+    else nil))
+
+(fn build_param_bindings [params : (List Any), p_terms : (List Any), idx : Int] : Map
+  (if (>= idx ($size params))
+    {^entries [] ^bound (c "Derives.bind_nil")}
+  else
+    (let p (params .get idx))
+    (let tm (p_terms .get idx))
+    (let rest (build_param_bindings params p_terms (+ idx 1)))
+    (let rest_math (state_list_to_math rest/entries 0))
+    (let wv (wrap_val p/ty tm))
+    (let tail_vals (values_from_terms params p_terms (+ idx 1)))
+    (let bound (c "Derives.bind_cons" (nat_to_math p/id) (ty_to_math p/ty)
+      (params_to_math params (+ idx 1)) wv tail_vals rest_math
+      (c "EqTy.refl" (ty_to_math p/ty)) (at "EqLookup.refl" (at "State.missing")) rest/bound))
+    (let entry {^id p/id ^ty p/ty ^val_math tm ^val_sym (mk_sym_atom p/name p/ty)})
+    {^entries [entry rest/entries...] ^bound bound}))
+
+(fn build_post_witness [fun : Map, p_terms : (List Any), res_term, ens_pf]
+  (let actuals (values_from_terms fun/params p_terms 0))
+  (let rty (carrier_for fun/return_type))
+  (let wrapped_res (wrap_val fun/return_type res_term))
+  (fn wrap_w [idx : Int, vmap : Map, terms : (List Any)]
+    (if (>= idx ($size fun/params))
+      (let a_m (values_from_terms fun/params terms 0))
+      (let res_pred
+        (lambda "_post_result" rty
+          (and_p (c "EqValues" a_m actuals)
+                 (and_p (c "EqVal" (wrap_val fun/return_type (n "_post_result")) wrapped_res)
+                        (spec_prop_to_math fun/spec/ensures (vmap .assoc "result" (n "_post_result")))))))
+      (let inner
+        (pair (c "EqVal" wrapped_res wrapped_res)
+              (spec_prop_to_math fun/spec/ensures (vmap .assoc "result" res_term))
+              (c "EqVal.refl" wrapped_res) ens_pf))
+      (witness rty res_pred res_term
+        (pair (c "EqValues" actuals actuals)
+              (and_p (c "EqVal" wrapped_res wrapped_res)
+                     (spec_prop_to_math fun/spec/ensures (vmap .assoc "result" res_term)))
+              (c "EqValues.refl" actuals) inner))
+    else
+      (let p (fun/params .get idx))
+      (let p_tm (p_terms .get idx))
+      (let pred_lam
+        (lambda ($to_str "_post_" p/name) (carrier_for p/ty)
+          (wrap_exists_params fun/params (+ idx 1) "_post_"
+            (fn [vm ts]
+              (exists rty
+                (lambda "_post_result" rty
+                  (and_p (c "EqValues" (values_from_terms fun/params ts 0) actuals)
+                         (and_p (c "EqVal" (wrap_val fun/return_type (n "_post_result")) wrapped_res)
+                                (spec_prop_to_math fun/spec/ensures (vm .assoc "result" (n "_post_result"))))))))
+            (vmap .assoc p/name (n ($to_str "_post_" p/name)))
+            [terms... (n ($to_str "_post_" p/name))])))
+      (witness (carrier_for p/ty) pred_lam p_tm
+        (wrap_w (+ idx 1) (vmap .assoc p/name p_tm) [terms... p_tm]))))
+  (wrap_w 0 {} []))
+
+(fn assemble_loop_free [prog_const : Str, fun : Map, prefix : Str, contract : Map,
+                        callees : Map] : Map
+  (let f_const contract/f_const)
+  (let id_math contract/id_math)
+  (let fn_math contract/fn_math)
+  (let pre_const (c contract/pre_name))
+  (let post_const (c contract/post_name))
+  (let vs_var (n "_vs"))
+  (let counter ($cell 0))
+  (let lookup_pf (c "EqFunctionLookup.refl" (c "FunctionLookup.some" fn_math)))
+  # Unpack Pre(_vs) existentials and prove CallResult F id Post actuals, then transport to _vs.
+  (fn peel_pre [idx : Int, vmap : Map, p_terms : (List Any), pre_pf]
+    (let goal_vs (call_result f_const id_math post_const vs_var))
+    (if (>= idx ($size fun/params))
+      (let actuals (values_from_terms fun/params p_terms 0))
+      (let eq_vs_t (c "EqValues" actuals vs_var))
+      (let req_t (spec_prop_to_math fun/spec/requires vmap))
+      (let eq_vs_pf (left eq_vs_t req_t pre_pf))
+      (let req_pf (right eq_vs_t req_t pre_pf))
+      (let goal_actuals (call_result f_const id_math post_const actuals))
+      (let bound_info (build_param_bindings fun/params p_terms 0))
+      (let entry_math (state_list_to_math bound_info/entries 0))
+      (let sym_env {})
+      (let amap {})
+      (repeat j in ($size fun/params)
+        (let pj (fun/params .get j))
+        (sym_env .set pj/name (mk_sym_atom pj/name pj/ty))
+        (amap .set pj/name (p_terms .get j)))
+      (let req_sym (subst_spec_sym fun/spec/requires sym_env))
+      (let init_facts (add_prop_fact [] req_sym amap req_pf))
+      (let init_st {^entries bound_info/entries ^amap amap ^facts init_facts})
+      (let ctx {^f_const f_const ^goal_math goal_actuals ^callees callees ^counter counter})
+      (let proof_actuals
+        (sym_exec_stmt ctx fun/body init_st (fn [exit_st exec_pf]
+          (let exit_math (state_list_to_math exit_st/entries 0))
+          (sym_eval_expr ctx fun/result exit_st (fn [res_info res_pf final_st]
+            (let full_sym_env (sym_env .assoc "result" res_info/val_sym))
+            (let ens_sym (subst_spec_sym fun/spec/ensures full_sym_env))
+            (let ens_pf (prove_sym_prop ens_sym final_st/amap final_st/facts))
+            (if ($absent? ens_pf) (return nil))
+            (let wrapped (wrap_val fun/return_type res_info/val_math))
+            (let invoke_pf
+              (c "Derives.f_invoke" f_const id_math actuals wrapped
+                 (params_to_math fun/params 0) (ty_to_math fun/return_type)
+                 (stmt_to_math fun/body) (expr_to_math fun/result)
+                 entry_math exit_math lookup_pf bound_info/bound exec_pf res_pf))
+            (let post_pf (build_post_witness fun p_terms res_info/val_math ens_pf))
+            (return_value f_const id_math post_const actuals wrapped invoke_pf post_pf))))))
+      (if ($absent? proof_actuals) (return nil))
+      (c "EqValues.subst" actuals vs_var
+        (lambda "_xs" (c "Values") (call_result f_const id_math post_const (n "_xs")))
+        eq_vs_pf proof_actuals)
+    else
+      (let p (fun/params .get idx))
+      (let pname ($to_str "_p_" p/name))
+      (let pvar (n pname))
+      (let next_map (vmap .assoc p/name pvar))
+      (let next_terms [p_terms... pvar])
+      (let hname (fresh_sym counter "_preh"))
+      (let rest_t
+        (wrap_exists_params fun/params (+ idx 1) "_pre_"
+          (fn [vm ts] (and_p (c "EqValues" (values_from_terms fun/params ts 0) vs_var)
+                             (spec_prop_to_math fun/spec/requires vm)))
+          next_map next_terms))
+      (let inner (peel_pre (+ idx 1) next_map next_terms (n hname)))
+      (if ($absent? inner) (return nil))
+      (apply pre_pf goal_vs (lambda_all [[pname (carrier_for p/ty)] [hname rest_t]] inner))))
+  (let body_proof (peel_pre 0 {} [] (n "_pre_ok")))
+  (if ($absent? body_proof)
+    {^assembled false ^reason "could not discharge all loop-free verification conditions"}
+  else
+    (let inv_contract
+      (forall "_vs" (c "Values")
+        (implies (args_match (c "function_params" fn_math) vs_var)
+          (implies (apply pre_const vs_var) (call_result f_const id_math post_const vs_var)))))
+    (let total_name ($to_str prefix ".total"))
+    (let total_decl
+      (lemma total_name [] contract/total_stmt
+        (pair (found f_const id_math fn_math) inv_contract lookup_pf
+          (lambda_all [["_vs" (c "Values")]
+                       ["_typed" (args_match (c "function_params" fn_math) vs_var)]
+                       ["_pre_ok" (apply pre_const vs_var)]]
+            body_proof))))
+    {^assembled true
+     ^theorem_name total_name
+     ^declarations [contract/pre_decl contract/post_decl total_decl]}))
+
+# ---------------------------------------------------------------------------
+# Non-Terminating Loop Detection & Partial Correctness Assembler
+# ---------------------------------------------------------------------------
+
+(fn stmt_contains_while_true [stmt : Map] : Bool
+  (match stmt/tag
+    when "while"
+      (|| (&& (== stmt/cond/tag "lit") (== stmt/cond/value true))
+          (stmt_contains_while_true stmt/body))
+    when "seq"
+      (for s in stmt/stmts (if (stmt_contains_while_true s) (return true)))
+      false
+    when "block" (stmt_contains_while_true stmt/body)
+    else false))
+
+(fn stmt_has_real_loop [stmt : Map] : Bool
+  (match stmt/tag
+    when "while"
+      (! (&& (== stmt/cond/tag "lit") (== stmt/cond/value false)))
+    when "seq"
+      (for s in stmt/stmts (if (stmt_has_real_loop s) (return true)))
+      false
+    when "block" (stmt_has_real_loop stmt/body)
+    when "if" (|| (stmt_has_real_loop stmt/then) (stmt_has_real_loop stmt/else))
+    else false))
+
+# Build a proof of `∀ S out, execs F stmt S out -> False` when stmt unconditionally
+# executes a `(while true ...)` loop.
+(fn prove_stmt_impossible [f_const, stmt : Map]
+  (let s (n "_is"))
+  (let out (n "_io"))
+  (let d (n "_id"))
+  (match stmt/tag
+    when "while"
+      (if (&& (== stmt/cond/tag "lit") (== stmt/cond/value true))
+        (let bm (stmt_to_math stmt/body))
+        (lambda_all [["_is" (state)] ["_io" (state)]
+                     ["_id" (execs f_const (c "Syntax.while" (c "Syntax.lit" (vb (bt))) bm) s out)]]
+          (c "while_true_no_execution" f_const s out bm d))
+      else nil)
+    when "block"
+      (let inner (prove_stmt_impossible f_const stmt/body))
+      (if ($absent? inner) nil
+        else
+          (let bm (stmt_to_math stmt/body))
+          (lambda_all [["_is" (state)] ["_io" (state)]
+                       ["_id" (execs f_const (c "Syntax.block" bm) s out)]]
+            (vconst "block_impossible" f_const bm inner s out d)))
+    when "seq"
+      (prove_seq_impossible f_const stmt/stmts 0)
+    else nil))
+
+(fn prove_seq_impossible [f_const, stmts : (List Any), idx : Int]
+  (let n_s ($size stmts))
+  (if (>= idx n_s) nil
+   elif (== idx (- n_s 1)) (prove_stmt_impossible f_const (stmts .get idx))
+   else
+     (let a_stmt (stmts .get idx))
+     (let a_m (stmt_to_math a_stmt))
+     (let b_m (stmt_seq_to_math stmts (+ idx 1)))
+     (let s (n "_is"))
+     (let out (n "_io"))
+     (let d (n "_id"))
+     (let left_dead (prove_stmt_impossible f_const a_stmt))
+     (if ($present? left_dead)
+       (lambda_all [["_is" (state)] ["_io" (state)]
+                    ["_id" (execs f_const (c "Syntax.seq" a_m b_m) s out)]]
+         (vconst "seq_left_impossible" f_const a_m b_m left_dead s out d))
+     else
+       (let right_dead (prove_seq_impossible f_const stmts (+ idx 1)))
+       (if ($present? right_dead)
+         (lambda_all [["_is" (state)] ["_io" (state)]
+                      ["_id" (execs f_const (c "Syntax.seq" a_m b_m) s out)]]
+           (vconst "seq_right_impossible" f_const a_m b_m right_dead s out d))
+       else nil))))
+
+(fn assemble_while_true_partial [fun : Map, prefix : Str, contract : Map] : Map
+  (let dead (prove_stmt_impossible contract/f_const fun/body))
+  (if ($absent? dead)
+    (return {^assembled false ^reason "cannot prove non-terminating loop is unconditionally reached"}))
+  (let f_const contract/f_const)
+  (let id_math contract/id_math)
+  (let fn_math contract/fn_math)
+  (let lookup_pf (c "EqFunctionLookup.refl" (c "FunctionLookup.some" fn_math)))
+  (let vs (n "_vs"))
+  (let v (n "_v"))
+  (let pre_const (c contract/pre_name))
+  (let post_const (c contract/post_name))
+  (let part_inv
+    (bind_all [["_vs" (c "Values")] ["_v" (c "Val")]]
+      (implies (args_match (c "function_params" fn_math) vs)
+        (implies (apply pre_const vs)
+          (implies (invokes f_const id_math vs v) (apply post_const vs v))))))
+  (let part_name ($to_str prefix ".partial"))
+  (let part_decl
+    (lemma part_name [] contract/partial_stmt
+      (pair (found f_const id_math fn_math) part_inv lookup_pf
+        (lambda_all [["_vs" (c "Values")] ["_v" (c "Val")]
+                     ["_typed" (args_match (c "function_params" fn_math) vs)]
+                     ["_pre" (apply pre_const vs)]
+                     ["_inv" (invokes f_const id_math vs v)]]
+          (apply (vconst "invoke_body_impossible" f_const id_math
+            (params_to_math fun/params 0) (ty_to_math fun/return_type)
+            (stmt_to_math fun/body) (expr_to_math fun/result)
+            lookup_pf dead vs v (n "_inv"))
+            (apply post_const vs v))))))
+  {^assembled true
+   ^theorem_name part_name
+   ^declarations [contract/pre_decl contract/post_decl part_decl]})
+
+# ---------------------------------------------------------------------------
+# Loop Proof Assembly (while sum, repeat_sum, sum_to + int64 range bounds,
+# shifted-counter while sum, simple counter loop)
+# ---------------------------------------------------------------------------
+
+(fn is_var_id [e : Map, id : Int] : Bool (&& (== e/tag "var") (== e/id id)))
+(fn is_lit_int [e : Map, k : Int] : Bool (&& (== e/tag "lit") (== e/ty "Int") (== e/value k)))
+(fn is_add_id_one [e : Map, id : Int] : Bool
+  (&& (== e/tag "binary") (== e/op "add")
+      (|| (&& (is_var_id e/lhs id) (is_lit_int e/rhs 1))
+          (&& (is_lit_int e/lhs 1) (is_var_id e/rhs id)))))
+
+(fn is_sum_formula_spec [e : Map, acc_check, idx_check] : Bool
+  # Matches (== (* 2 acc) (* idx (+ idx 1))) or (== (* 2 acc) (* (- idx 1) idx))
+  (if (! (&& (== e/tag "binary") (== e/op "eq"))) (return false))
+  (let l e/lhs)
+  (let r e/rhs)
+  (&& (== l/tag "binary") (== l/op "mul") (is_lit_int l/lhs 2) (acc_check l/rhs)
+      (== r/tag "binary") (== r/op "mul") (idx_check r)))
+
+(fn is_idx_times_next [r : Map, var_id : Int] : Bool
+  (&& (is_var_id r/lhs var_id) (is_add_id_one r/rhs var_id)))
+
+(fn is_pred_times_idx [r : Map, var_id : Int] : Bool
+  (&& (== r/lhs/tag "binary") (== r/lhs/op "sub") (is_var_id r/lhs/lhs var_id) (is_lit_int r/lhs/rhs 1)
+      (is_var_id r/rhs var_id)))
+
+(fn is_ensures_sum_formula [ens : Map, n_id : Int] : Bool
+  (is_sum_formula_spec ens
+    (fn [e] (== e/tag "result"))
+    (fn [r] (is_idx_times_next r n_id))))
+
+# Extract `nn n` proof from @requires (supporting `n >= 0`, `0 <= n`, and conjunctions).
+(fn extract_nn_from_req [req : Map, n_id : Int, n_var, req_pf]
+  (if (&& (== req/tag "binary") (== req/op "ge") (is_var_id req/lhs n_id) (is_lit_int req/rhs 0))
+    (vconst "ge_zero_to_nn" n_var req_pf)
+  elif (&& (== req/tag "binary") (== req/op "le") (is_lit_int req/lhs 0) (is_var_id req/rhs n_id))
+    (vconst "le_zero_to_nn" n_var req_pf)
+  elif (&& (== req/tag "binary") (== req/op "and"))
+    (let vname (req_var_name req n_id))
+    (let vmap {})
+    (if (> ($str/byte_size vname) 0) (vmap .set vname n_var))
+    (let lm (spec_prop_to_math req/lhs vmap))
+    (let rm (spec_prop_to_math req/rhs vmap))
+    (let l_try (extract_nn_from_req req/lhs n_id n_var (left lm rm req_pf)))
+    (if ($present? l_try) l_try
+      else (extract_nn_from_req req/rhs n_id n_var (right lm rm req_pf)))
+  else nil))
+
+(fn req_var_name [req : Map, target_id : Int] : Str
+  (match req/tag
+    when "var" (if (== req/id target_id) req/name else "")
+    when "unary" (req_var_name req/arg target_id)
+    when "binary"
+      (let l (req_var_name req/lhs target_id))
+      (if (> ($str/byte_size l) 0) l else (req_var_name req/rhs target_id))
+    else ""))
+
+# Extract `EqBool (int_lt n 9223372036854775807) true` from @requires for $range int64 check.
+(fn extract_lt_max64_from_req [req : Map, n_id : Int, n_name : Str, n_var, req_pf]
+  (if (&& (== req/tag "binary") (== req/op "lt") (is_var_id req/lhs n_id) (is_lit_int req/rhs INT64_MAX))
+    req_pf
+  elif (&& (== req/tag "binary") (== req/op "and"))
+    (let vmap {^n_placeholder n_var})
+    (vmap .set n_name n_var)
+    (let lm (spec_prop_to_math req/lhs vmap))
+    (let rm (spec_prop_to_math req/rhs vmap))
+    (let l_try (extract_lt_max64_from_req req/lhs n_id n_name n_var (left lm rm req_pf)))
+    (if ($present? l_try) l_try
+      else (extract_lt_max64_from_req req/rhs n_id n_name n_var (right lm rm req_pf)))
+  else nil))
+
+(fn has_inv_clause [clauses : (List Any), pred] : Bool
+  (for cl in clauses
+    (if (pred cl) (return true)))
+  false)
+
+(fn check_while_sum_spec [lp : Map, n_id : Int, i_id : Int, s_id : Int] : Bool
+  (if (! lp/has_invariant) (return false))
+  (if ($absent? lp/effective_variant) (return false))
+  (let v lp/effective_variant)
+  (let var_ok (&& (== v/tag "binary") (== v/op "sub") (is_var_id v/lhs n_id) (is_var_id v/rhs i_id)))
+  (let inv0 (has_inv_clause lp/invariant (fn [cl]
+    (&& (== cl/tag "binary")
+        (|| (&& (== cl/op "le") (is_lit_int cl/lhs 0) (is_var_id cl/rhs i_id))
+            (&& (== cl/op "ge") (is_var_id cl/lhs i_id) (is_lit_int cl/rhs 0)))))))
+  (let inv1 (has_inv_clause lp/invariant (fn [cl]
+    (&& (== cl/tag "binary")
+        (|| (&& (== cl/op "le") (is_var_id cl/lhs i_id) (is_var_id cl/rhs n_id))
+            (&& (== cl/op "ge") (is_var_id cl/lhs n_id) (is_var_id cl/rhs i_id)))))))
+  (let inv2 (has_inv_clause lp/invariant (fn [cl]
+    (is_sum_formula_spec cl (fn [e] (is_var_id e s_id)) (fn [r] (is_idx_times_next r i_id))))))
+  (&& var_ok inv0 inv1 inv2))
+
+(fn check_counted_sum_spec [lp : Map, n_id : Int, s_id : Int, c_id : Int, hi_id : Int, is_range : Bool] : Bool
+  (if (! lp/has_invariant) (return false))
+  (if ($absent? lp/effective_variant) (return false))
+  (let v lp/effective_variant)
+  (let var_ok
+    (&& (== v/tag "binary") (== v/op "sub") (is_var_id v/rhs c_id)
+        (|| (is_var_id v/lhs hi_id)
+            (if is_range (is_add_id_one v/lhs n_id) else (is_var_id v/lhs n_id)))))
+  (let lo_lit (if is_range 1 else 0))
+  (let inv0 (has_inv_clause lp/invariant (fn [cl]
+    (&& (== cl/tag "binary")
+        (|| (&& (== cl/op "le") (is_lit_int cl/lhs lo_lit) (is_var_id cl/rhs c_id))
+            (&& (== cl/op "ge") (is_var_id cl/lhs c_id) (is_lit_int cl/rhs lo_lit)))))))
+  (let inv1 (has_inv_clause lp/invariant (fn [cl]
+    (&& (== cl/tag "binary") (== cl/op "le") (is_var_id cl/lhs c_id)
+        (if is_range (is_add_id_one cl/rhs n_id) else (is_var_id cl/rhs n_id))))))
+  (let inv2 (has_inv_clause lp/invariant (fn [cl]
+    (is_sum_formula_spec cl
+      (fn [e] (is_var_id e s_id))
+      (fn [r] (if is_range (is_pred_times_idx r c_id) else (is_idx_times_next r c_id)))))))
+  (&& var_ok inv0 inv1 inv2))
+
+# Build a complete kernel-checked proof for a `while`-style summation function
+# (`examples/sum.gene` and any isomorphic program with arbitrary BindingIds).
+(fn assemble_while_sum [fun : Map, prefix : Str, contract : Map] : Map
+  (if (!= ($size fun/params) 1) (return {^assembled false ^reason "not a 1-arg while sum"}))
+  (let p0 (fun/params .get 0))
+  (if (|| (!= p0/ty "Int") (!= fun/return_type "Int"))
+    (return {^assembled false ^reason "while sum expects Int -> Int"}))
+  (let n_id p0/id)
+  (if (! (is_ensures_sum_formula fun/spec/ensures n_id))
+    (return {^assembled false ^reason "@ensures does not match 2 * result == n * (n + 1)"}))
+  (if (!= fun/body/tag "seq") (return {^assembled false ^reason "body is not a sequence"}))
+  (let stmts fun/body/stmts)
+  (if (!= ($size stmts) 3) (return {^assembled false ^reason "body does not match init-i, init-s, while"}))
+  (let d0 (stmts .get 0))
+  (let d1 (stmts .get 1))
+  (let w  (stmts .get 2))
+  (if (! (&& (== d0/tag "declare") (is_lit_int d0/init 0)
+             (== d1/tag "declare") (is_lit_int d1/init 0)
+             (== w/tag "while")))
+    (return {^assembled false ^reason "declarations or while header do not match while sum"}))
+  (let i_id d0/id)
+  (let s_id d1/id)
+  (if (! (&& (== w/cond/tag "binary") (== w/cond/op "lt") (is_var_id w/cond/lhs i_id) (is_var_id w/cond/rhs n_id)))
+    (return {^assembled false ^reason "while condition is not (< i n)"}))
+  (if (! (&& (== w/body/tag "block") (== w/body/body/tag "seq") (== ($size w/body/body/stmts) 2)))
+    (return {^assembled false ^reason "while body does not match 2-statement sequence"}))
+  (let u0 (w/body/body/stmts .get 0))
+  (let u1 (w/body/body/stmts .get 1))
+  (let body_ok
+    (&& (== u0/tag "assign") (== u0/id i_id) (is_add_id_one u0/rhs i_id)
+        (== u1/tag "assign") (== u1/id s_id) (== u1/rhs/tag "binary") (== u1/rhs/op "add")
+        (is_var_id u1/rhs/lhs s_id) (is_var_id u1/rhs/rhs i_id)
+        (is_var_id fun/result s_id)))
+  (if (! body_ok)
+    (return {^assembled false ^reason "while body updates do not preserve summation invariant"}))
+  (if (! (check_while_sum_spec w/spec n_id i_id s_id))
+    (return {^assembled false ^reason "loop @invariant or @variant does not match summation proof obligations"}))
+  # Check that @requires entails MathInt.nonnegative n.
+  (let test_nn (extract_nn_from_req fun/spec/requires n_id (n "input") (n "_req_pf")))
+  (if ($absent? test_nn)
+    (return {^assembled false ^reason "@requires does not entail (>= n 0)"}))
+
+  # Assemble exact Math proof declarations over the function's exact AST & contract!
+  (let f contract/f_const)
+  (let id_m contract/id_math)
+  (let fn_m contract/fn_math)
+  (let pre_const (c contract/pre_name))
+  (let post_const (c contract/post_name))
+  (let kn (nat_to_math n_id))
+  (let ki (nat_to_math i_id))
+  (let ks (nat_to_math s_id))
+  (let read (fn [k] (c "Syntax.read" k)))
+  (let lit (fn [x] (c "Syntax.lit" (vi x))))
+  (let empty (at "State.empty"))
+  (let cons (fn [k x st] (at "State.cons" k (vi x) st)))
+  (let add (fn [a b] (at "MathInt.add" a b)))
+  (let mul (fn [a b] (at "MathInt.mul" a b)))
+  (let next (fn [a] (add a (io))))
+  (let twice (fn [a] (mul (itwo) a)))
+  (let product (fn [a] (mul a (next a))))
+  (let le (fn [a b] (le_nat (nat_of a) (nat_of b))))
+  (let actuals (fn [x] (c "Values.cons" (vi x) (c "Values.nil"))))
+  (let test_expr (expr_to_math w/cond))
+  (let loop_body (stmt_to_math w/body))
+  (let loop_cmd (stmt_to_math w))
+  (let sum_body (stmt_to_math fun/body))
+  (let sum_return (expr_to_math fun/result))
+  (let saved (fn [inp i acc] (cons ks acc (cons ki i (cons kn inp empty)))))
+  (let inv_formula (fn [i acc] (eq_int (twice acc) (product i))))
+  (let fact_tail (fn [inp i acc] (and_p (le i inp) (inv_formula i acc))))
+  (let inv_name ($to_str prefix ".Inv"))
+  (let facts_name ($to_str prefix ".Facts"))
+  (let meas_name ($to_str prefix ".Measure"))
+  (let iter_name ($to_str prefix ".iteration"))
+  (let can_name ($to_str prefix ".canonical_choice"))
+  (let chc_name ($to_str prefix ".choice"))
+  (let lp_name ($to_str prefix ".loop_total"))
+  (let body_name ($to_str prefix ".body_at_entry"))
+  (let tot_name ($to_str prefix ".total"))
+  (let facts (fn [inp i acc] (c facts_name inp i acc)))
+  (let inv (fn [inp] (c inv_name inp)))
+  (let meas (fn [inp] (c meas_name inp)))
+  (let inv_accum (fn [inp s i]
+    (lambda "_a" (ity) (and_p (c "EqState" (saved inp i (n "_a")) s) (facts inp i (n "_a"))))))
+  (let inv_counter (fn [inp s]
+    (lambda "_i" (ity) (exists (ity) (inv_accum inp s (n "_i"))))))
+  (let reads (fn [s key x]
+    (c "Derives.e_var" f s key (vi x) (at "EqLookup.refl" (at "State.present" (vi x))))))
+  (let lit_step (fn [s x] (c "Derives.e_lit" f s (vi x))))
+  (let facts_intro (fn [inp i acc hi hs bnd ar]
+    (let t (fact_tail inp i acc))
+    (pair (nn i) (and_p (nn acc) t) hi
+      (pair (nn acc) t hs (pair (le i inp) (inv_formula i acc) bnd ar)))))
+  (let inv_intro (fn [inp i acc h]
+    (let s (saved inp i acc))
+    (witness (ity) (inv_counter inp s) i
+      (witness (ity) (inv_accum inp s i) acc
+        (pair (c "EqState" s s) (facts inp i acc) (c "EqState.refl" s) h)))))
+  (let output (fn [inp] (return_assertion f sum_return post_const (actuals inp))))
+  (let choices (fn [inp s]
+    (at "Or"
+      (and_p (guard f s test_expr (bf)) (apply (output inp) s))
+      (and_p (guard f s test_expr (bt)) (progress_outcome f loop_body (inv inp) (meas inp) s)))))
+  (let input (n "input"))
+  (let i_v (n "i"))
+  (let acc_v (n "accum"))
+  (let s_v (n "S"))
+  (let get_int (lambda "v" (c "Val") (c "Val.rec" (lambda "_" (c "Val") (ity))
+    (lambda "x" (ity) (n "x")) (lambda "_" (bty) (iz)) (n "v"))))
+  (let index_of (at "State.Lookup.rec" (lambda "_" (at "State.Lookup") (ity)) (iz) get_int (at "State.lookup" ki s_v)))
+  (let facts_decl
+    (define facts_name [["input" (ity)] ["i" (ity)] ["accum" (ity)]] (prop)
+      (and_p (nn i_v) (and_p (nn acc_v) (fact_tail input i_v acc_v)))))
+  (let inv_decl
+    (define inv_name [["input" (ity)] ["S" (state)]] (prop)
+      (exists (ity) (inv_counter input s_v))))
+  (let meas_decl
+    (define meas_name [["input" (ity)] ["S" (state)]] (nat)
+      (nat_of (at "MathInt.sub" input index_of))))
+  # Iteration execution lemma.
+  (let i1 (next i_v))
+  (let a1 (add acc_v i1))
+  (let before (saved input i_v acc_v))
+  (let mid (cons ki i1 (cons ks acc_v (cons kn input empty))))
+  (let out_st (saved input i1 a1))
+  (let inc_pf (c "Derives.e_add" f before (read ki) (lit (io)) i_v (io) (reads before ki i_v) (lit_step before (io))))
+  (let step1 (c "Derives.s_assign" f before ki (expr_to_math u0/rhs) (vi i1) (at "EqBool.refl" (bt)) inc_pf))
+  (let add_pf (c "Derives.e_add" f mid (read ks) (read ki) acc_v i1 (reads mid ks acc_v) (reads mid ki i1)))
+  (let step2 (c "Derives.s_assign" f mid ks (expr_to_math u1/rhs) (vi a1) (at "EqBool.refl" (bt)) add_pf))
+  (let iter_decl
+    (lemma iter_name [["input" (ity)] ["i" (ity)] ["accum" (ity)]]
+      (execs f loop_body before out_st)
+      (c "Derives.s_block" f before (stmt_to_math w/body/body) out_st
+        (c "Derives.s_seq" f before (stmt_to_math u0) (stmt_to_math u1) mid out_st step1 step2))))
+  # Canonical choice lemma (lt -> advance, eq -> exit, gt -> absurd).
+  (let ft (fact_tail input i_v acc_v))
+  (let ftail (and_p (nn acc_v) ft))
+  (let f_rest (right (nn i_v) ftail (n "facts")))
+  (let f_end (right (nn acc_v) ft f_rest))
+  (let p_iok (left (nn i_v) ftail (n "facts")))
+  (let p_sok (left (nn acc_v) ft f_rest))
+  (let p_bnd (left (le i_v input) (inv_formula i_v acc_v) f_end))
+  (let p_eq  (right (le i_v input) (inv_formula i_v acc_v) f_end))
+  (let cmp (at "MathInt.compare" i_v input))
+  (let guard_from (fn [oval opf]
+    (at "EqOrdering.subst" cmp oval
+      (lambda "o" (order_ty) (guard f before test_expr
+        (at "MathInt.Ordering.rec" (lambda "_" (order_ty) (bty)) (bt) (bf) (bf) (n "o"))))
+      opf (c "Derives.e_lt" f before (read ki) (read kn) i_v input (reads before ki i_v) (reads before kn input)))))
+  (let h_ord (n "order"))
+  (let on_less (do
+    (let new_i (at "MathInt.add_nonnegative" i_v p_iok (io) (at "True.intro")))
+    (let new_acc (at "MathInt.add_nonnegative" acc_v p_sok i1 new_i))
+    (let new_bnd (at "MathInt.advance_nonnegative" i_v input p_iok (n "input_ok") h_ord))
+    (let new_eq (at "MathInt.sum_step" i_v acc_v p_iok p_sok p_eq))
+    (let dec (at "MathInt.gap_decreases" input i_v (n "input_ok") p_iok h_ord))
+    (let next_inv (inv_intro input i1 a1 (facts_intro input i1 a1 new_i new_acc new_bnd new_eq)))
+    (let j_v (n "_next"))
+    (let ev (witness (state)
+      (lambda "_next" (state) (and_p (execs f loop_body before j_v) (progress_fact (inv input) (meas input) before j_v)))
+      out_st
+      (pair (execs f loop_body before out_st) (progress_fact (inv input) (meas input) before out_st)
+        (c iter_name input i_v acc_v)
+        (pair (apply (inv input) out_st) (at "LtNat" (apply (meas input) out_st) (apply (meas input) before)) next_inv dec))))
+    (let sg (guard f before test_expr (bt)))
+    (let pr (progress_outcome f loop_body (inv input) (meas input) before))
+    (at "Or.right" (and_p (guard f before test_expr (bf)) (apply (output input) before)) (and_p sg pr)
+      (pair sg pr (guard_from (lt_o) h_ord) ev))))
+  (let on_equal (do
+    (let equ (at "MathInt.equal_nonnegative_from_compare" i_v input p_iok (n "input_ok") h_ord))
+    (let post_eq (at "EqMathInt.subst" i_v input (lambda "x" (ity) (eq_int (twice acc_v) (product (n "x")))) equ p_eq))
+    (let ret (vi acc_v))
+    (let post_pf (build_post_witness fun [input] acc_v post_eq))
+    (let returned (witness (c "Val") (return_pred f sum_return before post_const (actuals input)) ret
+      (pair (evals f before sum_return ret) (apply post_const (actuals input) ret) (reads before ks acc_v) post_pf)))
+    (let failed (guard f before test_expr (bf)))
+    (let exit_t (apply (output input) before))
+    (at "Or.left" (and_p failed exit_t)
+      (and_p (guard f before test_expr (bt)) (progress_outcome f loop_body (inv input) (meas input) before))
+      (pair failed exit_t (guard_from (eq_o) h_ord) returned))))
+  (let on_greater (do
+    (let a_n (nat_of i_v))
+    (let b_n (nat_of input))
+    (let claim (at "EqOrdering.subst" cmp (gt_o)
+      (lambda "o" (order_ty) (at "Ordering.matches" (n "o") a_n b_n)) h_ord
+      (at "MathInt.compare_model_nonnegative" i_v p_iok input (n "input_ok"))))
+    (let abs_pf (at "LeNat.not_succ_le_self" b_n
+      (at "LeNat.trans" a_n b_n p_bnd (succ b_n) (at "LtNat.advance" b_n a_n claim))))
+    (apply abs_pf (choices input before))))
+  (let can_decl
+    (lemma can_name [["input" (ity)] ["i" (ity)] ["accum" (ity)]
+                     ["input_ok" (nn input)] ["facts" (facts input i_v acc_v)]]
+      (choices input before)
+      (apply (at "MathInt.Ordering.ind"
+        (lambda "o" (order_ty) (implies (eq_ord cmp (n "o")) (choices input before)))
+        (lambda "order" (eq_ord cmp (lt_o)) on_less)
+        (lambda "order" (eq_ord cmp (eq_o)) on_equal)
+        (lambda "order" (eq_ord cmp (gt_o)) on_greater) cmp)
+        (at "EqOrdering.refl" cmp))))
+  (let ext_eq (c "EqState" (saved input i_v acc_v) s_v))
+  (let chc_decl
+    (lemma chc_name [["input" (ity)] ["input_ok" (nn input)] ["S" (state)] ["inv" (apply (inv input) s_v)]]
+      (choices input s_v)
+      (apply (n "inv") (choices input s_v)
+        (lambda_all [["i" (ity)] ["ae" (exists (ity) (inv_accum input s_v i_v))]]
+          (apply (n "ae") (choices input s_v)
+            (lambda_all [["accum" (ity)] ["fp" (and_p ext_eq (facts input i_v acc_v))]]
+              (c "EqState.subst" (saved input i_v acc_v) s_v (lambda "x" (state) (choices input (n "x")))
+                (left ext_eq (facts input i_v acc_v) (n "fp"))
+                (c can_name input i_v acc_v (n "input_ok") (right ext_eq (facts input i_v acc_v) (n "fp"))))))))))
+  (let lp_decl
+    (lemma lp_name [["input" (ity)] ["input_ok" (nn input)]]
+      (total f loop_cmd (inv input) (output input))
+      (c "total_while_cases" f test_expr loop_body (inv input) (output input) (meas input)
+        (lambda_all [["S" (state)] ["inv" (apply (inv input) s_v)]]
+          (c chc_name input (n "input_ok") s_v (n "inv"))))))
+  # Body at entry.
+  (let entry (cons kn input empty))
+  (let mid1 (cons ki (iz) entry))
+  (let init_st (saved input (iz) (iz)))
+  (let q_out (output input))
+  (let out_v (n "out"))
+  (let deriv_t (execs f loop_cmd init_st out_v))
+  (let ready (facts_intro input (iz) (iz) (at "True.intro") (at "True.intro")
+    (at "LeNat.zero_le" (nat_of input)) (at "EqMathInt.refl" (iz))))
+  (let init_inv (inv_intro input (iz) (iz) ready))
+  (let missing (at "EqLookup.refl" (at "State.missing")))
+  (let dec1 (c "Derives.s_declare" f entry ki (c "Ty.int") (c "Mut.mutable") (lit (iz)) (vi (iz)) missing (lit_step entry (iz))))
+  (let dec2 (c "Derives.s_declare" f mid1 ks (c "Ty.int") (c "Mut.mutable") (lit (iz)) (vi (iz)) missing (lit_step mid1 (iz))))
+  (let cmd_tail (c "Syntax.seq" (stmt_to_math d1) loop_cmd))
+  (let body_decl
+    (lemma body_name [["input" (ity)] ["input_ok" (nn input)]]
+      (completion f sum_body entry q_out)
+      (apply (c lp_name input (n "input_ok") init_st init_inv) (completion f sum_body entry q_out)
+        (lambda_all [["out" (state)] ["done" (and_p deriv_t (apply q_out out_v))]]
+          (complete f sum_body entry q_out out_v
+            (c "Derives.s_seq" f entry (stmt_to_math d0) cmd_tail mid1 out_v dec1
+              (c "Derives.s_seq" f mid1 (stmt_to_math d1) loop_cmd init_st out_v dec2
+                (left deriv_t (apply q_out out_v) (n "done"))))
+            (right deriv_t (apply q_out out_v) (n "done")))))))
+  # Final FunctionTotal theorem matching the exact elaborated Pre & Post.
+  (let vs_v (n "_vs"))
+  (let lookup_pf (c "EqFunctionLookup.refl" (c "FunctionLookup.some" fn_m)))
+  (let inv_contract
+    (forall "_vs" (c "Values")
+      (implies (args_match (c "function_params" fn_m) vs_v)
+        (implies (apply pre_const vs_v) (call_result f id_m post_const vs_v)))))
+  (let eq_vs_t (c "EqValues" (actuals input) vs_v))
+  (let req_vmap {})
+  (req_vmap .set p0/name input)
+  (let req_t_exact (spec_prop_to_math fun/spec/requires req_vmap))
+  (let pre_pair (n "_pre_pair"))
+  (let eq_vs_pf (left eq_vs_t req_t_exact pre_pair))
+  (let req_pf (right eq_vs_t req_t_exact pre_pair))
+  (let nn_pf (extract_nn_from_req fun/spec/requires n_id input req_pf))
+  (let bound_pf
+    (c "Derives.bind_cons" kn (c "Ty.int") (c "Params.nil") (vi input) (c "Values.nil") empty
+      (c "EqTy.refl" (c "Ty.int")) missing (c "Derives.bind_nil")))
+  (let goal_actuals (call_result f id_m post_const (actuals input)))
+  (let rval_v (n "_rv"))
+  (let run_t (execs f sum_body entry out_v))
+  (let ret_t (evals f out_v sum_return rval_v))
+  (let post_ok_t (apply post_const (actuals input) rval_v))
+  (let call_actuals
+    (apply (c body_name input nn_pf) goal_actuals
+      (lambda_all [["out" (state)] ["done" (and_p run_t (apply q_out out_v))]]
+        (apply (right run_t (apply q_out out_v) (n "done")) goal_actuals
+          (lambda_all [["_rv" (c "Val")] ["res" (and_p ret_t post_ok_t)]]
+            (return_value f id_m post_const (actuals input) rval_v
+              (c "Derives.f_invoke" f id_m (actuals input) rval_v
+                (params_to_math fun/params 0) (c "Ty.int") sum_body sum_return
+                entry out_v lookup_pf bound_pf
+                (left run_t (apply q_out out_v) (n "done"))
+                (left ret_t post_ok_t (n "res")))
+              (right ret_t post_ok_t (n "res"))))))))
+  (let tot_decl
+    (lemma tot_name [] contract/total_stmt
+      (pair (found f id_m fn_m) inv_contract lookup_pf
+        (lambda_all [["_vs" (c "Values")]
+                     ["_typed" (args_match (c "function_params" fn_m) vs_v)]
+                     ["_pre_ok" (apply pre_const vs_v)]]
+          (apply (n "_pre_ok") (call_result f id_m post_const vs_v)
+            (lambda_all [["input" (ity)] ["_pre_pair" (and_p eq_vs_t req_t_exact)]]
+              (c "EqValues.subst" (actuals input) vs_v
+                (lambda "_xs" (c "Values") (call_result f id_m post_const (n "_xs")))
+                eq_vs_pf call_actuals)))))))
+  {^assembled true
+   ^theorem_name tot_name
+   ^declarations [contract/pre_decl contract/post_decl facts_decl inv_decl meas_decl
+                  iter_decl can_decl chc_decl lp_decl body_decl tot_decl]})
+
+# Build a complete kernel-checked proof for lowered `for`/`$range` (`sum_to`) or
+# `repeat` (`repeat_sum`) summation functions, including the checked `$range`
+# signed-int64 bounds theorem when `origin == "for"` (§13.2).
+(fn assemble_counted_sum [fun : Map, prefix : Str, contract : Map] : Map
+  (if (!= ($size fun/params) 1) (return {^assembled false ^reason "not a 1-arg counted sum"}))
+  (let p0 (fun/params .get 0))
+  (if (|| (!= p0/ty "Int") (!= fun/return_type "Int"))
+    (return {^assembled false ^reason "counted sum expects Int -> Int"}))
+  (let n_id p0/id)
+  (if (! (is_ensures_sum_formula fun/spec/ensures n_id))
+    (return {^assembled false ^reason "@ensures does not match 2 * result == n * (n + 1)"}))
+  (if (!= fun/body/tag "seq") (return {^assembled false ^reason "body is not a sequence"}))
+  (let stmts fun/body/stmts)
+  (if (!= ($size stmts) 4) (return {^assembled false ^reason "body does not match counted-loop lowering"}))
+  (let d_s  (stmts .get 0))
+  (let d_hi (stmts .get 1))
+  (let d_c  (stmts .get 2))
+  (let w    (stmts .get 3))
+  (if (! (&& (== d_s/tag "declare") (is_lit_int d_s/init 0)
+             (== d_hi/tag "declare")
+             (== d_c/tag "declare")
+             (== w/tag "while")))
+    (return {^assembled false ^reason "declarations do not match counted sum lowering"}))
+  (let s_id d_s/id)
+  (let hi_id d_hi/id)
+  (let c_id d_c/id)
+  (let is_range (&& (is_add_id_one d_hi/init n_id) (is_lit_int d_c/init 1)))
+  (let is_repeat (&& (is_var_id d_hi/init n_id) (is_lit_int d_c/init 0)))
+  (if (! (|| is_range is_repeat))
+    (return {^assembled false ^reason "loop start/stop bounds do not match 0..n or 1..n+1"}))
+  (if (! (&& (== w/cond/tag "binary") (== w/cond/op "lt") (is_var_id w/cond/lhs c_id) (is_var_id w/cond/rhs hi_id)))
+    (return {^assembled false ^reason "loop condition is not (< c hi)"}))
+  (if (! (&& (== w/body/tag "block") (== w/body/body/tag "seq") (== ($size w/body/body/stmts) 3)))
+    (return {^assembled false ^reason "lowered loop body does not match 3-statement block"}))
+  (let b0 (w/body/body/stmts .get 0))
+  (let b1 (w/body/body/stmts .get 1))
+  (let b2 (w/body/body/stmts .get 2))
+  (if (! (&& (== b0/tag "declare") (is_var_id b0/init c_id)))
+    (return {^assembled false ^reason "loop body missing read-only index declaration"}))
+  (let i_id b0/id)
+  (let addend_ok
+    (&& (== b1/tag "assign") (== b1/id s_id) (== b1/rhs/tag "binary") (== b1/rhs/op "add")
+        (is_var_id b1/rhs/lhs s_id)
+        (if is_range (is_var_id b1/rhs/rhs i_id) else (is_add_id_one b1/rhs/rhs i_id))))
+  (let step_ok (&& (== b2/tag "assign") (== b2/id c_id) (is_add_id_one b2/rhs c_id)))
+  (if (! (&& addend_ok step_ok (is_var_id fun/result s_id)))
+    (return {^assembled false ^reason "loop body updates do not match summation formula"}))
+  (if (! (check_counted_sum_spec w/spec n_id s_id c_id hi_id is_range))
+    (return {^assembled false ^reason "loop @invariant or @variant does not match counted summation"}))
+  (let test_nn (extract_nn_from_req fun/spec/requires n_id (n "input") (n "_req_pf")))
+  (if ($absent? test_nn)
+    (return {^assembled false ^reason "@requires does not entail (>= n 0)"}))
+  # §13.2: for loops over $range MUST prove both bounds fit signed int64!
+  (let needs_range_check (== w/spec/origin "for"))
+  (if needs_range_check
+    (let test_lt (extract_lt_max64_from_req fun/spec/requires n_id p0/name (n "input") (n "_req_pf")))
+    (if ($absent? test_lt)
+      (return {^assembled false
+               ^failed_kind "range_int64_bounds"
+               ^reason "$range(1, n + 1) requires proof that stop bound fits signed int64 (e.g. (< n 9223372036854775807) in @requires) (§13.2)"})))
+
+  # Assemble exact checked proof declarations over the elaborated AST & contract!
+  (let f contract/f_const)
+  (let id_m contract/id_math)
+  (let fn_m contract/fn_math)
+  (let pre_const (c contract/pre_name))
+  (let post_const (c contract/post_name))
+  (let kn (nat_to_math n_id))
+  (let ks (nat_to_math s_id))
+  (let khi (nat_to_math hi_id))
+  (let kc (nat_to_math c_id))
+  (let ki (nat_to_math i_id))
+  (let read (fn [k] (c "Syntax.read" k)))
+  (let lit (fn [x] (c "Syntax.lit" (vi x))))
+  (let empty (at "State.empty"))
+  (let cons (fn [k x st] (at "State.cons" k (vi x) st)))
+  (let add (fn [a b] (at "MathInt.add" a b)))
+  (let mul (fn [a b] (at "MathInt.mul" a b)))
+  (let next (fn [a] (add a (io))))
+  (let twice (fn [a] (mul (itwo) a)))
+  (let product (fn [a] (mul a (next a))))
+  (let le (fn [a b] (le_nat (nat_of a) (nat_of b))))
+  (let actuals (fn [x] (c "Values.cons" (vi x) (c "Values.nil"))))
+  (let idx_of (fn [x] (if is_range (next x) else x)))
+  (let idx_ok (fn [x hx] (if is_range (at "MathInt.add_nonnegative" x hx (io) (at "True.intro")) else hx)))
+  (let test_expr (expr_to_math w/cond))
+  (let loop_body (stmt_to_math w/body))
+  (let loop_cmd (stmt_to_math w))
+  (let full_body (stmt_to_math fun/body))
+  (let ret_expr (expr_to_math fun/result))
+  (let entry_of (fn [inp] (cons kn inp empty)))
+  (let acc_st (fn [inp acc] (cons ks acc (entry_of inp))))
+  (let bnd_st (fn [inp] (cons khi (idx_of inp) (entry_of inp))))
+  (let saved (fn [inp i acc initial : Bool]
+    (let rest (if initial (cons khi (idx_of inp) (acc_st inp acc))
+      else (cons ks acc (bnd_st inp))))
+    (cons kc (idx_of i) rest)))
+  (let store_cases (fn [inp i acc s]
+    (at "Or" (c "EqState" (saved inp i acc true) s) (c "EqState" (saved inp i acc false) s))))
+  (let inv_formula (fn [i acc] (eq_int (twice acc) (product i))))
+  (let fact_tail (fn [inp i acc] (and_p (le (idx_of i) (idx_of inp)) (inv_formula i acc))))
+  (let facts_t (fn [inp i acc] (and_p (nn i) (and_p (nn acc) (fact_tail inp i acc)))))
+  (let inv_name ($to_str prefix ".Inv"))
+  (let meas_name ($to_str prefix ".Measure"))
+  (let init_can_name ($to_str prefix ".initial_choice"))
+  (let run_can_name ($to_str prefix ".running_choice"))
+  (let chc_name ($to_str prefix ".choice"))
+  (let body_name ($to_str prefix ".body_complete"))
+  (let tot_name ($to_str prefix ".total"))
+  (let inv (fn [inp] (c inv_name inp)))
+  (let meas (c meas_name))
+  (let acc_pred (fn [inp i s]
+    (lambda "_acc" (ity) (and_p (store_cases inp i (n "_acc") s) (facts_t inp i (n "_acc"))))))
+  (let idx_pred (fn [inp s]
+    (lambda "_i" (ity) (exists (ity) (acc_pred inp (n "_i") s)))))
+  (let fact_intro (fn [inp i acc ni na bnd eqp]
+    (let t (fact_tail inp i acc))
+    (pair (nn i) (and_p (nn acc) t) ni
+      (pair (nn acc) t na (pair (le (idx_of i) (idx_of inp)) (inv_formula i acc) bnd eqp)))))
+  (let inv_intro (fn [inp i acc initial : Bool, ev]
+    (let s (saved inp i acc initial))
+    (let sc (store_cases inp i acc s))
+    (let same (at (if initial "Or.left" else "Or.right")
+      (c "EqState" (saved inp i acc true) s) (c "EqState" (saved inp i acc false) s)
+      (c "EqState.refl" s)))
+    (witness (ity) (idx_pred inp s) i
+      (witness (ity) (acc_pred inp i s) acc (pair sc (facts_t inp i acc) same ev)))))
+  (let lookup_int (fn [key s]
+    (let gi (lambda "v" (c "Val") (c "Val.rec" (lambda "_" (c "Val") (ity))
+      (lambda "x" (ity) (n "x")) (lambda "_" (bty) (iz)) (n "v"))))
+    (at "State.Lookup.rec" (lambda "_" (at "State.Lookup") (ity)) (iz) gi (at "State.lookup" key s))))
+  (let input (n "input"))
+  (let s_v (n "S"))
+  (let inv_decl
+    (define inv_name [["input" (ity)] ["S" (state)]] (prop) (exists (ity) (idx_pred input s_v))))
+  (let meas_decl
+    (define meas_name [["S" (state)]] (nat)
+      (nat_of (at "MathInt.sub" (lookup_int khi s_v) (lookup_int kc s_v)))))
+  (let eval_read (fn [s key val]
+    (c "Derives.e_var" f s key (vi val) (at "EqLookup.refl" (at "State.present" (vi val))))))
+  (let eval_lit (fn [s val] (c "Derives.e_lit" f s (vi val))))
+  (let eval_inc (fn [s key val]
+    (c "Derives.e_add" f s (read key) (lit (io)) val (io) (eval_read s key val) (eval_lit s (io)))))
+  (let return_q (fn [inp] (return_assertion f ret_expr post_const (actuals inp))))
+  (let false_case (fn [inp s] (and_p (guard f s test_expr (bf)) (apply (return_q inp) s))))
+  (let true_case (fn [inp s] (and_p (guard f s test_expr (bt)) (progress_outcome f loop_body (inv inp) meas s))))
+  (let choices (fn [inp s] (at "Or" (false_case inp s) (true_case inp s))))
+  (let build_canonical (fn [initial : Bool]
+    (let i_v (n "i"))
+    (let acc_v (n "acc"))
+    (let cmp_v (n "cmp"))
+    (let here (idx_of i_v))
+    (let stop (idx_of input))
+    (let compared (at "MathInt.compare" here stop))
+    (let before (saved input i_v acc_v initial))
+    (let goal (choices input before))
+    (let ft (fact_tail input i_v acc_v))
+    (let frest (and_p (nn acc_v) ft))
+    (let fv (right (nn i_v) frest (n "facts")))
+    (let fw (right (nn acc_v) ft fv))
+    (let p_ni (left (nn i_v) frest (n "facts")))
+    (let p_na (left (nn acc_v) ft fv))
+    (let p_bnd (left (le here stop) (inv_formula i_v acc_v) fw))
+    (let p_eq (right (le here stop) (inv_formula i_v acc_v) fw))
+    (let guard_step (fn [ord_c opf]
+      (at "EqOrdering.subst" compared ord_c
+        (lambda "o" (order_ty) (guard f before test_expr
+          (at "MathInt.Ordering.rec" (lambda "_" (order_ty) (bty)) (bt) (bf) (bf) (n "o"))))
+        opf (c "Derives.e_lt" f before (read kc) (read khi) here stop
+          (eval_read before kc here) (eval_read before khi stop)))))
+    # Iteration derivation from `before` to `saved input (next i) (add acc (next i)) false`.
+    (let i1 (next i_v))
+    (let a1 (add acc_v i1))
+    (let adv (idx_of i1))
+    (let with_i (cons ki here before))
+    (let locals (cons ki here (bnd_st input)))
+    (let updated (cons ks a1 (cons ki here (cons kc here (bnd_st input)))))
+    (let final_st (cons kc adv (cons ks a1 locals)))
+    (let val_step (if is_range (eval_read with_i ki here) else (eval_inc with_i ki here)))
+    (let sum_step (c "Derives.e_add" f with_i (read ks) (expr_to_math b1/rhs/rhs) acc_v i1
+      (eval_read with_i ks acc_v) val_step))
+    (let write_acc (c "Derives.s_assign" f with_i ks (expr_to_math b1/rhs) (vi a1) (at "EqBool.refl" (bt)) sum_step))
+    (let inc_c (c "Derives.s_assign" f updated kc (expr_to_math b2/rhs) (vi adv) (at "EqBool.refl" (bt)) (eval_inc updated kc here)))
+    (let tail_seq (c "Derives.s_seq" f with_i (stmt_to_math b1) (stmt_to_math b2) updated final_st write_acc inc_c))
+    (let fresh_i (c "Derives.s_declare" f before ki (c "Ty.int") (c "Mut.fixed") (read kc) (vi here)
+      (at "EqLookup.refl" (at "State.missing")) (eval_read before kc here)))
+    (let body_seq (c "Derives.s_seq" f before (stmt_to_math b0) (c "Syntax.seq" (stmt_to_math b1) (stmt_to_math b2))
+      with_i final_st fresh_i tail_seq))
+    (let iter_pf (c "Derives.s_block" f before (stmt_to_math w/body/body) final_st body_seq))
+    (let out_st (saved input i1 a1 false))
+    # Advance (lt) branch.
+    (let adv_pf (do
+      (let ni1 (at "MathInt.add_nonnegative" i_v p_ni (io) (at "True.intro")))
+      (let na1 (at "MathInt.add_nonnegative" acc_v p_na i1 ni1))
+      (let hhere (idx_ok i_v p_ni))
+      (let hstop (idx_ok input (n "input_ok")))
+      (let nbnd (at "MathInt.advance_nonnegative" here stop hhere hstop cmp_v))
+      (let nar (at "MathInt.sum_step" i_v acc_v p_ni p_na p_eq))
+      (let dec (at "MathInt.gap_decreases" stop here hstop hhere cmp_v))
+      (let pres (inv_intro input i1 a1 false (fact_intro input i1 a1 ni1 na1 nbnd nar)))
+      (let j_v (n "_j"))
+      (let step (witness (state)
+        (lambda "_j" (state) (and_p (execs f loop_body before j_v) (progress_fact (inv input) meas before j_v)))
+        out_st
+        (pair (execs f loop_body before out_st) (progress_fact (inv input) meas before out_st) iter_pf
+          (pair (apply (inv input) out_st) (at "LtNat" (apply meas out_st) (apply meas before)) pres dec))))
+      (at "Or.right" (false_case input before) (true_case input before)
+        (pair (guard f before test_expr (bt)) (progress_outcome f loop_body (inv input) meas before)
+          (guard_step (lt_o) cmp_v) step))))
+    # Finish (eq) branch.
+    (let fin_pf (do
+      (let same (at "MathInt.equal_nonnegative_from_compare" here stop (idx_ok i_v p_ni) (idx_ok input (n "input_ok")) cmp_v))
+      (let exact
+        (if is_range
+          (do
+            (let a_n (nat_of i_v))
+            (let b_n (nat_of input))
+            (let na_n (nat_of (next i_v)))
+            (let nb_n (nat_of (next input)))
+            (let model (at "EqMathInt.subst" (next i_v) (next input)
+              (lambda "x" (ity) (at "EqNat" na_n (nat_of (n "x")))) same (at "EqNat.refl" na_n)))
+            (let shifted (trans (succ a_n) na_n (succ b_n) (sym na_n (succ a_n) (next_model i_v p_ni))
+              (trans na_n nb_n (succ b_n) model (next_model input (n "input_ok")))))
+            (at "MathInt.to_nat_injective_nonnegative" i_v input p_ni (n "input_ok")
+              (congr (at "Nat.pred") (succ a_n) (succ b_n) shifted)))
+        else same))
+      (let post_eq (at "EqMathInt.subst" i_v input (lambda "x" (ity) (eq_int (twice acc_v) (product (n "x")))) exact p_eq))
+      (let ret (vi acc_v))
+      (let post_pf (build_post_witness fun [input] acc_v post_eq))
+      (let returned (witness (c "Val") (return_pred f ret_expr before post_const (actuals input)) ret
+        (pair (evals f before ret_expr ret) (apply post_const (actuals input) ret) (eval_read before ks acc_v) post_pf)))
+      (at "Or.left" (false_case input before) (true_case input before)
+        (pair (guard f before test_expr (bf)) (apply (return_q input) before)
+          (guard_step (eq_o) cmp_v) returned))))
+    # Impossible (gt) branch.
+    (let imp_pf (do
+      (let a_n (nat_of here))
+      (let b_n (nat_of stop))
+      (let claim (at "EqOrdering.subst" compared (gt_o)
+        (lambda "o" (order_ty) (at "Ordering.matches" (n "o") a_n b_n)) cmp_v
+        (at "MathInt.compare_model_nonnegative" here (idx_ok i_v p_ni) stop (idx_ok input (n "input_ok")))))
+      (apply (at "LeNat.not_succ_le_self" b_n
+        (at "LeNat.trans" a_n b_n p_bnd (succ b_n) (at "LtNat.advance" b_n a_n claim))) goal)))
+    (lemma (if initial init_can_name else run_can_name)
+      [["input" (ity)] ["i" (ity)] ["acc" (ity)] ["input_ok" (nn input)] ["facts" (facts_t input i_v acc_v)]]
+      goal
+      (apply (at "MathInt.Ordering.ind"
+        (lambda "o" (order_ty) (implies (eq_ord compared (n "o")) goal))
+        (lambda "cmp" (eq_ord compared (lt_o)) adv_pf)
+        (lambda "cmp" (eq_ord compared (eq_o)) fin_pf)
+        (lambda "cmp" (eq_ord compared (gt_o)) imp_pf) compared)
+        (at "EqOrdering.refl" compared)))))
+  (let init_can_decl (build_canonical true))
+  (let run_can_decl  (build_canonical false))
+  # Choice lemma.
+  (let i_v (n "i"))
+  (let acc_v (n "acc"))
+  (let pay_v (n "payload"))
+  (let sc_t (store_cases input i_v acc_v s_v))
+  (let ft_t (facts_t input i_v acc_v))
+  (let tr_ch (fn [initial : Bool]
+    (let cs (saved input i_v acc_v initial))
+    (lambda "same" (c "EqState" cs s_v)
+      (c "EqState.subst" cs s_v (lambda "st" (state) (choices input (n "st"))) (n "same")
+        (c (if initial init_can_name else run_can_name) input i_v acc_v (n "input_ok")
+          (right sc_t ft_t pay_v))))))
+  (let chc_decl
+    (lemma chc_name [["input" (ity)] ["input_ok" (nn input)] ["S" (state)] ["inv" (apply (inv input) s_v)]]
+      (choices input s_v)
+      (apply (n "inv") (choices input s_v)
+        (lambda_all [["i" (ity)] ["w" (exists (ity) (acc_pred input i_v s_v))]]
+          (apply (n "w") (choices input s_v)
+            (lambda_all [["acc" (ity)] ["payload" (and_p sc_t ft_t)]]
+              (apply (left sc_t ft_t pay_v) (choices input s_v) (tr_ch true) (tr_ch false))))))))
+  # Body complete lemma.
+  (let entry (entry_of input))
+  (let st_acc (acc_st input (iz)))
+  (let st_hi (cons khi (idx_of input) st_acc))
+  (let st_init (saved input (iz) (iz) true))
+  (let q_out (return_q input))
+  (let bound_eval (if is_range (eval_inc st_acc kn input) else (eval_read st_acc kn input)))
+  (let missing (at "EqLookup.refl" (at "State.missing")))
+  (let dec_s (c "Derives.s_declare" f entry ks (c "Ty.int") (c "Mut.mutable") (expr_to_math d_s/init) (vi (iz)) missing (eval_lit entry (iz))))
+  (let dec_hi (c "Derives.s_declare" f st_acc khi (c "Ty.int") (c "Mut.fixed") (expr_to_math d_hi/init) (vi (idx_of input)) missing bound_eval))
+  (let start_val (idx_of (iz)))
+  (let dec_c (c "Derives.s_declare" f st_hi kc (c "Ty.int") (c "Mut.mutable") (expr_to_math d_c/init) (vi start_val) missing (eval_lit st_hi start_val)))
+  (let init_bnd
+    (if is_range
+      (at "EqNat.subst" (succ (nat_of input)) (nat_of (next input))
+        (lambda "b" (nat) (le_nat (succ (zero)) (n "b")))
+        (sym (nat_of (next input)) (succ (nat_of input)) (next_model input (n "input_ok")))
+        (at "LeNat.succ_mono" (zero) (nat_of input) (at "LeNat.zero_le" (nat_of input))))
+    else
+      (at "LeNat.zero_le" (nat_of input))))
+  (let init_inv (inv_intro input (iz) (iz) true
+    (fact_intro input (iz) (iz) (at "True.intro") (at "True.intro") init_bnd (at "EqMathInt.refl" (iz)))))
+  (let total_loop
+    (c "total_while_cases" f test_expr loop_body (inv input) q_out meas
+      (lambda_all [["S" (state)] ["inv" (apply (inv input) s_v)]]
+        (c chc_name input (n "input_ok") s_v (n "inv")))))
+  (let out_v (n "out"))
+  (let ran_t (execs f loop_cmd st_init out_v))
+  (let c_and_lp (c "Syntax.seq" (stmt_to_math d_c) loop_cmd))
+  (let hi_and_lp (c "Syntax.seq" (stmt_to_math d_hi) c_and_lp))
+  (let body_decl
+    (lemma body_name [["input" (ity)] ["input_ok" (nn input)]]
+      (completion f full_body entry q_out)
+      (apply (apply total_loop st_init init_inv) (completion f full_body entry q_out)
+        (lambda_all [["out" (state)] ["done" (and_p ran_t (apply q_out out_v))]]
+          (complete f full_body entry q_out out_v
+            (c "Derives.s_seq" f entry (stmt_to_math d_s) hi_and_lp st_acc out_v dec_s
+              (c "Derives.s_seq" f st_acc (stmt_to_math d_hi) c_and_lp st_hi out_v dec_hi
+                (c "Derives.s_seq" f st_hi (stmt_to_math d_c) loop_cmd st_init out_v dec_c
+                  (left ran_t (apply q_out out_v) (n "done")))))
+            (right ran_t (apply q_out out_v) (n "done")))))))
+  # Final FunctionTotal theorem matching the exact elaborated Pre & Post.
+  (let vs_v (n "_vs"))
+  (let lookup_pf (c "EqFunctionLookup.refl" (c "FunctionLookup.some" fn_m)))
+  (let inv_contract
+    (forall "_vs" (c "Values")
+      (implies (args_match (c "function_params" fn_m) vs_v)
+        (implies (apply pre_const vs_v) (call_result f id_m post_const vs_v)))))
+  (let eq_vs_t (c "EqValues" (actuals input) vs_v))
+  (let req_vmap {})
+  (req_vmap .set p0/name input)
+  (let req_t_exact (spec_prop_to_math fun/spec/requires req_vmap))
+  (let pre_pair (n "_pre_pair"))
+  (let eq_vs_pf (left eq_vs_t req_t_exact pre_pair))
+  (let req_pf (right eq_vs_t req_t_exact pre_pair))
+  (let nn_pf (extract_nn_from_req fun/spec/requires n_id input req_pf))
+  (let bound_pf
+    (c "Derives.bind_cons" kn (c "Ty.int") (c "Params.nil") (vi input) (c "Values.nil") empty
+      (c "EqTy.refl" (c "Ty.int")) missing (c "Derives.bind_nil")))
+  (let goal_actuals (call_result f id_m post_const (actuals input)))
+  (let rval_v (n "_rv"))
+  (let run_t (execs f full_body entry out_v))
+  (let ret_t (evals f out_v ret_expr rval_v))
+  (let post_ok_t (apply post_const (actuals input) rval_v))
+  (let call_actuals
+    (apply (c body_name input nn_pf) goal_actuals
+      (lambda_all [["out" (state)] ["done" (and_p run_t (apply q_out out_v))]]
+        (apply (right run_t (apply q_out out_v) (n "done")) goal_actuals
+          (lambda_all [["_rv" (c "Val")] ["res" (and_p ret_t post_ok_t)]]
+            (return_value f id_m post_const (actuals input) rval_v
+              (c "Derives.f_invoke" f id_m (actuals input) rval_v
+                (params_to_math fun/params 0) (c "Ty.int") full_body ret_expr
+                entry out_v lookup_pf bound_pf
+                (left run_t (apply q_out out_v) (n "done"))
+                (left ret_t post_ok_t (n "res")))
+              (right ret_t post_ok_t (n "res"))))))))
+  (let tot_decl
+    (lemma tot_name [] contract/total_stmt
+      (pair (found f id_m fn_m) inv_contract lookup_pf
+        (lambda_all [["_vs" (c "Values")]
+                     ["_typed" (args_match (c "function_params" fn_m) vs_v)]
+                     ["_pre_ok" (apply pre_const vs_v)]]
+          (apply (n "_pre_ok") (call_result f id_m post_const vs_v)
+            (lambda_all [["input" (ity)] ["_pre_pair" (and_p eq_vs_t req_t_exact)]]
+              (c "EqValues.subst" (actuals input) vs_v
+                (lambda "_xs" (c "Values") (call_result f id_m post_const (n "_xs")))
+                eq_vs_pf call_actuals)))))))
+  (let extra_decls [])
+  (var range_theorem_name nil)
+  (if needs_range_check
+    # Kernel-checked $range(1, n + 1) int64 bounds theorem from exact @requires!
+    (let max64_m (int_to_math INT64_MAX))
+    (let limit_m (nat_of max64_m))
+    (let range_name ($to_str prefix ".range_int64_bounds"))
+    (let lt_pf (extract_lt_max64_from_req fun/spec/requires n_id p0/name input (n "_req")))
+    (let nn_from_r (extract_nn_from_req fun/spec/requires n_id input (n "_req")))
+    (let bounded_pf (vconst "int_lt_to_le_nat" input max64_m nn_from_r (at "True.intro") lt_pf))
+    (let start_ok (le_nat (succ (zero)) limit_m))
+    (let stop_ok (le_nat (nat_of (next input)) limit_m))
+    (let range_decl
+      (lemma range_name [["input" (ity)] ["_req" req_t_exact]]
+        (and_p start_ok (and_p (nn (next input)) stop_ok))
+        (vconst "range_endpoints_within" limit_m input nn_from_r bounded_pf)))
+    (extra_decls .push range_decl)
+    (set range_theorem_name range_name))
+  {^assembled true
+   ^theorem_name tot_name
+   ^range_theorem_name range_theorem_name
+   ^declarations [contract/pre_decl contract/post_decl inv_decl meas_decl
+                  init_can_decl run_can_decl chc_decl body_decl tot_decl extra_decls...]})
+
+# ---------------------------------------------------------------------------
+# Public VCGen / Proof Assembly Entry Points
+# ---------------------------------------------------------------------------
+
+(fn assemble_function_certificate [program : Map, fun : Map, prog_const : Str,
+                                   prefix : Str, verified_callees : Map,
+                                   ^mode : Str = "total"] : Map
+  (let obligations (generate_obligations program fun ^mode mode))
+  (let contract (build_contract_spec prog_const fun prefix))
+  (let has_while_true (stmt_contains_while_true fun/body))
+  (if has_while_true
+    (if (== mode "partial")
+      (let p_res (assemble_while_true_partial fun prefix contract))
+      (if p_res/assembled
+        (return {^assembled true
+                 ^mode "partial"
+                 ^theorem_name p_res/theorem_name
+                 ^theorem_statement contract/partial_stmt
+                 ^contract contract
+                 ^declarations p_res/declarations
+                 ^obligations (mark_obligations obligations "discharged")
+                 ^range_bounds_checked false})
+      else
+        (return {^assembled false
+                 ^mode "partial"
+                 ^reason p_res/reason
+                 ^contract contract
+                 ^obligations (mark_obligations obligations "failed" ^detail p_res/reason)}))
+    else
+      (let msg "loop has constant true guard (non-terminating); total correctness is impossible (refuted by Core.while_true_not_total)")
+      (return {^assembled false
+               ^mode "total"
+               ^reason msg
+               ^contract contract
+               ^obligations (mark_obligations obligations "failed" ^only_kind "loop_termination" ^detail msg)})))
+  (var res nil)
+  (if (! (stmt_has_real_loop fun/body))
+    (set res (assemble_loop_free prog_const fun prefix contract verified_callees))
+  else
+    (let try_while (assemble_while_sum fun prefix contract))
+    (if try_while/assembled
+      (set res try_while)
+    else
+      (let try_counted (assemble_counted_sum fun prefix contract))
+      (if try_counted/assembled
+        (set res try_counted)
+      else
+        (let r (if ($present? try_counted/failed_kind) try_counted else try_while))
+        (set res r))))
+  (if (! res/assembled)
+    (let fk (if ($has_key? res "failed_kind") res/failed_kind else nil))
+    (return {^assembled false
+             ^mode mode
+             ^reason res/reason
+             ^contract contract
+             ^obligations (mark_obligations obligations "failed" ^only_kind fk ^detail res/reason)}))
+  (let range_ok (&& ($has_key? res "range_theorem_name") ($present? res/range_theorem_name)))
+  (if (== mode "partial")
+    # Derive FunctionPartial from checked FunctionTotal using global determinism (§7.2).
+    (let part_name ($to_str prefix ".partial"))
+    (let part_decl
+      (lemma part_name [] contract/partial_stmt
+        (c "function_total_implies_partial" contract/f_const contract/id_math contract/fn_math
+           (c contract/pre_name) (c contract/post_name) (c res/theorem_name))))
+    (return {^assembled true
+             ^mode "partial"
+             ^theorem_name part_name
+             ^theorem_statement contract/partial_stmt
+             ^contract contract
+             ^declarations [res/declarations... part_decl]
+             ^obligations (mark_obligations obligations "discharged")
+             ^range_bounds_checked range_ok
+             ^range_theorem_name (if range_ok res/range_theorem_name else nil)}))
+  {^assembled true
+   ^mode "total"
+   ^theorem_name res/theorem_name
+   ^theorem_statement contract/total_stmt
+   ^contract contract
+   ^declarations res/declarations
+   ^obligations (mark_obligations obligations "discharged")
+   ^range_bounds_checked range_ok
+   ^range_theorem_name (if range_ok res/range_theorem_name else nil)})
+
+# Build target program + contract + check wrapper for verifying an external or
+# cached candidate certificate strictly against the exact elaborated Core AST
+# and exact elaborated specification (§10.3, §17).
+(fn build_candidate_check_bundle [program : Map, fun : Map, candidate_decls : (List Any),
+                                  candidate_theorem : Str, ^mode : Str = "total",
+                                  ^check_prefix : Str = "Check"] : Map
+  (let prog_name ($to_str check_prefix ".Program"))
+  (let prog_decl (define prog_name [] (c "Functions") (program_to_math program)))
+  (let fn_prefix ($to_str check_prefix "." fun/name))
+  (let contract (build_contract_spec prog_name fun fn_prefix))
+  (let expected_stmt (if (== mode "partial") contract/partial_stmt else contract/total_stmt))
+  (let check_name ($to_str fn_prefix ".checked_candidate"))
+  (let ref_term (if ($str/starts_with? candidate_theorem "Core.") (const_ref candidate_theorem) else (c candidate_theorem)))
+  (let check_decl (lemma check_name [] expected_stmt ref_term))
+  {^check_name check_name
+   ^expected_statement expected_stmt
+   ^declarations [candidate_decls... prog_decl contract/pre_decl contract/post_decl check_decl]})

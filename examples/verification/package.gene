@@ -5,6 +5,6 @@
  ^dependencies {^math (dep "gene/math" "0.1.0" ^path "../math")}
  ^library {^entry "src/library.gene"}
  ^files {
-   ^include ["package.gene" "README.md" "docs/**" "src/**" "tests/**"]
+   ^include ["package.gene" "README.md" "docs/**" "examples/**" "src/**" "tests/**"]
    ^exclude ["**/.gene-packages/**"]
  }}

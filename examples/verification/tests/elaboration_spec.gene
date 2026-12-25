@@ -1,0 +1,339 @@
+# Elaboration, golden Core AST, reject-list, and @-annotation tests (§13.1, §17).
+(import $test/[describe it])
+(fn assert_eq [a, b] : Nil ($assert (== a b)))
+(import $fs/[read_text])
+(import $fs/path/[join parent])
+(import UnsupportedConstructError IllFormedCoreError SpecError error_to_verdict
+        VERDICT_UNSUPPORTED VERDICT_NOT_PROVED ^from "../src/errors")
+(import elaborate_source encode_core_program encode_core_function
+        canonical_spec_expr diff_spec_proposals approve_spec_proposal
+        ^from "../src/elaboration")
+
+(let TESTS_DIR (parent this_mod/.path))
+(let PKG_DIR (parent TESTS_DIR))
+(let GOLDEN_PATH (join TESTS_DIR "fixtures/golden_core_asts.gene"))
+(let GOLDEN ($first ($into ($parse/read_all (read_text GOLDEN_PATH)) [])))
+
+(fn expect_unsupported [src : Str] : Bool
+  (try
+    (elaborate_source src ^source "reject_case.gene")
+    false
+  catch UnsupportedConstructError
+    (== (error_to_verdict $err) VERDICT_UNSUPPORTED)
+  catch Throwable
+    false))
+
+(fn expect_spec_error [src : Str] : Bool
+  (try
+    (elaborate_source src ^source "spec_case.gene")
+    false
+  catch SpecError
+    (== (error_to_verdict $err) VERDICT_NOT_PROVED)
+  catch Throwable
+    false))
+
+(fn expect_ill_formed [src : Str] : Bool
+  (try
+    (elaborate_source src ^source "ill_formed_case.gene")
+    false
+  catch IllFormedCoreError
+    (== (error_to_verdict $err) VERDICT_NOT_PROVED)
+  catch Throwable
+    false))
+
+(describe "golden Core AST fixtures for Phase 1 examples"
+  (for name in ["abs" "max" "caller" "sum" "sum_to" "repeat_sum"]
+    (it $"elaborates examples/${name}.gene to its exact golden Core AST" []
+      (let path (join PKG_DIR $"examples/${name}.gene"))
+      (let prog (elaborate_source (read_text path) ^source path))
+      (assert_eq (encode_core_program prog) (GOLDEN .get name))
+      (let f (prog/by_name .get name))
+      (assert_eq ($size f/spec/warnings) 0))))
+
+(describe "scoping, shadowing, lowering, and value-position elaborations"
+  (it "shares enclosing scope across do while isolating if/match/loop blocks" []
+    (let src "
+      (fn f [x : Int] : Int
+        @ensures (== result (+ x 1))
+        (do
+          (let a (+ x 1)))
+        (if (< a 0)
+          (let a 99)
+        else
+          (let a 100))
+        a)
+    ")
+    (let prog (elaborate_source src))
+    (let f (prog/by_name .get "f"))
+    # Result reads the outer `a` (BindingId 1), not the inner block `a`s (2 and 3).
+    (assert_eq f/result/id 1))
+
+  (it "allows sibling loops to reuse a loop variable name with distinct BindingIds" []
+    (let src "
+      (fn f [n : Int] : Int
+        @ensures (>= result 0)
+        (var s : Int 0)
+        (for i in ($range 0 n)
+          @invariant [(<= 0 i)]
+          (set s (+ s i)))
+        (for i in ($range 0 n)
+          @invariant [(<= 0 i)]
+          (set s (+ s i)))
+        s)
+    ")
+    (let prog (elaborate_source src))
+    (let f (prog/by_name .get "f"))
+    (assert_eq ($size f/spec/loops) 2)
+    (let lp0 (f/spec/loops .get 0))
+    (let lp1 (f/spec/loops .get 1))
+    ($assert (!= lp0/counter_id lp1/counter_id)))
+
+  (it "elaborates n-ary +, -, * as left folds and lowers value-position if and match" []
+    (let src "
+      (fn f [x : Int, y : Int] : Int
+        @ensures (== result result)
+        (let a (+ x y 1 2))
+        (let b (- a 3 4))
+        (let c (* b 2 3))
+        (let d (if (< c 0) (- c) else c))
+        (match d
+          when 0 10
+          when 0 20
+          when _ d))
+    ")
+    (let prog (elaborate_source src))
+    (let encoded (encode_core_program prog))
+    ($assert ($str/contains? encoded "(add (add (add (Var 0) (Var 1)) (Lit Int 1)) (Lit Int 2))"))
+    ($assert ($str/contains? encoded "(sub (sub (Var 2) (Lit Int 3)) (Lit Int 4))"))
+    ($assert ($str/contains? encoded "(mul (mul (Var 3) (Lit Int 2)) (Lit Int 3))")))
+
+  (it "preserves short-circuiting when && / || RHS contains value-position if" []
+    (let src "
+      (fn f [b : Bool, x : Int] : Bool
+        @ensures (== result result)
+        (&& b (if (< x 0) true else false)))
+    ")
+    (let prog (elaborate_source src))
+    (let encoded (encode_core_program prog))
+    # RHS is placed inside an If conditioned on b, not eagerly hoisted before &&.
+    ($assert ($str/contains? encoded "(If (Var 0) (Block")))
+
+  (it "sorts callees topologically so callee id < caller id regardless of source order" []
+    (let src "
+      (fn top [x : Int] : Int
+        @ensures (== result (+ x 1))
+        (helper x))
+      (fn helper [x : Int] : Int
+        @ensures (== result (+ x 1))
+        (+ x 1))
+    ")
+    (let prog (elaborate_source src))
+    (let helper (prog/by_name .get "helper"))
+    (let top (prog/by_name .get "top"))
+    (assert_eq helper/id 0)
+    (assert_eq top/id 1)
+    (assert_eq top/result/callee 0)))
+
+(describe "§2.1 reject list raises typed UnsupportedConstructError"
+  (let reject_cases [
+    ["for over list"        "(fn f [x : Int] : Int (var s : Int 0) (for i in [1 2 3] (set s (+ s i))) s)"]
+    ["3-arg $range"         "(fn f [n : Int] : Int (var s : Int 0) (for i in ($range 0 n 2) (set s (+ s i))) s)"]
+    ["mutable for bound"    "(fn f [n : Int] : Int (var m : Int n) (var s : Int 0) (for i in ($range 0 m) (set s (+ s i))) s)"]
+    ["mutable repeat bound" "(fn f [n : Int] : Int (var m : Int n) (var s : Int 0) (repeat i in m (set s (+ s i))) s)"]
+    ["loop/break/continue"  "(fn f [x : Int] : Int (loop (break)) x)"]
+    ["early return"         "(fn f [x : Int] : Int (return x) 0)"]
+    ["structural match"     "(fn f [x : Int] : Int (match x when y y else 0))"]
+    ["non-exhaustive match" "(fn f [x : Int] : Int (match x when 0 1))"]
+    ["if without else"      "(fn f [x : Int] : Int (var r : Int 0) (if (< x 0) (set r 1)) r)"]
+    ["if_present"           "(fn f [x : Int] : Int (if_present x 1 else 0))"]
+    ["string literal"       "(fn f [x : Int] : Int (let s \"hi\") x)"]
+    ["float literal"        "(fn f [x : Int] : Int (let y 1.5) x)"]
+    ["list literal"         "(fn f [x : Int] : Int (let xs [1 2]) x)"]
+    ["map literal"          "(fn f [x : Int] : Int (let m {^a 1}) x)"]
+    ["path expression"      "(fn f [x : Int] : Int ($println x) x)"]
+    ["anonymous fn"         "(fn f [x : Int] : Int (let g (fn [y : Int] : Int y)) x)"]
+    ["try/fail"             "(fn f [x : Int] : Int (try x catch Throwable 0))"]
+    ["eval"                 "(fn f [x : Int] : Int (eval 1) x)"]
+    ["division /"           "(fn f [x : Int] : Int (/ x 2))"]
+    ["remainder //"         "(fn f [x : Int] : Int (// x 2))"]
+    ["n-ary comparison"     "(fn f [x : Int] : Bool (< 0 x 10))"]
+    ["set on let"           "(fn f [x : Int] : Int (let y 1) (set y 2) y)"]
+    ["set on param"         "(fn f [x : Int] : Int (set x 2) x)"]
+    ["set on loop index"    "(fn f [n : Int] : Int (for i in ($range 0 n) (set i 0)) 0)"]
+    ["set on path"          "(fn f [x : Int] : Int (set a/b 1) x)"]
+    ["unannotated var"      "(fn f [x : Int] : Int (var y 0) y)"]
+    ["unannotated param"    "(fn f [x] : Int x)"]
+    ["unannotated return"   "(fn f [x : Int] x)"]
+    ["loop in value pos"    "(fn f [x : Int] : Int (let y (while false (do))) x)"]
+    ["direct recursion"     "(fn f [x : Int] : Int (if (<= x 0) 0 else (f (- x 1))))"]
+    ["mutual recursion"     "(fn a [x : Int] : Int (b x)) (fn b [x : Int] : Int (a x))"]
+    ["named property ^"     "(fn f [x : Int] : Int (+ x 1 ^extra 2))"]
+    ["top-level non-fn"     "(let g 1) (fn f [x : Int] : Int x)"]
+  ])
+  (for item in reject_cases
+    (let label (item .get 0))
+    (let src (item .get 1))
+    (it $"rejects ${label} with UnsupportedConstructError" []
+      ($assert (expect_unsupported src)))))
+
+(describe "Milestone 3 @-annotation extraction, validation, and spec_hash invariance"
+  (it "accepts @@key and @!key boolean shorthand on @requires and @ensures" []
+    (let src "
+      (fn f [x : Int] : Int
+        @@requires
+        @!ensures
+        x)
+    ")
+    (let prog (elaborate_source src))
+    (let f (prog/by_name .get "f"))
+    (assert_eq (canonical_spec_expr f/spec/requires) "lit:Bool:true")
+    (assert_eq (canonical_spec_expr f/spec/ensures) "lit:Bool:false"))
+
+  (it "accepts @invariant [] as true" []
+    (let src "
+      (fn f [n : Int] : Int
+        @ensures (== result 0)
+        (var i : Int 0)
+        (while (< i n)
+          @invariant []
+          @variant (- n i)
+          (set i (+ i 1)))
+        0)
+    ")
+    (let prog (elaborate_source src))
+    (let f (prog/by_name .get "f"))
+    (let lp (f/spec/loops .get 0))
+    ($assert lp/has_invariant)
+    (assert_eq ($size lp/invariant) 0))
+
+  (it "resolves loop variable i in @invariant/@variant to hidden counter, shadowing outer i" []
+    (let src "
+      (fn f [n : Int] : Int
+        @requires (>= n 0)
+        @ensures (>= result 0)
+        (let i 999)
+        (var s : Int 0)
+        (for i in ($range 0 n)
+          @invariant [(<= 0 i) (<= i n)]
+          @variant (- n i)
+          (set s (+ s i)))
+        (+ s i))
+    ")
+    (let prog (elaborate_source src))
+    (let f (prog/by_name .get "f"))
+    (let lp (f/spec/loops .get 0))
+    # Outer `i` has BindingId 1; hidden counter has BindingId 4.
+    (let inv0 (lp/invariant .get 0))
+    (assert_eq inv0/rhs/id lp/counter_id)
+    ($assert (!= inv0/rhs/id 1))
+    # Result `(+ s i)` still references outer `i` (id 1).
+    (assert_eq f/result/rhs/id 1))
+
+  (it "raises SpecError for malformed @invariant, @variant, @requires, @ensures" []
+    # @@invariant parses as @invariant true -> not a list!
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @@invariant (do)) 0)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @!invariant (do)) 0)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @invariant [(+ n 1)] (do)) 0)"))
+    # @@variant / @!variant parse as Bool -> not Int!
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @@variant (do)) 0)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @!variant (do)) 0)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @variant (< n 0) (do)) 0)"))
+    # Non-Bool @requires / @ensures
+    ($assert (expect_spec_error "(fn f [n : Int] : Int @requires (+ n 1) n)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int @ensures (+ result 1) n)"))
+    # result disallowed in @requires and @invariant
+    ($assert (expect_spec_error "(fn f [n : Int] : Int @requires (== result n) n)"))
+    ($assert (expect_spec_error "(fn f [n : Int] : Int (while false @invariant [(== result 0)] (do)) 0)"))
+    # Unsupported operator in spec (e.g., division or function call)
+    ($assert (expect_spec_error "(fn f [n : Int] : Int @ensures (== (/ result 2) n) n)"))
+    # Unbound name in spec
+    ($assert (expect_spec_error "(fn f [n : Int] : Int @requires (> ghost 0) n)")))
+
+  (it "ignores unrelated @ metadata and keeps spec_hash invariant when code moves" []
+    (let src1 "
+      (fn abs [x : Int] : Int
+        @requires true
+        @ensures (&& (>= result 0) (|| (== result x) (== result (- x))))
+        (var r : Int x)
+        (if (< x 0) (set r (- x)) else (do))
+        r)
+    ")
+    (let src2 "
+      # Moved down several lines with extra doc/author/custom metadata
+      (fn abs [x : Int] : Int
+        @doc \"computes absolute value\"
+        @author \"alice\"
+        @custom_tag [1 2 3]
+        @requires true
+        @ensures (&& (>= result 0) (|| (== result x) (== result (- x))))
+        (var r : Int x)
+        (if (< x 0) (set r (- x)) else (do))
+        r)
+    ")
+    (let p1 (elaborate_source src1 ^source "a.gene"))
+    (let p2 (elaborate_source src2 ^source "b.gene"))
+    (let f1 (p1/by_name .get "abs"))
+    (let f2 (p2/by_name .get "abs"))
+    (assert_eq f1/spec/spec_hash f2/spec/spec_hash)
+    (assert_eq f1/core_ast_hash f2/core_ast_hash))
+
+  (it "warns on vacuous specifications (missing, tautological, no-result, unsatisfiable)" []
+    (let p_missing (elaborate_source "(fn f [x : Int] : Int x)"))
+    (let f_missing (p_missing/by_name .get "f"))
+    (let w_missing ($map f_missing/spec/warnings (fn [w] w/code)))
+    ($assert ($contains? w_missing "W_MISSING_ENSURES"))
+
+    (let p_taut (elaborate_source "(fn f [x : Int] : Int @ensures (== result result) x)"))
+    (let f_taut (p_taut/by_name .get "f"))
+    (let w_taut ($map f_taut/spec/warnings (fn [w] w/code)))
+    ($assert ($contains? w_taut "W_TAUTOLOGICAL_ENSURES"))
+
+    (let p_nores (elaborate_source "(fn f [x : Int] : Int @ensures (>= x 0) x)"))
+    (let f_nores (p_nores/by_name .get "f"))
+    (let w_nores ($map f_nores/spec/warnings (fn [w] w/code)))
+    ($assert ($contains? w_nores "W_ENSURES_NO_RESULT"))
+
+    (let p_unsat (elaborate_source "(fn f [x : Int] : Int @requires (&& (> x 5) (< x 3)) @ensures (== result x) x)"))
+    (let f_unsat (p_unsat/by_name .get "f"))
+    (let w_unsat ($map f_unsat/spec/warnings (fn [w] w/code)))
+    ($assert ($contains? w_unsat "W_UNSATISFIABLE_REQUIRES")))
+
+  (it "surfaces AI-proposed spec diffs and requires explicit approval before applying" []
+    (let orig_prog (elaborate_source "
+      (fn f [x : Int] : Int
+        @requires (>= x 0)
+        @ensures (== result (+ x 1))
+        (+ x 1))
+    "))
+    (let prop_prog (elaborate_source "
+      (fn f [x : Int] : Int
+        @requires (>= x 0)
+        @ensures (>= result 0)
+        (+ x 1))
+    "))
+    (let orig_fn (orig_prog/by_name .get "f"))
+    (let prop_fn (prop_prog/by_name .get "f"))
+    (let diff (diff_spec_proposals orig_fn prop_fn))
+    ($assert diff/changed)
+    ($assert diff/requires_approval)
+    (assert_eq ($size diff/diffs) 1)
+    (assert_eq ((diff/diffs .get 0) .get "field") "ensures")
+    # Unapproved proposal is NOT applied.
+    (let denied (approve_spec_proposal diff ^approved false))
+    ($assert (! denied/applied))
+    (assert_eq denied/fn/spec/spec_hash orig_fn/spec/spec_hash)
+    # Explicitly approved proposal IS applied with agent_proposed_approved provenance.
+    (let accepted (approve_spec_proposal diff ^approved true ^reviewer "owner"))
+    ($assert accepted/applied)
+    (assert_eq accepted/fn/spec/spec_hash prop_fn/spec/spec_hash)
+    (assert_eq accepted/fn/spec/provenance/author "agent_proposed_approved")
+    (assert_eq accepted/fn/spec/provenance/reviewer "owner")
+    (assert_eq accepted/fn/spec/provenance/previous_spec_hash orig_fn/spec/spec_hash)))
+
+(describe "static Core typing rejections raise IllFormedCoreError"
+  (it "rejects mismatched return, assignment, branch, and reserved-name errors" []
+    ($assert (expect_ill_formed "(fn f [x : Int] : Bool x)"))
+    ($assert (expect_ill_formed "(fn f [x : Int] : Int (var b : Bool false) (set b 1) x)"))
+    ($assert (expect_ill_formed "(fn f [x : Int] : Int (if x 1 else 2))"))
+    ($assert (expect_ill_formed "(fn f [result : Int] : Int result)"))
+    ($assert (expect_ill_formed "(fn f [x : Int] : Int (let a 1) (let a 2) a)"))))
