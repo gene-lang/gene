@@ -4,7 +4,7 @@
 
 ## Replaying the library
 
-The verification manifest declares the sibling `examples/math` package as a local `math` dependency. Both packages ship in the same repository. Run the tests from `examples/verification/` so the verification manifest is selected:
+The verification manifest declares the sibling [`gene/math`](https://github.com/gene-lang/math) checkout (`^path "../../../math"`) as its local `math` dependency. Run the tests from `examples/verification/` so the verification manifest is selected:
 
 ```sh
 cd examples/verification

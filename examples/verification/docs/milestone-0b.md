@@ -7,7 +7,7 @@ Gene 0.1.0 (release; macosx/arm64; Nim 2.4.2; mm=orc; nim-opt=speed;
 panics=true; bounds=true; overflow=true)
 ```
 
-Original audit branch: `verification/milestone-0b`. Math was a separate checkout during the audit; it is now tracked in the same repository under `examples/math`.
+Original audit branch: `verification/milestone-0b`. Math lives in the separate [`gene-lang/math`](https://github.com/gene-lang/math) repository.
 
 ---
 

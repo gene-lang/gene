@@ -33,7 +33,7 @@
 
 (let AXIOMS [])
 (let TRUSTED_COMPONENTS [
-  "Gene Math proof kernel (examples/math/src/kernel.gene, declaration.gene, inductive.gene, reduce.gene, binding.gene)"
+  "Gene Math proof kernel (gene/math: src/kernel.gene, declaration.gene, inductive.gene, reduce.gene, binding.gene)"
   "Gene VM and Nim runtime hosting the Gene Math kernel"
   "Gene parser and host reader ($parse/read_all)"
   "Phase 1 source elaborator (examples/verification/src/elaboration.gene)"

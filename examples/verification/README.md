@@ -2,7 +2,7 @@
 
 This package contains Gene Core declarations, checked derivation fixtures, and the runtime and reader baseline for the formal verification design (`tmp/verification.md`, a local draft).
 
-[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries and independent recursor checks in the [`gene/math` package](../math/README.md).
+[Milestone 0a: Gene Math foundation](docs/milestone-0a.md) records the checked arithmetic and finite-state libraries and independent recursor checks in the [`gene/math` package](https://github.com/gene-lang/math).
 
 [Milestone 1: Gene Core](docs/milestone-1.md) records the implemented judgments, checked proofs, global determinism, preservation, and call-free evaluation theorems.
 
@@ -19,7 +19,7 @@ See [docs/milestone-0b.md](docs/milestone-0b.md) for the complete audit report, 
 
 ## Running the fixtures
 
-Run from the verification package so Gene can resolve its local Math dependency. Both packages are included in this repository; no separate Math checkout is needed:
+Run from the verification package so Gene can resolve its local `gene/math` dependency (`^path "../../../math"`, a sibling checkout of [`https://github.com/gene-lang/math`](https://github.com/gene-lang/math) next to the Gene repository):
 
 ```sh
 cd examples/verification

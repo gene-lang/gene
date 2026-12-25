@@ -29,7 +29,7 @@ The plain `sum` proof establishes initialization, preservation, the exit equalit
 
 ## Replay and remaining work
 
-Run `../../bin/gene test` from each of `examples/verification` and `examples/math`. In the verification package, `loop_logic_spec`, `scalar_correctness_spec`, and `sum_correctness_spec` replay the Milestone 2 evidence with explicit fuel budgets; kernel defaults are unchanged.
+Run `../../bin/gene test` from `examples/verification` (with `gene-lang/math` checked out at `../../../math`, where `../gene-new/bin/gene test` runs the Math suite). In the verification package, `loop_logic_spec`, `scalar_correctness_spec`, and `sum_correctness_spec` replay the Milestone 2 evidence with explicit fuel budgets; kernel defaults are unchanged.
 
 Full-suite replay: **42 verification tests passed** and **209 Math tests passed**.
 

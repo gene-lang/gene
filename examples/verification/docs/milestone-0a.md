@@ -1,6 +1,6 @@
 # Milestone 0a: Gene Math foundation proposal
 
-**Status:** The scoped 0a foundation is implemented in the sibling `examples/math` package. The [restricted inductive rules](../../math/docs/restricted-inductives.md) record the review and implementation contract. No new Gene syntax, axioms, or runtime changes are required.
+**Status:** The scoped 0a foundation is implemented in the [`gene/math` repository](https://github.com/gene-lang/math) (expected as a sibling checkout at `../../../math`). Its `docs/restricted-inductives.md` records the review and implementation contract. No new Gene syntax, axioms, or runtime changes are required.
 
 ## Goal and scope
 
@@ -76,7 +76,7 @@ Use a small fixture with both a call and a loop to check this encoding. If the r
 | C | Build the checked foundation library | Replay from an empty environment without extra axioms. Check concrete and symbolic arithmetic, strong induction, and finite-state laws. |
 | D | Validate the verification fit and cost | Admit a representative indexed judgment and a checked induction proof; record proof size, depth, and fuel for a loop-proof pilot. Investigate term compaction or sharing only if measurements warrant it. Measure the full `sum` proof in Milestone 2, not as a prerequisite to starting Milestone 1. |
 
-Cross-check the new rules with an independent checker for a restricted fragment, building on the existing reference checker in `examples/math/tests/support/`. Compare acceptance/rejection, indexed branch types, and normal forms on positive and mutated fixtures. Keep the checker outside the trusted base. An optional comparison against another proof assistant can add confidence, but is neither required at runtime nor a substitute for reviewing the formal rules.
+Cross-check the new rules with an independent checker for a restricted fragment, building on the existing reference checker in `gene/math`'s `tests/support/`. Compare acceptance/rejection, indexed branch types, and normal forms on positive and mutated fixtures. Keep the checker outside the trusted base. An optional comparison against another proof assistant can add confidence, but is neither required at runtime nor a substitute for reviewing the formal rules.
 
 ## 4. Acceptance checks
 
