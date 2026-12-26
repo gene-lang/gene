@@ -161,6 +161,13 @@
   @for "gene/thaw"
   nil)
 
+(fn time [hour : Int, minute : Int, second : Int = 0, microsecond : Int = 0, offset : Int? = nil, timezone : Str = ""]
+  ^errors []
+  @doc "Constructs a Time value from `hour`, `minute`, optional `second` and `microsecond`, optional minute `offset` (or `nil` for a floating time that still names a zone, such as `09:30[America/New_York]`), and optional IANA `timezone` name."
+  @see ["book/values/dates_and_times"]
+  @for "gene/time"
+  nil)
+
 (fn jit [value]
   ^errors []
   @doc "Compiles its one argument expression to machine code the first time it runs, and returns the expression's value; when it cannot, it warns on standard error and the expression runs interpreted."

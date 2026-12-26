@@ -406,6 +406,7 @@ type
     cpPropMap     ## `(PropMap K V)`, vkMap only
     cpHashMap     ## `(HashMap K V)`, vkHashMap only
     cpSet         ## `(Set T)`
+    cpBuffer      ## `(Buffer T)`
     cpUnion       ## `(| ...)` or `T?`
     cpFallback    ## only the general matcher answers
 

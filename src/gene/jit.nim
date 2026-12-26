@@ -19,7 +19,7 @@ elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
   frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.JitFits, frontend.JitNames, frontend.JitMade, frontend.ForeignScope, frontend.constructible, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
-  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.addressKinds, ir.newKinds, ir.JitResultWords
+  abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.bufferKinds, ir.addressKinds, ir.newKinds, ir.JitResultWords
 
 when defined(geneJitStats): export codemem.liveCodeBlocks
 

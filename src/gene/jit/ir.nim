@@ -31,11 +31,18 @@ type
     ## more register ahead of them, 0 for nil.
     ## The kinds from `jkFunc` on are only ever operands of a call, a read or a
     ## loop, never results.
-    jkNone, jkInt, jkFloat, jkBool, jkNil, jkList, jkMap, jkNode, jkNodeOrNil, jkStr,
+    jkNone, jkInt, jkFloat, jkBool, jkNil, jkSym, jkChar,
+    jkList, jkMap, jkNode, jkNodeOrNil, jkStr,
     jkBufI8, jkBufU8, jkBufI16, jkBufU16, jkBufI32, jkBufU32, jkBufI64, jkBufU64,
     jkBufF32, jkBufF64,
     jkNew, jkNewOrNil,
-    jkFunc, jkType, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkSqrtFn, jkFloorFn, jkToIntFn, jkSetFn, jkRange, jkMixed
+    jkFunc, jkType, jkRangeFn, jkSizeFn, jkGetFn, jkLenFn, jkStrLenFn, jkMapLenFn,
+    jkEmptyFn, jkPresentFn, jkAbsentFn, jkAssertFn,
+    jkSqrtFn, jkFloorFn, jkCeilFn, jkTruncFn, jkAbsFn, jkSignFn,
+    jkMinFn, jkMaxFn, jkClampFn, jkToIntFn, jkToFloatFn,
+    jkBitAndFn, jkBitOrFn, jkBitXorFn, jkBitNotFn,
+    jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitTestFn, jkBitSetFn, jkBitClearFn,
+    jkSetFn, jkRange, jkMixed
 
   RegClass* = enum
     rcInt      ## Int, Bool (0 or 1), nil (0), and heap values and Strs (their bits)
@@ -67,22 +74,27 @@ type
     irField        ## dst = entry `key` of a, a Map or an instance; bails if absent
     irNoField      ## bails if a has an entry `key`
     irBufLen       ## dst = length of the Buffer a
+    irStrLen       ## dst = byte length of the Str a
+    irMapLen       ## dst = entry count of the Map a
     irBufItem      ## dst = item b of the Buffer a, of the kind `heap`; bails out
                    ## of range, and for a U64 past int64
     irBufSet       ## item b of the Buffer a, of the kind `heap`, = args[0]; bails
                    ## out of range, and for a value the packing does not hold
     irCheckType    ## bails unless a, an instance, is of the type `key`
+    irCheckBufElem ## bails unless a, a Buffer, has element type `key`
     irUnboxInt, irUnboxFloat, irUnboxBool
     irUnboxNil     ## only checks a
-    irUnboxHeap    ## dst = a, of the kind `heap`
+    irUnboxHeap    ## dst = a, of the kind `heap` (also checks Sym and Char)
     irBail
     irIntToFloat
     irAdd, irSub, irMul      ## bail when the result leaves int64
     irDiv, irRem             ## truncating; bail on a zero divisor
+    irBitAnd, irBitOr, irBitXor, irBitNot
+    irBitShl, irBitShr, irBitSar  ## bail unless shift count b is in 0..63
     irFAdd, irFSub, irFMul
     irFDiv                   ## bails on a zero divisor
     irFSqrt                  ## dst = the root of a; bails below zero
-    irFFloor
+    irFFloor, irFCeil, irFTrunc, irFAbs
     irFloatToInt             ## truncates; bails for a NaN and past int64
     irCmp, irFCmp            ## dst = a <cond> b, as 0 or 1
     irStrCmp                 ## the same for two Strs; `cond` is cEq or cNe
@@ -118,8 +130,10 @@ type
 
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
-    irFAdd, irFSub, irFMul, irFDiv, irFSqrt, irFFloor, irFloatToInt, irCmp, irFCmp, irStrCmp, irBufLen, irBufItem, irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat,
-    irUnboxBool, irUnboxHeap}
+    irBitAnd, irBitOr, irBitXor, irBitNot, irBitShl, irBitShr, irBitSar,
+    irFAdd, irFSub, irFMul, irFDiv, irFSqrt, irFFloor, irFCeil, irFTrunc, irFAbs,
+    irFloatToInt, irCmp, irFCmp, irStrCmp, irBufLen, irStrLen, irMapLen, irBufItem,
+    irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}
   heapKinds* = {jkList, jkMap, jkNode}

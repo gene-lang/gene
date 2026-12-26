@@ -1,5 +1,6 @@
 ## Stack VM for compiled Gene GIR chunks.
 
+from std/parseutils import nil
 import std/[algorithm, atomics, base64, dynlib, hashes, json, locks, math, monotimes, net, os,
             options, osproc, sets, strtabs, strutils, tables, times, unicode]
 from std/bitops import countLeadingZeroBits, countSetBits, countTrailingZeroBits,
@@ -1086,6 +1087,8 @@ proc callableViewErrors(view: Value): seq[Value]
 proc typeExprNeedsBoundaryScope(typeExpr: Value): bool
 proc typeExprNeedsNestedAdaptation(typeExpr: Value): bool
 proc closeTypeExpr(expr: Value, scope: Scope): Value
+proc typeExprEqual(a, b: Value): bool
+proc typeExprIdentity(expr: Value): Value
 proc commonRuntimeTypeExpr(values: openArray[Value]): Value
 proc matchesBufferType(args: openArray[Value], value: Value,
                        scope: Scope): bool
@@ -5943,7 +5946,9 @@ proc biTime(args: openArray[Value]): Value {.nimcall.} =
   let second = if args.len >= 3: intArg("time second", args[2]) else: 0
   let microsecond =
     if args.len >= 4: intArg("time microsecond", args[3]) else: 0
-  let hasOffset = args.len >= 5
+  # A nil offset leaves the time floating but still lets it name a zone, as the
+  # literal `09:30[America/New_York]` does.
+  let hasOffset = args.len >= 5 and args[4].kind != vkNil
   let offset = if hasOffset: intArg("time offset", args[4]) else: 0
   var name = ""
   if args.len >= 6:
@@ -9013,6 +9018,8 @@ proc biNodeDeleteBang(args: openArray[Value]): Value {.nimcall.} =
   deleteCheckedNodeProp(args[0], keySegment("Node/delete", args[1]))
 
 proc biNodeRebuild(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.}
+proc biNodeGeneralMap(args: openArray[Value]): Value {.nimcall.}
+proc biNodePipeline(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.}
 
 proc biNodeSetBodyBang(args: openArray[Value]): Value {.nimcall.} =
   if args.len != 2:
@@ -13081,6 +13088,74 @@ proc biNodeRebuild(args: openArray[Value], call: ptr NativeCall): Value {.nimcal
     validateTypedNodeParts(head, props, body, tnvmMutation)
   newNode(head, props = props, body = body, meta = meta,
           immutable = source.nodeImmutable)
+
+proc biNodeGeneralMap(args: openArray[Value]): Value {.nimcall.} =
+  ## General-map syntax from `[key value]` pairs. It keeps the written order,
+  ## repeated keys and keys that are themselves syntax, as the reader does, so
+  ## the result is source data and not a deduplicated runtime Map.
+  requireOne("node/general_map", args)
+  if args[0].kind != vkList:
+    raise newException(GeneError,
+      "node/general_map expects a List of [key value] pairs")
+  var entries = newSeqOfCap[HashMapEntry](args[0].listItems.len)
+  for pair in args[0].listItems:
+    if pair.kind != vkList or pair.listItems.len != 2:
+      raise newException(GeneError,
+        "node/general_map expects a List of [key value] pairs")
+    for item in pair.listItems:
+      rejectCallerEnvEscape("node/general_map", item)
+    entries.add HashMapEntry(key: pair.listItems[0], val: pair.listItems[1])
+  newHashMap(entries)
+
+proc biNodePipeline(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
+  ## Pipeline syntax from `[arrow stage]` pairs. The arrow is the symbol `->`
+  ## or `=>`, and a stage is a node holding the segment's head, props, body and
+  ## meta. Without `^input` the result is a pipeline function.
+  requireOne("node/pipeline", args)
+  const stagesExpected =
+    "node/pipeline expects a non-empty List of [arrow stage] pairs"
+  if args[0].kind != vkList or args[0].listItems.len == 0:
+    raise newException(GeneError, stagesExpected)
+  var hasInput = false
+  var input = NIL
+  var immutable = false
+  if call != nil:
+    for i, name in call.namedNames:
+      let value = call.namedValues[i]
+      case name
+      of "input":
+        rejectCallerEnvEscape("node/pipeline ^input", value)
+        hasInput = true
+        input = value
+      of "immutable":
+        if value.kind != vkBool:
+          raise newException(GeneError, "node/pipeline ^immutable expects Bool")
+        immutable = value.boolVal
+      else:
+        raise newException(GeneError,
+          "node/pipeline got unexpected argument: " & name)
+  var stages = newSeqOfCap[PipelineStage](args[0].listItems.len)
+  for pair in args[0].listItems:
+    if pair.kind != vkList or pair.listItems.len != 2 or
+        pair.listItems[0].kind != vkSymbol or
+        pair.listItems[0].symVal notin ["->", "=>"] or
+        pair.listItems[1].kind != vkNode:
+      raise newException(GeneError, stagesExpected)
+    let stage = pair.listItems[1]
+    if stage.head.isNativeWrapperType:
+      raise newException(GeneError,
+        "node/pipeline cannot take a native wrapper as a stage")
+    let detected = detectPipelineSlot(stage.head, stage.props, stage.body)
+    if detected.count > 1:
+      raise newException(GeneError,
+        "a pipeline stage accepts at most one direct '_' slot")
+    stages.add PipelineStage(
+      kind: if pair.listItems[0].symVal == "=>": pstIterate else: pstCall,
+      head: stage.head, props: copyEntries(stage.props),
+      body: copyItems(stage.body), meta: copyEntries(stage.meta),
+      slot: detected.slot)
+  if hasInput: newPipeline(input, stages, immutable)
+  else: newPipelineFunction(stages, immutable)
 
 proc bindThisModule*(scope: Scope, name: string, path = "",
                      pkg: Package = nil): Value =
@@ -19967,7 +20042,8 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
   ## Whether the instruction at `site` gets the builtin operator `name`, the
   ## builtin `$range` when that is empty, or the one at a path such as `$size`.
   template isMath(found: Value): bool =
-    found.kind == vkNativeFn and found.nativeImpl != nil and
+    found.kind == vkNativeFn and
+      (found.nativeImpl != nil or found.nativeCallImpl != nil) and
       found.nativeFnName == name[1 .. ^1]
   when dispatchCacheEnabled:
     if name.len > 0 and name[0] != '$':
@@ -20048,8 +20124,12 @@ proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
         of "Float", "F64": kind == jkFloat
         of "Bool": kind == jkBool
         of "Str", "String": kind == jkStr
+        of "Sym", "Symbol": kind == jkSym
+        of "Char": kind == jkChar
         of "Nil": kind == jkNil
         of "List": kind == jkList
+        of "Map", "PropMap": kind == jkMap
+        of "Buffer": kind in bufferKinds
         else: false
       of vkType:
         if expr.bits in gRefinementTypes:
@@ -20064,6 +20144,15 @@ proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
         of "|":
           for one in expr.body:
             if admits(one, kind): return true
+        of "Buffer":
+          if kind notin bufferKinds: return false
+          if expr.body.len == 0: return true
+          if expr.body.len != 1: return false
+          let expected = expr.body[0]
+          if expected.isAnyTypeValue: return true
+          if head.kind == vkNil or head.isAnyTypeValue: return false
+          return typeExprEqual(typeExprIdentity(expected),
+                               typeExprIdentity(head))
         else: discard
         false
       else: false
@@ -20189,6 +20278,12 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
   of jkNil:
     result = value.kind == vkNil
     word = 0
+  of jkSym:
+    result = value.kind == vkSymbol
+    word = value.bits
+  of jkChar:
+    result = value.kind == vkChar
+    word = value.bits
   else:
     # A heap value, borrowed from whoever holds it for the length of the run.
     result = kindOf(value) == kind
@@ -20196,7 +20291,7 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
 
 const
   JitLogStart = 1 shl 12     ## writes
-  JitLogKept = 1 shl 20      ## a larger log is freed after its run
+  JitLogKept = 1 shl 22      ## a larger log is freed after its run
   JitLogMost = 1 shl 24
 var
   jitLog {.threadvar.}: ptr UncheckedArray[JitWrite]
@@ -20244,6 +20339,7 @@ proc jitBox(word: uint64, kind: JitKind): Value {.inline.} =
   of jkInt: newInt(cast[int64](word))
   of jkFloat: newFloat(cast[float64](word))
   of jkBool: newBool(word != 0)
+  of jkSym, jkChar: Value(bits: word)
   of addressKinds: ownedValueFromBits(word)
   else: NIL
 
@@ -20275,7 +20371,7 @@ proc jitResult(code: JitCode, words: ptr UncheckedArray[uint64]): Value =
   code.jitMake(code.made.high, words, at)
 
 proc jitSample(value: Value): uint64 {.inline.} =
-  if kindOf(value) in heapKinds: value.bits else: 0
+  if kindOf(value) in heapKinds + bufferKinds: value.bits else: 0
 
 proc jitRefsPending(scope: Scope): bool {.inline.} =
   ## A module still being assembled: what a variable or a field holds may stand
@@ -32011,6 +32107,7 @@ proc planStampKey(plan: CheckPlan): string =
   of cpNominal: result = "T" & $plan.nominal.bits
   of cpList: result = "L(" & planStampKey(plan.elem) & ")"
   of cpSet: result = "S(" & planStampKey(plan.elem) & ")"
+  of cpBuffer: result = "B" & $plan.nominal.bits
   of cpMap, cpPropMap, cpHashMap:
     result = "M" & $plan.kind & "(" & planStampKey(plan.key) & ")" &
       planStampKey(plan.val)
@@ -32026,7 +32123,7 @@ proc planStampable(plan: CheckPlan): bool =
   ## shape (a kind or a nominal identity); protocols and fallbacks do not
   ## qualify.
   case plan.kind
-  of cpNone, cpAny, cpKind, cpNominal: true
+  of cpNone, cpAny, cpKind, cpNominal, cpBuffer: true
   of cpUnion:
     for alt in plan.alts:
       if not planStampable(alt): return false
@@ -32131,6 +32228,19 @@ proc planBuildClosed(expr: Value, depth: int): CheckPlan =
         result = CheckPlan(kind: cpSet, elem: elem, exact: elem.exact)
         if result.exact and planStampable(elem):
           result.stamp = planStampToken("S(" & planStampKey(elem) & ")")
+    of "Buffer":
+      if expr.body.len == 0 or
+          (expr.body.len == 1 and expr.body[0].isAnyTypeValue):
+        result = CheckPlan(kind: cpKind, kindMask: planKindBit(vkBuffer),
+                           exact: true)
+      elif expr.body.len != 1:
+        result = CheckPlan(kind: cpFallback)
+      else:
+        let expected = typeExprIdentity(expr.body[0])
+        if expected.kind in {vkSymbol, vkType}:
+          result = CheckPlan(kind: cpBuffer, nominal: expected, exact: true)
+        else:
+          result = CheckPlan(kind: cpFallback)
     of "Map", "PropMap", "HashMap":
       let head = expr.head.symVal
       if expr.body.len > 2:
@@ -32282,6 +32392,16 @@ proc planCheck(plan: CheckPlan, value: Value, scope: Scope, nested: bool): bool 
       value.isInstanceOfType(plan.nominal)
   of cpList: planCheckList(plan, value, scope, nested)
   of cpSet: planCheckSet(plan, value, scope, nested)
+  of cpBuffer:
+    if value.kind != vkBuffer: false
+    else:
+      let actual = value.bufferElemType
+      if actual.kind == vkNil or actual.isAnyTypeValue: false
+      else:
+        let closedActual =
+          if value.bufferElemScope == nil: actual
+          else: closeTypeExpr(actual, value.bufferElemScope)
+        typeExprIdentity(closedActual).bits == plan.nominal.bits
   of cpMap, cpPropMap, cpHashMap: planCheckMap(plan, value, scope, nested)
   of cpUnion:
     for alt in plan.alts:

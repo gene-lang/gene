@@ -13,3 +13,17 @@
   @see ["book/collections/nodes_as_data" "book/code_as_data/quoting"]
   @for "gene/node/head"
   nil)
+
+(fn general_map [entries : List]
+  ^errors []
+  @doc "Builds a general-map syntax value (`{{k : v}}`) from a List of `[key value]` pairs, preserving written order, repeated keys, and syntax keys."
+  @see ["book/collections/maps"]
+  @for "gene/node/general_map"
+  nil)
+
+(fn pipeline [stages : List ^input = nil ^immutable : Bool = false]
+  ^errors []
+  @doc "Builds a pipeline value from a non-empty List of `[arrow stage]` pairs, where each arrow is `->` or `=>` and each stage is a Node holding the segment's head, properties, body, and metadata. Supplying `^input` produces a value pipeline; omitting `^input` produces a pipeline function. `^^immutable` marks the pipeline immutable."
+  @see ["book/collections/nodes_as_data"]
+  @for "gene/node/pipeline"
+  nil)

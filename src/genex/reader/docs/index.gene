@@ -1,0 +1,2 @@
+{^format 1 ^title "genex/reader" ^book ["overview"]
+ ^reference [{^title "Reference" ^namespaces ["reader"]}]}

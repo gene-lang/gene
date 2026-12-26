@@ -844,8 +844,7 @@ proc biMathRound(args: openArray[Value]): Value {.nimcall.} =
 proc biMathAbs(args: openArray[Value]): Value {.nimcall.} =
   let v = requireNumOne("math/abs", args)
   if v.kind == vkInt:
-    let i = v.intVal
-    if i < 0: newInt(-i) else: v
+    if intCompare(v, newInt(0)) < 0: intNeg(v) else: v
   else:
     newFloat(abs(v.floatVal))
 
@@ -853,8 +852,8 @@ proc biMathSign(args: openArray[Value]): Value {.nimcall.} =
   ## -1, 0, or 1, kind-preserving so it composes with the argument.
   let v = requireNumOne("math/sign", args)
   if v.kind == vkInt:
-    let i = v.intVal
-    newInt(if i > 0: 1 elif i < 0: -1 else: 0)
+    let c = intCompare(v, newInt(0))
+    newInt(if c > 0: 1 elif c < 0: -1 else: 0)
   else:
     let f = v.floatVal
     newFloat(if f > 0.0: 1.0 elif f < 0.0: -1.0 else: 0.0)
@@ -1414,6 +1413,17 @@ proc biParseInt(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.}
     raiseReaderError("parse_int", "invalid integer: " & args[0].strVal,
                      "ParseError", scope)
     NIL
+
+proc biParseFloat(args: openArray[Value], call: ptr NativeCall): Value {.nimcall.} =
+  ## Accepts exactly what the reader accepts as a Float literal.
+  requireOne("parse_float", args)
+  requireStr("parse_float", args[0])
+  let s = args[0].strVal.strip()
+  var parsed: float
+  if s.len == 0 or parseutils.parseFloat(s, parsed) != s.len:
+    raiseReaderError("parse_float", "invalid number: " & args[0].strVal,
+                     "ParseError", if call == nil: nil else: call.dispatchScope)
+  newFloat(parsed)
 
 proc biHtmlEscape(args: openArray[Value]): Value {.nimcall.} =
   requireOne("html/escape", args)
@@ -11414,10 +11424,17 @@ proc registerStdlibNamespaces(root: Scope) {.startupRegistration.} =
   stdNodeScope.define("body", builtinNativeFn("body", biBody, acceptsOnePositional = true))
   stdNodeScope.define("meta", builtinNativeFn("meta", biMeta, acceptsOnePositional = true))
   stdNodeScope.define("rebuild", builtinNativeCallFn("node/rebuild", biNodeRebuild))
+  stdNodeScope.define("general_map",
+                      builtinNativeFn("node/general_map", biNodeGeneralMap))
+  stdNodeScope.define("pipeline",
+                      builtinNativeCallFn("node/pipeline", biNodePipeline))
   stdNodeScope.define("declarations",
                       builtinNativeFn("declarations", biDeclarations))
   let stdParseScope = newScope(root)
   stdParseScope.define("parse_int", builtinNativeCallFn("parse_int", biParseInt))
+  stdParseScope.define("parse_float",
+                       builtinNativeCallFn("parse/parse_float", biParseFloat,
+                                           acceptsNamed = false))
   stdParseScope.define("read_all",
                        builtinNativeCallFn("parse/read_all", biParseReadAll))
   stdParseScope.define("read_stream",

@@ -472,12 +472,26 @@ proc rootOf(a: var Asm, s: FnState, inst: IrInst) =
   a.sse(0xF2, 0x51, d, n)                                # sqrtsd
   a.keepFloat(s, inst.dst, d)
 
-proc floorOf(a: var Asm, s: FnState, inst: IrInst) =
+proc bitwise(a: var Asm, s: FnState, inst: IrInst) =
+  var x = inst.a
+  var y = inst.b
+  if x.kind == okImm: swap(x, y)
+  var d = s.destination(inst.dst, RAX)
+  let m = a.intIn(s, y, RCX)
+  if m == d: d = RAX
+  a.intTo(s, x, d)
+  a.rr((case inst.op
+        of irBitAnd: 0x23'u8
+        of irBitOr: 0x0B'u8
+        else: 0x33'u8), d, m)
+  a.keepInt(s, inst.dst, d)
+
+proc roundOf(a: var Asm, s: FnState, inst: IrInst) =
   ## Through an integer: SSE2 has no rounding instruction.
   let n = a.floatIn(s, inst.a, FScratch0)
   let whole = a.newLabel
   let done = a.newLabel
-  let below = a.newLabel
+  let adjusted = a.newLabel
   template convert() =
     a.fzero(FScratch1)
     a.sse(0xF2, 0x2A, FScratch1, RAX, wide = true)       # cvtsi2sd
@@ -486,11 +500,17 @@ proc floorOf(a: var Asm, s: FnState, inst: IrInst) =
   a.withImm(immCmp, RAX, 1)
   a.jumpIf(ccO, whole)
   convert()
-  a.compareFloats(FScratch1, n)
-  a.jumpIf(ccBe, below)
-  a.withImm(immSub, RAX, 1)
-  convert()
-  a.bindLabel(below)
+  if inst.op == irFFloor:
+    a.compareFloats(FScratch1, n)
+    a.jumpIf(ccBe, adjusted)
+    a.withImm(immSub, RAX, 1)
+    convert()
+  elif inst.op == irFCeil:
+    a.compareFloats(FScratch1, n)
+    a.jumpIf(ccAe, adjusted)
+    a.withImm(immAdd, RAX, 1)
+    convert()
+  a.bindLabel(adjusted)
   a.intFromFmov(RAX, n)                                  # keep the sign of -0.0
   a.shiftRight(RAX, 63)
   a.shiftLeft(RAX, 63)
@@ -709,6 +729,12 @@ proc checkType(a: var Asm, s: FnState, inst: IrInst) =
   a.put 0
   a.jumpIf(ccNe, s.bailLabel)
 
+proc checkBufElem(a: var Asm, s: FnState, inst: IrInst) =
+  a.payloadTo(s, inst.a, RAX)
+  a.loadImm(RSI, cast[int64](inst.key))
+  a.rm(0x3B, RSI, RAX, layout.bufElemType)
+  a.jumpIf(ccNe, s.bailLabel)
+
 proc unbox(a: var Asm, s: FnState, inst: IrInst) =
   let n = a.intIn(s, inst.a, RAX)
   case inst.op
@@ -751,6 +777,8 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
                      of jkStr: layout.strTag
+                     of jkSym: layout.symTag
+                     of jkChar: layout.charTag
                      of bufferKinds: layout.objectTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
@@ -869,16 +897,21 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.fsave(a.floatIn(s, inst.a, FScratch0), RCX, int(inst.b.imm) * 8)
       else:
         a.save(a.intIn(s, inst.a, RAX), RCX, int(inst.b.imm) * 8)
-    of irSize, irBufLen:
+    of irSize, irBufLen, irStrLen, irMapLen:
       a.payloadTo(s, inst.a, RAX)
       let d = s.destination(inst.dst, RAX)
-      a.load(d, RAX, (if inst.op == irSize: layout.listItems else: layout.bufLength))
+      a.load(d, RAX, (case inst.op
+                      of irSize: layout.listItems
+                      of irBufLen: layout.bufLength
+                      of irStrLen: layout.strText
+                      else: layout.mapEntries))
       a.keepInt(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
     of irBufItem: a.readBuffer(s, inst)
     of irBufSet: a.writeBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
+    of irCheckBufElem: a.checkBufElem(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
       a.unbox(s, inst)
     of irBail: a.jump(s.bailLabel)
@@ -890,9 +923,37 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.keepFloat(s, inst.dst, d)
     of irAdd, irSub, irMul: a.arithmetic(s, inst)
     of irDiv, irRem: a.divide(s, inst)
+    of irBitAnd, irBitOr, irBitXor: a.bitwise(s, inst)
+    of irBitNot:
+      let d = s.destination(inst.dst, RAX)
+      a.intTo(s, inst.a, d)
+      a.rex(true, 0, 0, d)
+      a.put 0xF7
+      a.modReg(2, d)                                     # not d
+      a.keepInt(s, inst.dst, d)
+    of irBitShl, irBitShr, irBitSar:
+      a.intTo(s, inst.b, RCX)
+      a.withImm(immCmp, RCX, 64)
+      a.jumpIf(ccAe, s.bailLabel)
+      a.intTo(s, inst.a, RAX)
+      a.rex(true, 0, 0, RAX)
+      a.put 0xD3
+      a.modReg((case inst.op
+                of irBitShl: 4
+                of irBitShr: 5
+                else: 7), RAX)
+      a.keepInt(s, inst.dst, RAX)
     of irFAdd, irFSub, irFMul, irFDiv: a.floatArithmetic(s, inst)
     of irFSqrt: a.rootOf(s, inst)
-    of irFFloor: a.floorOf(s, inst)
+    of irFFloor, irFCeil, irFTrunc: a.roundOf(s, inst)
+    of irFAbs:
+      let n = a.floatIn(s, inst.a, FScratch0)
+      a.intFromFmov(RAX, n)
+      a.shiftLeft(RAX, 1)
+      a.shiftRight(RAX, 1)
+      let d = s.destination(inst.dst, FScratch0)
+      a.fmovFromInt(d, RAX)
+      a.keepFloat(s, inst.dst, d)
     of irFloatToInt:
       a.sse(0xF2, 0x2C, RAX, a.floatIn(s, inst.a, FScratch0), wide = true)
       a.withImm(immCmp, RAX, 1)                          # low(int64): no fit

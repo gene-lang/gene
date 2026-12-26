@@ -41,6 +41,31 @@ interpreted `fn ^!jit`, as an `fn ^^jit`, and as an `asm` function, on arm64
 and x86-64. The table gives the median of five samples, the time per recursive call,
 and the speedup over the interpreter.
 
+## Gene reader vs Nim reader
+
+```sh
+bin/gene run benchmarks/reader.gene
+GENE_BENCH_SAMPLES=7 bin/gene run benchmarks/reader.gene
+GENE_VM_JIT=0 bin/gene run benchmarks/reader.gene
+```
+
+`benchmarks/reader.gene` compares `genex/reader` against the Nim builtin
+`$parse/read_all` on the same binary across four inputs: small
+(`examples/style_guide.gene`, ~6 KB), typical (`src/genex/reader/src/reader.gene`,
+~51 KB), large real source (`examples/cordis/src/runtime.gene`, ~173 KB), and a
+large synthetic workload of 50,000 varied forms (~1.3 MB). Before timing, it
+checks that `read_all` and `read_tokens` match `$parse/read_all` on every form.
+Each operation warms up, doubles its batch size until one batch takes at least
+200 ms (`GENE_BENCH_TARGET_MS` overrides that threshold), and reports the median
+and min..max of five samples (`GENE_BENCH_SAMPLES`), throughput in MB/s, and
+ratios against the Nim reader, with `lex` timed separately from `read_tokens`.
+
+Fairness differences reported beside the numbers: the Nim reader also records
+source locations and wraps its result in a `Stream` (a separate `nim -> List`
+row drains that `Stream` into a `List`), whereas `genex/reader` skips source
+locations on success, returns a `List` directly, and caches repeated equal atoms
+within one read.
+
 ## Matched VM operations
 
 ```sh

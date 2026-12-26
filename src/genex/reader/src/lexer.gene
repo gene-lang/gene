@@ -1,0 +1,785 @@
+(mod lexer @doc "Turns Gene source bytes into a token tape: four Ints per token in one Buffer.")
+
+# The lexer only computes on Ints and Buffers, so the JIT compiles all of it.
+# It finds where each token starts and ends. Turning those bytes into values is
+# the parser's job.
+#
+# A token is four consecutive I32s:
+#   kind   one of the K_ constants below
+#   start  offset of the token's first content byte
+#   end    offset after its last content byte
+#   aux    for an atom, the tape index of the first equal atom of that kind;
+#          for a string, 1 if it has escapes plus 2 if it is triple-quoted;
+#          for a regex, the end of its flags
+
+# Kinds below K_RPAREN start a form.
+(let K_SYM 1)          # a plain symbol, or true, false or nil
+(let K_INT 2)
+(let K_COMPLEX 3)      # a symbol with '/' or ':' inside
+(let K_GENE 4)         # $name, without its '$'
+(let K_STR 5)
+(let K_LPAREN 6)
+(let K_LBRACKET 7)
+(let K_LBRACE 8)
+(let K_LMAP 9)         # {{
+(let K_HLPAREN 10)     # #(
+(let K_HLBRACKET 11)   # #[
+(let K_HLBRACE 12)     # #{
+(let K_NUM 13)         # a Float, or a malformed number
+(let K_MAYBE_NUM 14)   # inf, nan, +.5: a Float if it parses as one
+(let K_CHAR 15)
+(let K_BYTES 16)
+(let K_REGEX 17)
+(let K_DATE 18)
+(let K_TIME 19)
+(let K_DATETIME 20)
+(let K_REF 21)
+(let K_DEREF 22)
+(let K_WRAP 23)        # #@
+(let K_BACKTICK 24)
+(let K_PERCENT 25)
+(let K_ISTART 26)      # $"
+(let K_ELLIPSIS 27)
+(let K_COLON 28)
+(let K_DOTSYM 29)      # a plain symbol starting with '.' or '?'
+
+# Kinds from K_RPAREN to K_FAT_ARROW cannot be a property's value.
+(let K_RPAREN 30)
+(let K_RBRACKET 31)
+(let K_RBRACE 32)
+(let K_EOF 33)         # end of the source, or of an interpolated expression
+(let K_CARET 34)
+(let K_CARET2 35)
+(let K_CARET_BANG 36)
+(let K_AT 37)
+(let K_AT2 38)
+(let K_AT_BANG 39)
+(let K_COMMA 40)
+(let K_SEMI 41)
+(let K_TILDE 42)
+(let K_ARROW 43)
+(let K_FAT_ARROW 44)
+
+(let K_DISCARD 50)     # #_
+(let K_ITEXT 51)       # literal text inside an interpolated string
+(let K_IEXPR 52)       # ${ or the $ of $(
+(let K_IEND 53)        # the closing quote of an interpolated string
+
+# What `scan` returns instead of a token count. The offset is in info/0.
+(let E_FULL -1)              # the tape or the stack is too small
+(let E_BLOCK_COMMENT -2)
+(let E_STRING -3)
+(let E_TRIPLE_STRING -4)
+(let E_REGEX -5)
+(let E_INTERPOLATION -6)
+(let E_RESERVED -7)
+(let E_BYTES -8)
+(let E_INTERPOLATION_DEPTH -9)
+
+(let MAX_INTERPOLATION_DEPTH 256)
+
+# Byte classes. Classes below 16 can appear inside a symbol.
+(let C_COLON 1)
+(let C_TILDE 2)
+(let C_PERCENT 3)
+(let C_DOLLAR 4)
+(let C_CARET 5)
+(let C_AT 6)
+(let C_DOT 7)
+(let C_DIGIT 8)
+(let C_SIGN 9)
+(let C_IN 10)          # i, I, n, N: may start inf or nan
+(let C_SLASH 11)
+(let C_QUESTION 12)
+(let C_SPACE 16)
+(let C_HASH 17)
+(let C_LPAREN 18)
+(let C_RPAREN 19)
+(let C_LBRACKET 20)
+(let C_RBRACKET 21)
+(let C_LBRACE 22)
+(let C_RBRACE 23)
+(let C_COMMA 24)
+(let C_SEMI 25)
+(let C_BACKTICK 26)
+(let C_QUOTE 27)
+(let C_APOSTROPHE 28)
+
+(fn ^^private make_classes [] : (List Int)
+  (let classes ($list/fill 256 0))
+  (repeat digit in 10 (classes .set (+ 48 digit) C_DIGIT))
+  (for [byte class] in
+    [[58 C_COLON] [126 C_TILDE] [37 C_PERCENT] [36 C_DOLLAR] [94 C_CARET]
+     [64 C_AT] [46 C_DOT] [43 C_SIGN] [45 C_SIGN] [105 C_IN] [73 C_IN]
+     [110 C_IN] [78 C_IN] [47 C_SLASH] [63 C_QUESTION]
+     [32 C_SPACE] [9 C_SPACE] [10 C_SPACE] [13 C_SPACE] [35 C_HASH]
+     [40 C_LPAREN] [41 C_RPAREN] [91 C_LBRACKET] [93 C_RBRACKET]
+     [123 C_LBRACE] [125 C_RBRACE] [44 C_COMMA] [59 C_SEMI] [96 C_BACKTICK]
+     [34 C_QUOTE] [39 C_APOSTROPHE]]
+    (classes .set byte class))
+  classes)
+
+(let CLASSES ($freeze (make_classes)))
+
+(fn ^^private digit_at? [src : (Buffer U8) i : Int n : Int] : Bool
+  (if (>= i n) (return false))
+  (let c (src .get i))
+  (&& (>= c 48) (<= c 57)))
+
+(fn hex_value [c : Int] : Int
+  (if (&& (>= c 48) (<= c 57)) (- c 48)
+    elif (&& (>= c 97) (<= c 102)) (- c 87)
+    elif (&& (>= c 65) (<= c 70)) (- c 55)
+    else -1))
+
+(fn ^^private byte_at [src : (Buffer U8) i : Int n : Int] : Int
+  (if (< i n) (src .get i) else -1))
+
+(fn ^^private symbol_at? [src : (Buffer U8) cls : (Buffer U8) i : Int n : Int] : Bool
+  (if (>= i n) (return false))
+  (< (cls .get (src .get i)) C_SPACE))
+
+# Strings ---------------------------------------------------------------------
+
+# The end of a string's content, times two, plus one if it has an escape.
+# -1 when the source ends first.
+(fn ^^private scan_string [src : (Buffer U8) from : Int n : Int triple : Bool] : Int
+  (var i from)
+  (var escaped 0)
+  (while (< i n)
+    (let c (src .get i))
+    (if (== c 34)
+      (if (! triple) (return (+ (* i 2) escaped)))
+      (if (&& (== (byte_at src (+ i 1) n) 34) (== (byte_at src (+ i 2) n) 34))
+        (return (+ (* i 2) escaped)))
+      (set i (+ i 1))
+     elif (== c 92)
+      (set escaped 1)
+      (set i (+ i 2))
+     else
+      (set i (+ i 1))))
+  -1)
+
+# As scan_string, but literal text also ends at `${` and `$(`.
+(fn ^^private scan_text [src : (Buffer U8) from : Int n : Int triple : Bool] : Int
+  (var i from)
+  (var escaped 0)
+  (while (< i n)
+    (let c (src .get i))
+    (if (== c 34)
+      (if (! triple) (return (+ (* i 2) escaped)))
+      (if (&& (== (byte_at src (+ i 1) n) 34) (== (byte_at src (+ i 2) n) 34))
+        (return (+ (* i 2) escaped)))
+      (set i (+ i 1))
+     elif (== c 92)
+      (set escaped 1)
+      (set i (+ i 2))
+     elif (== c 36)
+      (let after (byte_at src (+ i 1) n))
+      (if (|| (== after 123) (== after 40)) (return (+ (* i 2) escaped)))
+      (set i (+ i 1))
+     else
+      (set i (+ i 1))))
+  -1)
+
+# A triple-quoted regex has no escapes.
+(fn ^^private scan_raw_triple [src : (Buffer U8) from : Int n : Int] : Int
+  (var i from)
+  (while (< (+ i 2) n)
+    (if (&& (== (src .get i) 34) (== (src .get (+ i 1)) 34)
+            (== (src .get (+ i 2)) 34))
+      (return i))
+    (set i (+ i 1)))
+  -1)
+
+# The offset of the quote that ends a character, given the offset after the
+# one that opens it. A malformed character gets a best guess: the parser
+# decodes it again and reports the error.
+(fn ^^private scan_char [src : (Buffer U8) from : Int n : Int] : Int
+  (if (>= from n) (return n))
+  (let c (src .get from))
+  (if (== c 92)
+    (var i (+ from 2))
+    (while (&& (< i n) (!= (src .get i) 39) (!= (src .get i) 10))
+      (set i (+ i 1)))
+    (return i))
+  (let width (if (< c 192) 1 elif (< c 224) 2 elif (< c 240) 3 else 4))
+  (if (< (+ from width) n) (+ from width) else n))
+
+# Decodes the escape after a backslash. The code point goes to out at `at` as
+# UTF-8. Returns the offset after the escape times eight, plus the number of
+# bytes written; or -(8 * offset + code) with one of the X_ codes.
+(let X_UNKNOWN 1)
+(let X_INVALID 2)
+(let X_NOT_SCALAR 3)
+(let X_TOO_LARGE 4)
+(let X_UNTERMINATED 5)
+
+(fn decode_escape [src : (Buffer U8) from : Int n : Int out : (Buffer U8) at : Int] : Int
+  (let c (byte_at src from n))
+  (var i (+ from 1))
+  (var code -1)
+  (if (== c 110) (set code 10)
+    elif (== c 114) (set code 13)
+    elif (== c 116) (set code 9)
+    elif (== c 48) (set code 0)
+    elif (|| (== c 92) (== c 39) (== c 34)) (set code c))
+  (if (>= code 0)
+    (out .set at code)
+    (return (+ (* i 8) 1)))
+  (set code 0)
+  (if (&& (== c 117) (== (byte_at src i n) 123))
+    (set i (+ i 1))
+    (var digits 0)
+    (while (&& (< i n) (!= (src .get i) 125))
+      (let value (hex_value (src .get i)))
+      (if (< value 0) (return (- 0 (+ (* i 8) X_INVALID))))
+      (set code (+ (* code 16) value))
+      (set digits (+ digits 1))
+      (if (> digits 6) (return (- 0 (+ (* i 8) X_TOO_LARGE))))
+      (set i (+ i 1)))
+    (if (>= i n) (return (- 0 (+ (* i 8) X_UNTERMINATED))))
+    (set i (+ i 1))
+    (if (== digits 0) (return (- 0 (+ (* i 8) X_NOT_SCALAR))))
+   elif (|| (== c 117) (== c 85))
+    (let stop (+ i (if (== c 117) 4 else 8)))
+    (while (< i stop)
+      (if (>= i n) (return (- 0 (+ (* i 8) X_UNTERMINATED))))
+      (let value (hex_value (src .get i)))
+      (if (< value 0) (return (- 0 (+ (* i 8) X_INVALID))))
+      (set code (+ (* code 16) value))
+      (set i (+ i 1)))
+   else
+    (return (- 0 (+ (* i 8) X_UNKNOWN))))
+  (if (|| (> code 1114111) (&& (>= code 55296) (<= code 57343)))
+    (return (- 0 (+ (* i 8) X_NOT_SCALAR))))
+  (if (< code 128)
+    (out .set at code)
+    (return (+ (* i 8) 1)))
+  (if (< code 2048)
+    (out .set at (+ 192 (/ code 64)))
+    (out .set (+ at 1) (+ 128 (// code 64)))
+    (return (+ (* i 8) 2)))
+  (if (< code 65536)
+    (out .set at (+ 224 (/ code 4096)))
+    (out .set (+ at 1) (+ 128 (// (/ code 64) 64)))
+    (out .set (+ at 2) (+ 128 (// code 64)))
+    (return (+ (* i 8) 3)))
+  (out .set at (+ 240 (/ code 262144)))
+  (out .set (+ at 1) (+ 128 (// (/ code 4096) 64)))
+  (out .set (+ at 2) (+ 128 (// (/ code 64) 64)))
+  (out .set (+ at 3) (+ 128 (// code 64)))
+  (+ (* i 8) 4))
+
+# Decodes string content into out and returns the number of bytes, or the
+# negative result of decode_escape. `end` is where the content ends, and a
+# digit missing there is invalid, because the next byte is the closing quote.
+# Only interpolated text has the escape `\$`.
+(fn decode_string [src : (Buffer U8) from : Int end : Int n : Int out : (Buffer U8) interpolated : Bool] : Int
+  (var i from)
+  (var at 0)
+  (while (< i end)
+    (let c (src .get i))
+    (if (!= c 92)
+      (out .set at c)
+      (set at (+ at 1))
+      (set i (+ i 1))
+     elif (&& interpolated (== (byte_at src (+ i 1) n) 36))
+      (out .set at 36)
+      (set at (+ at 1))
+      (set i (+ i 2))
+     else
+      (if (>= (+ i 1) n) (return at))
+      (let decoded (decode_escape src (+ i 1) n out at))
+      (if (< decoded 0) (return decoded))
+      (set at (+ at (// decoded 8)))
+      (set i (/ decoded 8))))
+  at)
+
+# Numbers, dates and bytes ----------------------------------------------------
+
+# K_INT for a whole decimal or 0x integer, and K_NUM for anything else that
+# starts like a number.
+(fn ^^private number_kind [src : (Buffer U8) from : Int end : Int] : Int
+  (var i (if (== (src .get from) 45) (+ from 1) else from))
+  (if (&& (>= (- end i) 3) (== (src .get i) 48) (== (src .get (+ i 1)) 120))
+    (set i (+ i 2))
+    (while (< i end)
+      (if (< (hex_value (src .get i)) 0) (return K_NUM))
+      (set i (+ i 1)))
+    (return K_INT))
+  (while (< i end)
+    (if (! (digit_at? src i end)) (return K_NUM))
+    (set i (+ i 1)))
+  K_INT)
+
+# Whether three bytes spell inf or nan in any case.
+(fn ^^private inf_or_nan? [src : (Buffer U8) at : Int] : Bool
+  (let a (// (src .get at) 32))
+  (let b (// (src .get (+ at 1)) 32))
+  (let c (// (src .get (+ at 2)) 32))
+  (if (|| (< (src .get (+ at 1)) 64) (< (src .get (+ at 2)) 64)) (return false))
+  (|| (&& (== a 9) (== b 14) (== c 6)) (&& (== a 14) (== b 1) (== c 14))))
+
+(fn ^^private zone_end [src : (Buffer U8) from : Int n : Int] : Int
+  (if (!= (byte_at src from n) 91) (return from))
+  (var i (+ from 1))
+  (while (< i n)
+    (let c (src .get i))
+    (if (== c 93) (return (+ i 1)))
+    (if (|| (== c 10) (== c 13)) (return -1))
+    (set i (+ i 1)))
+  -1)
+
+(fn ^^private two_digits? [src : (Buffer U8) i : Int n : Int] : Bool
+  (&& (digit_at? src i n) (digit_at? src (+ i 1) n)))
+
+# The end of HH:MM[:SS][.fraction][zone], or -1.
+(fn ^^private time_end [src : (Buffer U8) from : Int n : Int] : Int
+  (if (! (&& (two_digits? src from n) (== (byte_at src (+ from 2) n) 58)
+             (two_digits? src (+ from 3) n)))
+    (return -1))
+  (var i (+ from 5))
+  (if (== (byte_at src i n) 58)
+    (if (! (two_digits? src (+ i 1) n)) (return -1))
+    (set i (+ i 3)))
+  (if (== (byte_at src i n) 46)
+    (set i (+ i 1))
+    (if (! (digit_at? src i n)) (return -1))
+    (while (digit_at? src i n) (set i (+ i 1))))
+  (let c (byte_at src i n))
+  (if (== c 90) (return (zone_end src (+ i 1) n)))
+  (if (|| (== c 43) (== c 45))
+    (if (! (&& (two_digits? src (+ i 1) n) (== (byte_at src (+ i 3) n) 58)
+               (two_digits? src (+ i 4) n)))
+      (return -1))
+    (return (zone_end src (+ i 6) n)))
+  (zone_end src i n))
+
+# The end of a date, time or date-time times 64, plus its kind; or 0.
+(fn ^^private scan_temporal [src : (Buffer U8) cls : (Buffer U8) from : Int n : Int] : Int
+  (var end -1)
+  (var kind K_TIME)
+  (if (== (byte_at src (+ from 2) n) 58)
+    (set end (time_end src from n))
+   elif (&& (== (byte_at src (+ from 4) n) 45) (== (byte_at src (+ from 7) n) 45)
+            (two_digits? src from n) (two_digits? src (+ from 2) n)
+            (two_digits? src (+ from 5) n) (two_digits? src (+ from 8) n))
+    (if (== (byte_at src (+ from 10) n) 84)
+      (set kind K_DATETIME)
+      (set end (time_end src (+ from 11) n))
+     else
+      (set kind K_DATE)
+      (set end (+ from 10))))
+  (if (|| (< end 0) (symbol_at? src cls end n)) (return 0))
+  (+ (* end 64) kind))
+
+(fn ^^private byte_digit? [c : Int radix : Int] : Bool
+  (if (== radix 2) (|| (== c 48) (== c 49))
+    elif (== radix 16) (>= (hex_value c) 0)
+    else (|| (&& (>= c 48) (<= c 57)) (&& (>= c 65) (<= c 90))
+             (&& (>= c 97) (<= c 122)) (== c 43) (== c 47) (== c 61))))
+
+# The radix of a byte literal, `#B#`, `#B16#` or `#B64#`, given the offset of
+# its '#'; or 0.
+(fn bytes_radix [src : (Buffer U8) from : Int n : Int] : Int
+  (if (== (byte_at src (+ from 2) n) 35) (return 2))
+  (if (!= (byte_at src (+ from 4) n) 35) (return 0))
+  (let a (src .get (+ from 2)))
+  (let b (src .get (+ from 3)))
+  (if (&& (== a 49) (== b 54)) 16 elif (&& (== a 54) (== b 52)) 64 else 0))
+
+# Returns the end of the digits, 0 if this is no byte literal, or -(offset + 1)
+# when a `~` continuation has no digits after it.
+(fn ^^private scan_bytes [src : (Buffer U8) cls : (Buffer U8) from : Int n : Int] : Int
+  (let radix (bytes_radix src from n))
+  (if (== radix 0) (return 0))
+  (var i (+ from (if (== radix 2) 3 else 5)))
+  (if (! (byte_digit? (byte_at src i n) radix)) (return 0))
+  (while (< i n)
+    (let c (src .get i))
+    (if (byte_digit? c radix)
+      (set i (+ i 1))
+     elif (== c 126)
+      (set i (+ i 1))
+      (while (&& (< i n) (== (cls .get (src .get i)) C_SPACE)) (set i (+ i 1)))
+      (if (! (byte_digit? (byte_at src i n) radix)) (return (- -1 i)))
+     else
+      (return i)))
+  i)
+
+# Atoms -----------------------------------------------------------------------
+
+# Finds an earlier atom with the same kind and bytes, and returns its tape
+# index. Otherwise records this one, at tape index j, and returns j. A nearly
+# full table records nothing, which costs the parser only a repeated lookup.
+(fn ^^private intern [src : (Buffer U8) tape : (Buffer I32) table : (Buffer I32) hash : Int kind : Int from : Int end : Int j : Int] : Int
+  (let cap (table .len))
+  (var slot (// hash cap))
+  (var probes 0)
+  (while (< probes 24)
+    (let held (- (table .get slot) 1))
+    (if (< held 0)
+      (table .set slot (+ j 1))
+      (return j))
+    (let other (tape .get (+ held 1)))
+    (if (&& (== (tape .get held) kind)
+            (== (- (tape .get (+ held 2)) other) (- end from)))
+      (var k 0)
+      (while (&& (< (+ from k) end)
+                 (== (src .get (+ from k)) (src .get (+ other k))))
+        (set k (+ k 1)))
+      (if (== (+ from k) end) (return held)))
+    (set slot (+ slot 1))
+    (if (== slot cap) (set slot 0))
+    (set probes (+ probes 1)))
+  j)
+
+(fn ^^private skip_block_comment [src : (Buffer U8) from : Int n : Int] : Int
+  (var i from)
+  (var depth 1)
+  (while (&& (> depth 0) (< i n))
+    (let c (src .get i))
+    (let after (byte_at src (+ i 1) n))
+    (if (&& (== c 35) (== after 60))
+      (set depth (+ depth 1))
+      (set i (+ i 2))
+     elif (&& (== c 62) (== after 35))
+      (set depth (- depth 1))
+      (set i (+ i 2))
+     else
+      (set i (+ i 1))))
+  (if (> depth 0) -1 else i))
+
+# Whether src has `Ref` or `Deref` at i, as a whole word.
+(fn ^^private word_ref? [src : (Buffer U8) cls : (Buffer U8) i : Int n : Int] : Bool
+  (&& (== (byte_at src i n) 82) (== (byte_at src (+ i 1) n) 101)
+      (== (byte_at src (+ i 2) n) 102) (! (symbol_at? src cls (+ i 3) n))))
+
+(fn ^^private word_deref? [src : (Buffer U8) cls : (Buffer U8) i : Int n : Int] : Bool
+  (&& (== (byte_at src i n) 68) (== (byte_at src (+ i 1) n) 101)
+      (== (byte_at src (+ i 2) n) 114) (== (byte_at src (+ i 3) n) 101)
+      (== (byte_at src (+ i 4) n) 102) (! (symbol_at? src cls (+ i 5) n))))
+
+# The scanner -----------------------------------------------------------------
+
+# While the scanner is inside an interpolated string, a stack of (kind, offset)
+# pairs says what closes next: one of these, or the K_ kind of a closer.
+(let S_SINGLE 101)      # the string itself, "…"
+(let S_TRIPLE 102)      # the string itself, """…"""
+(let S_BRACE 103)       # the } of ${
+(let S_PAREN 104)       # the end of $(…), just after its )
+
+# Writes the tape and returns its length, or one of the E_ codes.
+(fn scan [src : (Buffer U8) n : Int cls : (Buffer U8) tape : (Buffer I32) table : (Buffer I32) stack : (Buffer I32) info : (Buffer I64)] : Int
+  (let limit (- (tape .len) 12))
+  (let stack_limit (- (stack .len) 8))
+  (var i 0)
+  (var j 0)
+  (var sp 0)
+  (var strings 0)
+  # The string whose text comes next: 0, S_SINGLE or S_TRIPLE.
+  (var string 0)
+  (while true
+    (if (|| (> j limit) (> sp stack_limit)) (return E_FULL))
+    (if (!= string 0)
+      (let triple (== string S_TRIPLE))
+      (let scanned (scan_text src i n triple))
+      (if (< scanned 0)
+        (info .set 0 n)
+        (info .set 1 j)
+        (info .set 2 i)
+        (info .set 3 1)
+        (return (if triple E_TRIPLE_STRING else E_STRING)))
+      (let end (/ scanned 2))
+      (if (> end i)
+        (tape .set j K_ITEXT)
+        (tape .set (+ j 1) i)
+        (tape .set (+ j 2) end)
+        (tape .set (+ j 3) (// scanned 2))
+        (set j (+ j 4)))
+      (tape .set (+ j 1) end)
+      (tape .set (+ j 3) 0)
+      (if (== (src .get end) 34)
+        (set i (+ end (if triple 3 else 1)))
+        (tape .set j K_IEND)
+        (set sp (- sp 2))
+        (set strings (- strings 1))
+       else
+        (let brace (== (src .get (+ end 1)) 123))
+        (set i (+ end (if brace 2 else 1)))
+        (tape .set j K_IEXPR)
+        (stack .set sp (if brace S_BRACE else S_PAREN))
+        (stack .set (+ sp 1) end)
+        (set sp (+ sp 2)))
+      (tape .set (+ j 2) i)
+      (set j (+ j 4))
+      (set string 0)
+      (continue))
+    (if (>= i n) (break))
+    (let c (src .get i))
+    (let class (cls .get c))
+    (if (== class C_SPACE)
+      (set i (+ i 1))
+      (continue))
+
+    (var kind 0)
+    (var start i)
+    (var end (+ i 1))
+    (var next (+ i 1))
+    (var aux 0)
+
+    (if (< class C_SPACE)
+      (let after (byte_at src (+ i 1) n))
+      (if (== class C_COLON) (set kind K_COLON)
+       elif (== class C_PERCENT) (set kind K_PERCENT)
+       elif (== class C_CARET)
+        (set kind (if (== after 94) K_CARET2 elif (== after 33) K_CARET_BANG else K_CARET))
+        (if (!= kind K_CARET) (set end (+ i 2)))
+       elif (== class C_AT)
+        (set kind (if (== after 64) K_AT2 elif (== after 33) K_AT_BANG else K_AT))
+        (if (!= kind K_AT) (set end (+ i 2)))
+       elif (== class C_TILDE)
+        (if (! (symbol_at? src cls (+ i 1) n)) (set kind K_TILDE))
+       elif (== class C_DOT)
+        (if (&& (== after 46) (== (byte_at src (+ i 2) n) 46))
+          (set kind K_ELLIPSIS)
+          (set end (+ i 3)))
+       elif (== class C_DOLLAR)
+        (if (== after 34)
+          (set kind K_ISTART)
+          (set end (+ i 2))
+          (if (&& (== (byte_at src (+ i 2) n) 34) (== (byte_at src (+ i 3) n) 34))
+            (set end (+ i 4)))
+         elif (symbol_at? src cls (+ i 1) n)
+          (set start (+ i 1)))
+       elif (== class C_DIGIT)
+        (let found (scan_temporal src cls i n))
+        (if (> found 0)
+          (set kind (// found 64))
+          (set end (/ found 64))))
+      (set next end)
+
+      (if (== kind 0)
+        # An atom. The hash stays small enough not to overflow.
+        (var at start)
+        (var hash 0)
+        (var split false)
+        (while (< at n)
+          (let byte (src .get at))
+          (let held (cls .get byte))
+          (if (!= held 0)
+            (if (>= held C_SPACE) (break))
+            (if (|| (== held C_SLASH) (== held C_COLON)) (set split true)))
+          (set hash (+ (* hash 31) byte))
+          (if (> hash 1099511627776) (set hash (// hash 1048573)))
+          (set at (+ at 1)))
+        (set end at)
+        (set next at)
+        (let size (- end start))
+        (set kind
+          (if (> start i) K_GENE
+            elif (== class C_DIGIT) (number_kind src start end)
+            elif (&& (== class C_SIGN) (> size 1) (digit_at? src (+ start 1) end))
+              (if (== c 45) (number_kind src start end) else K_NUM)
+            elif (&& (== class C_SIGN) (> size 1) (== (src .get (+ start 1)) 46)) K_MAYBE_NUM
+            elif (&& (== class C_SIGN) (== size 4) (inf_or_nan? src (+ start 1))) K_MAYBE_NUM
+            elif (&& (== class C_IN) (== size 3) (inf_or_nan? src start)) K_MAYBE_NUM
+            elif (&& (== size 2) (== c 45) (== (src .get (+ start 1)) 62)) K_ARROW
+            elif (&& (== size 2) (== c 61) (== (src .get (+ start 1)) 62)) K_FAT_ARROW
+            elif split K_COMPLEX
+            elif (|| (== class C_DOT) (== class C_QUESTION)) K_DOTSYM
+            else K_SYM))
+        (set aux (intern src tape table hash kind start end j)))
+
+     elif (== class C_LPAREN) (set kind K_LPAREN)
+     elif (== class C_RPAREN) (set kind K_RPAREN)
+     elif (== class C_LBRACKET) (set kind K_LBRACKET)
+     elif (== class C_RBRACKET) (set kind K_RBRACKET)
+     elif (== class C_QUOTE)
+      (let triple (&& (== (byte_at src (+ i 1) n) 34) (== (byte_at src (+ i 2) n) 34)))
+      (let quote_size (if triple 3 else 1))
+      (set start (+ i quote_size))
+      (let scanned (scan_string src start n triple))
+      (if (< scanned 0)
+        (info .set 0 n)
+        (info .set 1 j)
+        (info .set 2 start)
+        (info .set 3 0)
+        (return (if triple E_TRIPLE_STRING else E_STRING)))
+      (set kind K_STR)
+      (set end (/ scanned 2))
+      (set next (+ end quote_size))
+      (set aux (+ (// scanned 2) (if triple 2 else 0)))
+     elif (== class C_LBRACE)
+      (set kind K_LBRACE)
+      (if (== (byte_at src (+ i 1) n) 123)
+        (set kind K_LMAP)
+        (set end (+ i 2))
+        (set next end))
+     elif (== class C_RBRACE) (set kind K_RBRACE)
+     elif (== class C_COMMA) (set kind K_COMMA)
+     elif (== class C_SEMI) (set kind K_SEMI)
+     elif (== class C_BACKTICK) (set kind K_BACKTICK)
+     elif (== class C_APOSTROPHE)
+      (set kind K_CHAR)
+      (set start (+ i 1))
+      (set end (scan_char src start n))
+      (set next (if (< end n) (+ end 1) else n))
+     else
+      # A '#' form. Followed by space, '!' or nothing, it is a comment.
+      (let after (byte_at src (+ i 1) n))
+      (if (|| (<= after 0) (== after 33) (== (cls .get after) C_SPACE))
+        (set i (+ i 1))
+        (while (&& (< i n) (!= (src .get i) 10)) (set i (+ i 1)))
+        (continue))
+      (set end (+ i 2))
+      (if (== after 60)
+        (set i (skip_block_comment src (+ i 2) n))
+        (if (< i 0)
+          (info .set 0 n)
+          (info .set 1 j)
+          (info .set 2 -1)
+          (return E_BLOCK_COMMENT))
+        (continue)
+       elif (== after 40) (set kind K_HLPAREN)
+       elif (== after 91) (set kind K_HLBRACKET)
+       elif (== after 123) (set kind K_HLBRACE)
+       elif (== after 95) (set kind K_DISCARD)
+       elif (== after 64) (set kind K_WRAP)
+       elif (== after 34)
+        (let triple (&& (== (byte_at src (+ i 2) n) 34) (== (byte_at src (+ i 3) n) 34)))
+        (set start (+ i (if triple 4 else 2)))
+        (var closed -1)
+        (if triple
+          (set closed (scan_raw_triple src start n))
+         else
+          (let scanned (scan_string src start n false))
+          (if (>= scanned 0) (set closed (/ scanned 2))))
+        (if (< closed 0)
+          (info .set 0 n)
+          (info .set 1 j)
+          (info .set 2 -1)
+          (return E_REGEX))
+        (set kind K_REGEX)
+        (set end closed)
+        (set aux (+ closed (if triple 3 else 1)))
+        (while (&& (< aux n) (>= (src .get aux) 65) (<= (src .get aux) 122)
+                   (|| (<= (src .get aux) 90) (>= (src .get aux) 97)))
+          (set aux (+ aux 1)))
+       elif (== after 66)
+        (let closed (scan_bytes src cls i n))
+        (if (< closed 0)
+          (info .set 0 (- -1 closed))
+          (info .set 1 j)
+          (info .set 2 -1)
+          (return E_BYTES))
+        (if (> closed 0)
+          (set kind K_BYTES)
+          (set end closed))
+       elif (word_ref? src cls (+ i 1) n)
+        (set kind K_REF)
+        (set end (+ i 4))
+       elif (word_deref? src cls (+ i 1) n)
+        (set kind K_DEREF)
+        (set end (+ i 6)))
+      (if (== kind 0)
+        (info .set 0 i)
+        (info .set 1 j)
+        (info .set 2 -1)
+        (return E_RESERVED))
+      (set next (if (== kind K_REGEX) aux else end)))
+
+    # The } that ends ${…} also ends the expression it holds.
+    (let held (if (> sp 0) (stack .get (- sp 2)) else 0))
+    (if (&& (== kind K_RBRACE) (== held S_BRACE))
+      (set kind K_EOF)
+      (set end start)
+      (set sp (- sp 2))
+      (set string (stack .get (- sp 2))))
+    (tape .set j kind)
+    (tape .set (+ j 1) start)
+    (tape .set (+ j 2) end)
+    (tape .set (+ j 3) aux)
+    (set j (+ j 4))
+    (set i next)
+
+    (if (== kind K_ISTART)
+      (if (>= strings MAX_INTERPOLATION_DEPTH)
+        (info .set 0 i)
+        (info .set 1 j)
+        (info .set 2 -1)
+        (return E_INTERPOLATION_DEPTH))
+      (set strings (+ strings 1))
+      (set string (if (== (- end start) 4) S_TRIPLE else S_SINGLE))
+      (stack .set sp string)
+      (stack .set (+ sp 1) start)
+      (set sp (+ sp 2))
+     elif (> held 0)
+      # Only an expression inside a string needs its closers matched.
+      (var closer 0)
+      (if (|| (== kind K_LPAREN) (== kind K_HLPAREN)) (set closer K_RPAREN)
+       elif (|| (== kind K_LBRACKET) (== kind K_HLBRACKET)) (set closer K_RBRACKET)
+       elif (|| (== kind K_LBRACE) (== kind K_HLBRACE) (== kind K_LMAP)) (set closer K_RBRACE))
+      (if (> closer 0)
+        (stack .set sp closer)
+        (stack .set (+ sp 1) start)
+        (set sp (+ sp 2))
+        (if (== kind K_LMAP)
+          (stack .set sp closer)
+          (stack .set (+ sp 1) start)
+          (set sp (+ sp 2)))
+       elif (== kind held)
+        (set sp (- sp 2))
+        (if (== (stack .get (- sp 2)) S_PAREN)
+          (tape .set j K_EOF)
+          (tape .set (+ j 1) i)
+          (tape .set (+ j 2) i)
+          (tape .set (+ j 3) 0)
+          (set j (+ j 4))
+          (set sp (- sp 2))
+          (set string (stack .get (- sp 2)))))))
+
+  (if (> sp 0)
+    (while (&& (!= (stack .get (- sp 2)) S_BRACE) (!= (stack .get (- sp 2)) S_PAREN))
+      (set sp (- sp 2)))
+    (info .set 0 (stack .get (- sp 1)))
+    (info .set 1 j)
+    (info .set 2 -1)
+    (return E_INTERPOLATION))
+  (tape .set j K_EOF)
+  (tape .set (+ j 1) n)
+  (tape .set (+ j 2) n)
+  (tape .set (+ j 3) 0)
+  (+ j 4))
+
+(type Tape
+  @doc "The tokens of one source text. size is negative after a lexical error."
+  ^props {^src (Buffer U8) ^tokens (Buffer I32) ^size Int ^error_at Int
+          ^scanned Int ^unterminated_start Int ^unterminated_interpolated Bool})
+
+(fn ^^private table_size [n : Int] : Int
+  (var size 64)
+  (while (&& (< size 65536) (< size (/ n 4))) (set size (* size 2)))
+  size)
+
+(fn lex [text : Str] : Tape
+  ^errors []
+  @doc "Scan text into a token tape."
+  (let src ($str/to_utf8 text))
+  (let n (src .len))
+  (let cls ($buffer U8 CLASSES))
+  (let info ($buffer I64 4))
+  (info .set 2 -1)
+  # Real source has far fewer tokens than bytes. Start small, and use a tape
+  # large enough for the densest case (`$()` = 4 tokens per 3 bytes) only if
+  # that was not enough.
+  (var tokens ($buffer I32 (+ 64 (* 4 (/ n 3)))))
+  (var size (scan src n cls tokens ($buffer I32 (table_size n)) ($buffer I32 512) info))
+  (if (== size E_FULL)
+    (set tokens ($buffer I32 (* 8 (+ n 8))))
+    (set size (scan src n cls tokens ($buffer I32 (table_size n))
+                ($buffer I32 (+ 64 (* 4 n))) info)))
+  (Tape ^src src ^tokens tokens ^size size ^error_at (info .get 0)
+        ^scanned (info .get 1) ^unterminated_start (info .get 2)
+        ^unterminated_interpolated (== (info .get 3) 1)))

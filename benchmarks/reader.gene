@@ -1,0 +1,123 @@
+# Benchmark the pure-Gene reader (`genex/reader`) against the Nim builtin
+# `$parse/read_all` on small, typical, and large inputs.
+#
+#   bin/gene run benchmarks/reader.gene
+#   GENE_BENCH_SAMPLES=7 bin/gene run benchmarks/reader.gene
+#   GENE_VM_JIT=0 bin/gene run benchmarks/reader.gene
+#
+# For each workload this checks that `read_all` and `read_tokens` match
+# `$parse/read_all` before timing, warms up every operation, doubles the batch
+# size until one batch takes at least 200 ms (the clock ticks in whole
+# milliseconds), and reports the median of N samples (default 5) with ratios
+# and MB/s throughput.
+(mod bench_reader)
+
+(import lex read_tokens read_all ^from "../src/genex/reader/src/reader")
+
+(fn make_synthetic_large [] : Str
+  # 50,000 top-level forms (~950 KB) with varied integers and shapes.
+  (let parts [])
+  (repeat i in 10000
+    (let n (// i 1000))
+    (parts .push $"(fn f_${n} [x] (+ x ${n}))\n")
+    (parts .push $"(let m_${n} {^id ${n} ^ok true})\n")
+    (parts .push $"(a/b/${n} .get \"val\" [1 2])\n")
+    (parts .push $"(${n} -> $math/abs => inc)\n")
+    (parts .push $"#(item ^k ${n} \"str_${n}\")\n"))
+  ($str/join parts ""))
+
+(fn elapsed_ms [work reps] : Int
+  (let start ($os/monotonic_ms))
+  (repeat reps (work))
+  (- ($os/monotonic_ms) start))
+
+(fn measure [work samples : Int target_ms : Int]
+  # Warm up JIT and allocator before choosing batch size.
+  (work)
+  (work)
+  (var reps 1)
+  (while (< (elapsed_ms work reps) target_ms)
+    (set reps (* reps 2)))
+  (let raw [])
+  (repeat samples
+    (raw .push (elapsed_ms work reps)))
+  (let sorted ($order/sort raw))
+  (let mid (/ samples 2))
+  (let median_us (/ (* 1000.0 (sorted .get mid)) reps))
+  (let min_us (/ (* 1000.0 (sorted .get 0)) reps))
+  (let max_us (/ (* 1000.0 (sorted .get (- samples 1))) reps))
+  {^reps reps ^samples sorted ^median_us median_us ^min_us min_us ^max_us max_us})
+
+(fn round1 [x] (/ ($math/round (* 10.0 x)) 10.0))
+(fn round2 [x] (/ ($math/round (* 100.0 x)) 100.0))
+
+(fn fmt_time [us] : Str
+  (if (>= us 10000.0) $"${(round2 (/ us 1000.0))} ms"
+    elif (>= us 1000.0) $"${(round2 (/ us 1000.0))} ms"
+    else $"${(round1 us)} us"))
+
+(fn fmt_mbs [bytes us] : Str
+  (if (<= us 0.0) "inf MB/s"
+    else $"${(round1 (/ (* bytes 1.0) (* us 1.048576)))} MB/s"))
+
+(fn print_row [label bytes m ref_us]
+  (let ratio (if (> ref_us 0.0) $"${(round2 (/ m/median_us ref_us))}x" else "-"))
+  (let spread $"${(fmt_time m/min_us)}..${(fmt_time m/max_us)}")
+  ($println
+    ($str/pad_end label 16)
+    ($str/pad_start (fmt_time m/median_us) 12)
+    ($str/pad_start (fmt_mbs bytes m/median_us) 13)
+    ($str/pad_start ratio 9)
+    ($str/pad_start $"${m/reps}" 7)
+    "  " spread))
+
+(fn run_workload [name : Str text : Str samples : Int target_ms : Int]
+  (let bytes ($str/byte_size text))
+  # Verify exact output parity outside the timed loops.
+  (let nim_forms ($into ($parse/read_all text) []))
+  (let gene_forms (read_all text))
+  (let tape (lex text))
+  (let gene_from_tape (read_tokens text tape))
+  ($assert (== ($size gene_forms) ($size nim_forms)) $"${name}: form count mismatch")
+  ($assert (== ($to_str gene_forms) ($to_str nim_forms)) $"${name}: read_all mismatch")
+  ($assert (== ($to_str gene_from_tape) ($to_str nim_forms)) $"${name}: read_tokens mismatch")
+  (let tokens (/ tape/size 4))
+  (let forms ($size nim_forms))
+  ($println $"=== ${name} (${bytes} bytes, ${tokens} tokens, ${forms} top-level forms) ===")
+  ($println
+    ($str/pad_end "operation" 16)
+    ($str/pad_start "median" 12)
+    ($str/pad_start "throughput" 13)
+    ($str/pad_start "vs nim" 9)
+    ($str/pad_start "reps" 7)
+    "  min..max")
+  (let m_nim (measure (fn [] ($parse/read_all text)) samples target_ms))
+  (let m_nim_list (measure (fn [] ($into ($parse/read_all text) [])) samples target_ms))
+  (let m_lex (measure (fn [] (lex text)) samples target_ms))
+  (let m_parse (measure (fn [] (read_tokens text tape)) samples target_ms))
+  (let m_gene (measure (fn [] (read_all text)) samples target_ms))
+  (print_row "nim read_all" bytes m_nim m_nim/median_us)
+  (print_row "nim -> List" bytes m_nim_list m_nim/median_us)
+  (print_row "gene lex" bytes m_lex m_nim/median_us)
+  (print_row "gene parse" bytes m_parse m_nim/median_us)
+  (print_row "gene read_all" bytes m_gene m_nim/median_us)
+  (let lex_pct (round1 (/ (* 100.0 m_lex/median_us) m_gene/median_us)))
+  (let vs_list (round2 (/ m_gene/median_us m_nim_list/median_us)))
+  ($println $"  gene_lex share: ${lex_pct}% of gene_read_all | gene_read_all / nim->List: ${vs_list}x\n"))
+
+(fn main [args]
+  (let samples ($parse/parse_int (?? ($os/env? "GENE_BENCH_SAMPLES") "5")))
+  (let target_ms ($parse/parse_int (?? ($os/env? "GENE_BENCH_TARGET_MS") "200")))
+  (let jit_env (?? ($os/env? "GENE_VM_JIT") "1"))
+  ($println $"Reader benchmark (samples=${samples}, target=${target_ms}ms, GENE_VM_JIT=${jit_env})")
+  ($println "Fairness notes:")
+  ($println "  - Nim `$parse/read_all` also records source locations and wraps its result in a Stream.")
+  ($println "  - `nim -> List` additionally drains that Stream into a List to match `read_all`'s return type.")
+  ($println "  - Gene `genex/reader` does not record source locations on success, and caches repeated equal atoms.\n")
+  (let workloads [
+    ["small (style_guide.gene)" ($fs/read_text "examples/style_guide.gene")]
+    ["typical (reader.gene)" ($fs/read_text "src/genex/reader/src/reader.gene")]
+    ["large_real (cordis/runtime.gene)" ($fs/read_text "examples/cordis/src/runtime.gene")]
+    ["large_synth (50k forms)" (make_synthetic_large)]])
+  (for [name text] in workloads
+    (run_workload name text samples target_ms)))

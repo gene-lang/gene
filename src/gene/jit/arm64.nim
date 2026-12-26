@@ -521,6 +521,13 @@ proc checkType(a: var Asm, s: FnState, inst: IrInst) =
   a.put 0x39400000'u32 or uint32(layout.nodeConstructing) shl 10 or 5'u32 # ldrb
   a.jumpZero(5, s.bailLabel, zero = false)
 
+proc checkBufElem(a: var Asm, s: FnState, inst: IrInst) =
+  a.payload(0, a.intIn(s, inst.a, Scratch0))
+  a.ldr(5, 0, layout.bufElemType)
+  a.loadImm(4, cast[int64](inst.key))
+  a.rrr(0xEB00001F'u32, 0, 5, 4)
+  a.jumpIf(ccNe, s.bailLabel)
+
 proc unbox(a: var Asm, s: FnState, inst: IrInst) =
   let n = a.intIn(s, inst.a, Scratch0)
   case inst.op
@@ -560,6 +567,8 @@ proc unbox(a: var Asm, s: FnState, inst: IrInst) =
                      of jkList: layout.listTag
                      of jkMap: layout.mapTag
                      of jkStr: layout.strTag
+                     of jkSym: layout.symTag
+                     of jkChar: layout.charTag
                      of bufferKinds: layout.objectTag
                      else: layout.nodeTag))
     a.jumpIf(ccNe, s.bailLabel)
@@ -689,16 +698,21 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         let held = a.intIn(s, inst.a, Scratch0)
         a.ldr(Scratch1, ContextReg, 16)
         a.str(held, Scratch1, int(inst.b.imm) * 8)
-    of irSize, irBufLen:
+    of irSize, irBufLen, irStrLen, irMapLen:
       a.payload(0, a.intIn(s, inst.a, Scratch0))
       let d = s.destination(inst.dst, Scratch0)
-      a.ldr(d, 0, (if inst.op == irSize: layout.listItems else: layout.bufLength))
+      a.ldr(d, 0, (case inst.op
+                   of irSize: layout.listItems
+                   of irBufLen: layout.bufLength
+                   of irStrLen: layout.strText
+                   else: layout.mapEntries))
       a.finish(s, inst.dst, d)
     of irItem: a.readItem(s, inst)
     of irBufItem: a.readBuffer(s, inst)
     of irBufSet: a.writeBuffer(s, inst)
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
+    of irCheckBufElem: a.checkBufElem(s, inst)
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
       a.unbox(s, inst)
     of irBail: a.jump(s.bailLabel)
@@ -709,6 +723,31 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irAdd, irSub: a.addSub(s, inst)
     of irMul: a.multiply(s, inst)
     of irDiv, irRem: a.divide(s, inst)
+    of irBitAnd, irBitOr, irBitXor:
+      let n = a.intIn(s, inst.a, Scratch0)
+      let m = a.intIn(s, inst.b, Scratch1)
+      let d = s.destination(inst.dst, Scratch0)
+      a.rrr((case inst.op
+             of irBitAnd: 0x8A000000'u32
+             of irBitOr: 0xAA000000'u32
+             else: 0xCA000000'u32), d, n, m)
+      a.finish(s, inst.dst, d)
+    of irBitNot:
+      let m = a.intIn(s, inst.a, Scratch0)
+      let d = s.destination(inst.dst, Scratch0)
+      a.rrr(0xAA200000'u32, d, ZR, m)                    # orn d, xzr, m (mvn)
+      a.finish(s, inst.dst, d)
+    of irBitShl, irBitShr, irBitSar:
+      let n = a.intIn(s, inst.a, Scratch0)
+      let m = a.intIn(s, inst.b, Scratch1)
+      a.put 0xF101001F'u32 or uint32(m) shl 5            # cmp m, #64
+      a.jumpIf(ccHs, s.bailLabel)
+      let d = s.destination(inst.dst, Scratch0)
+      a.rrr((case inst.op
+             of irBitShl: 0x9AC02000'u32                 # lslv
+             of irBitShr: 0x9AC02400'u32                 # lsrv
+             else: 0x9AC02800'u32), d, n, m)             # asrv
+      a.finish(s, inst.dst, d)
     of irFAdd, irFSub, irFMul, irFDiv:
       let n = a.floatIn(s, inst.a, FScratch0)
       let m = a.floatIn(s, inst.b, FScratch1)
@@ -722,14 +761,19 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
              of irFMul: 0x1E600800'u32
              else: 0x1E601800'u32), d, n, m)
       a.finish(s, inst.dst, d)
-    of irFSqrt, irFFloor:
+    of irFSqrt, irFFloor, irFCeil, irFTrunc, irFAbs:
       let n = a.floatIn(s, inst.a, FScratch0)
       let d = s.destination(inst.dst, FScratch0)
       if inst.op == irFSqrt:
         a.put 0x1E602008'u32 or uint32(n) shl 5          # fcmp n, #0.0
         a.jumpIf(ccMi, s.bailLabel)
         a.rrr(0x1E61C000'u32, d, n, 0)
-      else: a.rrr(0x1E654000'u32, d, n, 0)               # frintm
+      else:
+        a.rrr((case inst.op
+               of irFFloor: 0x1E654000'u32               # frintm
+               of irFCeil: 0x1E64C000'u32                # frintp
+               of irFTrunc: 0x1E65C000'u32               # frintz
+               else: 0x1E60C000'u32), d, n, 0)           # fabs
       a.finish(s, inst.dst, d)
     of irFloatToInt:
       let n = a.floatIn(s, inst.a, FScratch0)

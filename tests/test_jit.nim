@@ -1007,9 +1007,9 @@ suite "JIT":
         checkpoint source
         check warningsOf(source) == newSeq[string]()
       reason("(repeat i in 3 ($jit (do ($println \"\") 1)))", "uses $println")
-      reason("(var s 'a') ($jit (== s 1))", "reads `s`, which is a Char")
-      reason("(let m {^s 'a'}) ($jit (== m/s 1))", "reads field `s`, which is a Char")
-      reason("(let xs ['a']) ($jit (for x in xs (== x 1)))", "reads an item, which is a Char")
+      reason("(var s #B16#ff) ($jit (== s 1))", "reads `s`, which is a Bytes")
+      reason("(let m {^s #B16#ff}) ($jit (== m/s 1))", "reads field `s`, which is a Bytes")
+      reason("(let xs [#B16#ff]) ($jit (for x in xs (== x 1)))", "reads an item, which is a Bytes")
       reason("(var s \"a\") ($jit (< s \"b\"))", "orders a Str")
       reason("(fn ^^jit f [m] (for x in m 1)) (f {})", "loops over a Map")
       reason("(fn ^^jit f [m] (+ m/a 1)) (for i in ($range 0 90) (f {^a (if (== (// i 2) 0) 1 else 2.5)}))",
@@ -1245,3 +1245,236 @@ suite "JIT":
       (let run ($runtime/bind_call ^policy {^timeout_ms 50} spin [1]))
       (run)""", true)
     check "timeout" in result.toLowerAscii
+
+  test "typed Buffer and Map annotations compile and guard element types":
+    const bufTyped = [
+      "(fn helper [b : (Buffer U8) i : Int] : Int (b .get i)) " &
+        "(fn ^^jit f [b : (Buffer U8) n : Int] : Int (var t 0) (for i in ($range 0 n) (set t (+ t (helper b i)))) t) " &
+        "[(f ($str/to_utf8 \"abc\") 3) (f ($buffer U8 [10 20 30]) 3) (try (f ($buffer C/UInt8 [1 2 3]) 3) catch Throwable \"failed\") (try (f ($buffer I32 [1 2 3]) 3) catch Throwable \"failed\")]",
+      # Unannotated caller passing a Buffer into an annotated helper must still guard elemType.
+      "(fn helper [b : (Buffer U8)] : Int (b .get 0)) " &
+        "(fn ^^jit f [b] (helper b)) " &
+        "[(f ($str/to_utf8 \"A\")) (f ($buffer U8 [66])) (try (f ($buffer C/UInt8 [67])) catch Throwable \"failed\") (try (f ($buffer I32 [68])) catch Throwable \"failed\")]",
+      "(fn ^^jit f [b : (Buffer F32) out : (Buffer F32)] : Float (for i in ($range 0 (b .len)) (out .set i (* (b .get i) 2.0))) (out .get 0)) " &
+        "(let a ($buffer F32 [1.5 2.5])) (let o ($buffer F32 2)) [(f a o) o/.to_list (try (f ($buffer F64 [1.0]) o) catch Throwable \"failed\")]",
+      "(fn ^^jit f [b : Buffer] : Int (b .len)) [(f ($buffer U8 [1 2])) (f ($buffer I32 [1 2 3])) (f ($buffer C/UInt8 [1])) (try (f [1 2]) catch Throwable \"failed\")]",
+      "(fn ^^jit f [b : (Buffer Any)] : Int (b .len)) [(f ($buffer I64 [1 2 3 4])) (f ($str/to_utf8 \"xy\"))]",
+      "(fn ^^jit f [m : Map] : Int (+ (m .size) (?? (m .get \"a\") 0))) [(f {^a 5 ^b 1}) (f {}) (try (f 1) catch Throwable \"failed\")]",
+      "(fn ^^jit f [m : PropMap] : Int (m .size)) [(f {^a 1 ^b 2}) (f {}) (try (f {{ \"a\": 1 }}) catch Throwable \"failed\")]"
+    ]
+    for source in bufTyped:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      let entrySrc = "(fn helper [b : (Buffer U8) i : Int] : Int (b .get i)) " &
+        "(fn ^^jit f [b : (Buffer U8)] : Int (var t 0) (for i in ($range 0 (b .len)) (set t (+ t (helper b i)))) t) " &
+        "(let s ($str/to_utf8 \"hello\")) [(f s) (f s) (f s)]"
+      check agrees(entrySrc)
+      check phasesAt(1, entrySrc)[1] == jpReady
+      when defined(geneJitStats):
+        let before = jitEntries
+        discard outcome(entrySrc, true)
+        # First call builds bindPlans, subsequent calls enter compiled code.
+        check jitEntries >= before + 2
+      # Switching from $str/to_utf8 (Sym U8) to ($buffer U8) (Type U8) recompiles cleanly.
+      let switchSrc = "(fn helper [b : (Buffer U8) i : Int] : Int (b .get i)) " &
+        "(fn ^^jit f [b : (Buffer U8)] : Int (var t 0) (for i in ($range 0 (b .len)) (set t (+ t (helper b i)))) t) " &
+        "(let s ($str/to_utf8 \"hello\")) (let u ($buffer U8 [1 2 3])) [(f s) (f s) (f u) (f u) (f u) (f u)]"
+      check agrees(switchSrc)
+      check phasesAt(1, switchSrc)[1] == jpReady
+      check phasesAt(1, "(fn ^^jit f [m : Map] : Int (m .size)) (f {^a 1}) (f {^a 1})") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit f [b : Buffer] : Int (b .len)) (f ($buffer I32 [1 2])) (f ($buffer I32 [3]))") == @[jpReady]
+
+  test "Sym and Char: constants, parameters, returns, equality, and instances":
+    const symCharPrograms = [
+      "(let A `foo) (let B `bar) (fn ^^jit f [s : Sym] : Bool (== s A)) [(f `foo) (f `bar) (f B)]",
+      "(fn ^^jit f [s : Symbol] : Sym (if (== s `a) `b else s)) [(f `a) (f `c) (try (f \"a\") catch Throwable \"failed\")]",
+      "(fn ^^jit f [c : Char] : Char (if (== c 'a') 'z' elif (== c 'é') '😀' else c)) [(f 'a') (f 'b') (f 'é') (try (f 97) catch Throwable \"failed\")]",
+      "(fn ^^jit f [c] (+ (if (== c 'a') 1 else 0) (if (!= c 'b') 2 else 0) (if (== c 97) 4 else 0) (if (== c \"a\") 8 else 0) (if c 16 else 0))) [(f 'a') (f 'b')]",
+      "(fn ^^jit f [xs] (var n 0) (for c in xs (if (== c 'x') (set n (+ n 1)))) n) [(f ['x' 'y' 'x' 'z']) (f ['a'])]",
+      "(fn ^^jit f [m] (== m/tag `ok)) [(f {^tag `ok}) (f {^tag `err}) (f {^tag 1})]",
+      "(type Tok ^props {^kind Sym ^ch Char ^pos Int}) (fn ^^jit f [k : Sym c : Char i : Int] : Tok (Tok ^kind k ^ch c ^pos (+ i 1))) [(f `id 'a' 4) (f `num '0' 9)]"
+    ]
+    for source in symCharPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [s : Sym] : Sym (if (== s `a) `b else s)) (f `a)") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit f [c : Char] : Char (if (== c 'a') 'z' else c)) (f 'a')") == @[jpReady]
+      check phasesAt(1, "(type Tok ^props {^kind Sym ^ch Char}) (fn ^^jit f [k : Sym c : Char] : Tok (Tok ^kind k ^ch c)) (f `id 'a')") == @[jpReady]
+
+  test "must-bail error branches compile and roll back cleanly":
+    const errorBranchPrograms = [
+      "(type BadInput : Error ^props {^val Int}) " &
+        "(fn ^^jit f [x : Int] : Int (if (< x 0) (fail (BadInput ^val x ^msg $\"bad ${x}\"))) (* x 2)) " &
+        "[(f 5) (f 0) (try (f -3) catch BadInput e [e/val e/.message])]",
+      "(fn ^^jit f [x : Int] : Int (if (== x 0) (panic \"zero\")) (/ 100 x)) " &
+        "[(f 4) (f 5) (try (f 0) catch Throwable e \"panicked\")]",
+      # Buffer writes before an error branch must roll back and run once in interpreter.
+      "(fn ^^jit f [b : (Buffer I32) x : Int] : Int (b .set 0 (+ (b .get 0) 1)) (if (< x 0) (fail \"neg\")) (b .set 1 x) x) " &
+        "(let b ($buffer I32 [0 0])) [(f b 5) b/.to_list (try (f b -1) catch Throwable \"failed\") b/.to_list]",
+      # Always-failing function stays interpreted and gives exact error.
+      "(fn ^^jit f [x : Int] (fail \"always\")) (try (f 1) catch Throwable e e/.message)",
+      # Error branch inside a loop with string interpolation.
+      "(fn ^^jit f [xs] (var s 0) (for x in xs (if (< x 0) (fail $\"neg ${x}\")) (set s (+ s x))) s) " &
+        "[(f [1 2 3]) (try (f [1 -2 3]) catch Throwable e e/.message)]"
+    ]
+    for source in errorBranchPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [x : Int] : Int (if (< x 0) (fail $\"bad ${x}\")) (* x 2)) (f 5)") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit f [x : Int] (fail \"always\")) (try (f 1) catch Throwable nil)") == @[jpNever]
+      var warnings {.global.}: seq[string]
+      warnings = @[]
+      resetJitWarnings()
+      jitWarningSink = proc (text: string) {.gcsafe, raises: [].} =
+        {.cast(gcsafe).}: warnings.add text
+      defer: jitWarningSink = nil
+      check outcome("(let x 5) ($jit (do (if (< x 0) (fail $\"neg ${x}\")) (* x 3)))", true) == "15"
+      check warnings.len == 0
+
+  test "simple match compiles with exact interpreter parity":
+    const matchPrograms = [
+      # Int literals, alternations, wildcard, else.
+      "(fn ^^jit f [x : Int] : Int (match x when 0 10 when (| 1 2 3) (* x 10) when 4 400 else -1)) " &
+        "[(f 0) (f 1) (f 2) (f 3) (f 4) (f 5) (f -1)]",
+      # Plain binder and lexical shadowing.
+      "(let n 100) (fn ^^jit f [x : Int] : Int (match x when 0 0 when n (+ n 1))) [(f 0) (f 5) n]",
+      # Unquote %CONST (module constant and local variable).
+      "(let A 10) (let B 20) (fn ^^jit f [x : Int k : Int] : Int (match x when %A 1 when (| %B %k) 2 else 3)) " &
+        "[(f 10 99) (f 20 99) (f 99 99) (f 7 99)]",
+      # Strings, Chars, Bools, Nil, Syms.
+      "(fn ^^jit f [s : Str] : Int (match s when \"a\" 1 when (| \"b\" \"c\") 2 else 0)) " &
+        "[(f \"a\") (f \"b\") (f \"c\") (f \"d\")]",
+      "(fn ^^jit f [c : Char] : Int (match c when '+' 1 when (| '-' '*') 2 else 0)) " &
+        "[(f '+') (f '-') (f '*') (f 'x')]",
+      "(let S_OK `ok) (let S_ERR `err) (fn ^^jit f [s : Sym] : Int (match s when %S_OK 1 when %S_ERR -1 else 0)) " &
+        "[(f `ok) (f `err) (f `other)]",
+      "(fn ^^jit f [x : Float] : Int (match x when 0.0 1 when 1.5 2 else 0)) " &
+        "(let nan (- (* 1e300 1e300) (* 1e300 1e300))) [(f 0.0) (f -0.0) (f 1.5) (f nan) (f 2.0)]",
+      # Match with must-bail else arm and non-exhaustive match ^!exhaustive.
+      "(fn ^^jit f [x : Int] : Int (match x when 1 10 when 2 20 else (fail $\"unexpected ${x}\"))) " &
+        "[(f 1) (f 2) (try (f 3) catch Throwable e e/.message)]",
+      "(fn ^^jit f [x : Int] : Int (match ^!exhaustive x when 1 10 when 2 20)) " &
+        "[(f 1) (f 2) (try (f 3) catch MatchFault \"no match\")]",
+      # Match inside loop with break, continue, return, and mutating outer local.
+      "(fn ^^jit f [xs] (var total 0) (for x in xs (match x when 0 (continue) when 99 (break) when 42 (return -1) when v (set total (+ total v)))) total) " &
+        "[(f [1 0 2 3]) (f [1 2 99 100]) (f [1 42 3])]",
+      # Tail-recursive match.
+      "(fn ^^jit f [n : Int acc : Int] : Int (match n when 0 acc when 1 (+ acc 1) else (f (- n 1) (+ acc n)))) " &
+        "[(f 0 0) (f 1 0) (f 10 0)]",
+      # Match inside a $jit region.
+      "(let x 2) ($jit (match x when 1 10 when (| 2 3) 20 else 30))",
+      # Complex destructuring match stays interpreted and agrees.
+      "(fn ^^jit f [xs] (match xs when [a b] (+ a b) else 0)) [(f [3 4]) (f [1])]"
+    ]
+    for source in matchPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [x : Int] : Int (match x when 0 10 when (| 1 2) 20 else -1)) (f 1)") == @[jpReady]
+      check phasesAt(1, "(let A 10) (fn ^^jit f [x : Int] : Int (match x when %A 1 else (fail \"bad\"))) (f 10)") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit f [xs] (match xs when [a b] (+ a b) else 0)) (f [1 2])") == @[jpNever]
+
+  test "math, bitwise, presence, assert, Str, and Map builtins compile":
+    const builtinPrograms = [
+      # ceil, trunc, abs, sign (each in its own compiled function so JIT actually runs!)
+      "(fn ^^jit fceil [x] ($math/ceil x)) (fn ^^jit ftrunc [x] ($math/trunc x)) " &
+        "(fn ^^jit fabs [x] ($math/abs x)) (fn ^^jit fsign [x] ($math/sign x)) " &
+        "(let nan (- (* 1e300 1e300) (* 1e300 1e300))) " &
+        "(var out []) (for x in [0.0 -0.0 0.5 -0.5 1.5 -1.5 -2.9999999999999996 4503599627370495.5 -4503599627370495.5 1e300 -1e300 (* 1e300 1e300) (* -1e300 1e300) nan] " &
+        "(let a (fceil x)) (let b (ftrunc x)) (let c (fabs x)) (let d (fsign x)) " &
+        "(out .push [(if (== a a) a else \"nan\") (if (== b b) b else \"nan\") (if (== c c) c else \"nan\") d])) out",
+      "(fn ^^jit iceil [x : Int] ($math/ceil x)) (fn ^^jit itrunc [x : Int] ($math/trunc x)) " &
+        "(fn ^^jit iabs [x : Int] ($math/abs x)) (fn ^^jit isign [x : Int] ($math/sign x)) " &
+        "(var out []) (for x in [0 7 -7 9223372036854775807 -9223372036854775808] " &
+        "(out .push [(iceil x) (itrunc x) (iabs x) (isign x)])) out",
+      # min, max, clamp, to_float
+      "(fn ^^jit f [a b] ($math/min a b)) (let nan (- (* 1e300 1e300) (* 1e300 1e300))) " &
+        "[(f 3 5) (f 5 3) (f 3 5.0) (f 5.0 3) (f 1.5 2.5) (f nan 1.0) (let r (f 1.0 nan)) (== r r)]",
+      "(fn ^^jit f [a b] ($math/max a b)) (let nan (- (* 1e300 1e300) (* 1e300 1e300))) " &
+        "[(f 3 5) (f 5 3) (f 3 5.0) (f 5.0 3) (f 1.5 2.5) (f nan 1.0) (let r (f 1.0 nan)) (== r r)]",
+      "(fn ^^jit f [x lo hi] ($math/clamp x lo hi)) " &
+        "[(f 5 0 10) (f -5 0 10) (f 15 0 10) (f 9007199254740993 9007199254740992 9007199254740992) " &
+        "(try (f 5 10 0) catch Throwable \"failed\") " &
+        "(f 0.5 0.0 1.0) (f -0.5 0.0 1.0) (f 1.5 0.0 1.0) (try (f 0.5 2.0 1.0) catch Throwable \"failed\") " &
+        "(f 5 0.0 10)]",
+      "(fn ^^jit f [x] ($to_float x)) [(f 0) (f -42) (f 1.5) (try (f \"a\") catch Throwable \"failed\")]",
+      # present?, absent?
+      "(type P ^props {^x Int}) (fn ^^jit f [x] (+ (if ($present? x) 1 else 0) (if ($absent? x) 10 else 0))) " &
+        "[(f nil) (f false) (f 0) (f \"\") (f 'a') (f `sym) (f (P ^x 1))]",
+      "(type P ^props {^x Int}) (fn ^^jit f [n : Int] (let p (if (> n 0) (P ^x n) else nil)) (+ (if ($present? p) 1 else 0) (if ($absent? p) 10 else 0))) " &
+        "[(f 0) (f 1)]",
+      # assert (pass, fail, rollback, bad message type)
+      "(fn ^^jit f [b : (Buffer I32) x : Int] : Int (b .set 0 (+ (b .get 0) 1)) ($assert (> x 0) \"must be positive\") (+ x 1)) " &
+        "(let b ($buffer I32 [0])) [(f b 5) (b .get 0) (try (f b 0) catch Throwable \"failed\") (b .get 0)]",
+      "(fn ^^jit f [x : Bool m] ($assert x m)) [(f true nil) (f true \"ok\") (try (f false \"nope\") catch Throwable \"failed\") (try (f true 123) catch Throwable \"failed\")]",
+      # Str byte_size/empty?, List empty?, Map size/map_size/empty?/map_empty?
+      "(fn ^^jit f [s : Str] : Int (+ ($str/byte_size s) (s .byte_size) (if (s .empty?) 100 else 0))) " &
+        "[(f \"\") (f \"abc\") (f \"é😀\")]",
+      "(fn ^^jit f [xs] (xs .empty?)) [(f []) (f [1 2])]",
+      "(fn ^^jit f [m : Map] : Int (+ ($map_size m) (m .size) (m .map_size) (if (m .empty?) 10 else 0) (if (m .map_empty?) 100 else 0))) " &
+        "[(f {}) (f {^a 1 ^b 2})]",
+      # Bitwise operations (via $bit/... and imported)
+      "(import $bit/[and or xor not shl shr sar test? set clear]) " &
+        "(fn ^^jit f [a : Int b : Int c : Int] : Int " &
+        "(+ (and) (and a) (and a b) (and a b c) (or) (or a) (or a b c) (xor) (xor a) (xor a b c) (not a))) " &
+        "[(f 0 0 0) (f 255 15 7) (f -1 12345 -6789)]",
+      "(fn ^^jit f [v : Int n : Int] : Int ($bit/shl v n)) " &
+        "[(f 1 0) (f 1 62) (f 1 63) (f -1 4) (try (f 1 -1) catch Throwable \"failed\") (try (f 1 64) catch Throwable \"failed\")]",
+      "(fn ^^jit f [v : Int n : Int] : Int ($bit/shr v n)) " &
+        "[(f -1 0) (f -1 1) (f -1 63) (f 256 4) (try (f 1 -1) catch Throwable \"failed\") (try (f 1 64) catch Throwable \"failed\")]",
+      "(fn ^^jit f [v : Int n : Int] : Int ($bit/sar v n)) " &
+        "[(f -1 0) (f -1 1) (f -1 63) (f -16 2) (f 256 4) (try (f 1 -1) catch Throwable \"failed\") (try (f 1 64) catch Throwable \"failed\")]",
+      "(fn ^^jit f [v : Int n : Int] : Int (+ (if ($bit/test? v n) 1 else 0) ($bit/set v n) ($bit/clear v n))) " &
+        "[(f 5 0) (f 5 1) (f 5 2) (f -1 63) (try (f 5 -1) catch Throwable \"failed\") (try (f 5 64) catch Throwable \"failed\")]"
+    ]
+    for source in builtinPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      for source in [
+          "(fn ^^jit f [x : Float] : Float (+ ($math/ceil x) ($math/trunc x) ($math/abs x) ($math/sign x))) (f -1.5)",
+          "(fn ^^jit f [x : Int y : Int] : Int ($math/clamp ($math/min x y) 0 ($math/max x y))) (f 3 7)",
+          "(fn ^^jit f [x : Int] : Float ($to_float x)) (f 3)",
+          "(fn ^^jit f [x : Int] : Bool (&& ($present? x) (! ($absent? x)))) (f 3)",
+          "(fn ^^jit f [x : Int] : Int ($assert (> x 0) \"ok\") x) (f 3)",
+          "(fn ^^jit f [s : Str] : Int (if (s .empty?) 0 else (s .byte_size))) (f \"hi\")",
+          "(fn ^^jit f [m : Map] : Int (if (m .empty?) 0 else (m .size))) (f {^a 1})",
+          "(fn ^^jit f [xs] : Bool (xs .empty?)) (f [1])",
+          "(fn ^^jit f [a : Int b : Int n : Int] : Int ($bit/clear ($bit/set ($bit/xor ($bit/or ($bit/and a b) ($bit/not a)) ($bit/shr ($bit/shl a n) 1)) n) 0)) (f 15 7 2)"]:
+        checkpoint source
+        check phasesAt(1, source) == @[jpReady]
+
+  test "happy-path try/catch and destructuring before loops compile":
+    const tryPrograms = [
+      # Unowned try/catch (shares enclosing scope, like genex/tensor's `store`).
+      "(fn ^^jit f [b : (Buffer F32) i : Int v : Float] : Float (try (b .set i v) catch TypeFault -1.0)) " &
+        "(let b ($buffer F32 [0.0 0.0])) [(f b 0 2.5) (f b 1 1e40) b/.to_list]",
+      # Owned try/catch with locals inside try body, plus buffer rollback when catch runs.
+      "(fn ^^jit f [b : (Buffer I32) a : Int d : Int] : Int " &
+        "(b .set 0 (+ (b .get 0) 1)) " &
+        "(try (let q (/ a d)) (+ q 10) catch Throwable -99)) " &
+        "(let b ($buffer I32 [0])) [(f b 20 4) (b .get 0) (f b 20 0) (b .get 0)]",
+      # try with ensure stays interpreted and still runs ensure on normal exit!
+      "(var log 0) (fn ^^jit f [x : Int] : Int (try (+ x 1) ensure (set log (+ log 1)))) " &
+        "[(f 5) log (f 10) log]",
+      # try with unwind stays interpreted and agrees.
+      "(var log 0) (fn ^^jit f [x : Int] : Int (try (/ 10 x) unwind (set log (+ log 1)))) " &
+        "[(f 2) log (try (f 0) catch Throwable -1) log]",
+      # Destructuring `let [a b]` before a hot loop allows loop takeover!
+      "(fn f [pair : (List Int)] : Int (let [lo hi] pair) (var s 0) (for i in ($range lo hi) (set s (+ s i))) s) " &
+        "[(f [0 1000]) (f [10 20])]"
+    ]
+    for source in tryPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit f [b : (Buffer F32) i : Int v : Float] : Float (try (b .set i v) catch TypeFault -1.0)) (f ($buffer F32 [0.0]) 0 1.5)") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit f [a : Int d : Int] : Int (try (let q (/ a d)) (+ q 1) catch Throwable -1)) (f 10 2)") == @[jpReady]
+      check phasesAt(1, "(var log 0) (fn ^^jit f [x : Int] : Int (try (+ x 1) ensure (set log (+ log 1)))) (f 5)") == @[jpNever]
+      let loopSrc = "(fn f [pair : (List Int)] : Int (let [lo hi] pair) (var s 0) (for i in ($range lo hi) (set s (+ s i))) s) (f [0 1000])"
+      let chunk = compileSource(loopSrc)
+      discard run(chunk, newGlobalScope())
+      check chunk.functions[0].jit.loopCode != nil

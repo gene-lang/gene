@@ -13,3 +13,10 @@
   @see ["gene/str/from_int"]
   @for "gene/parse/parse_int"
   nil)
+
+(fn parse_float [text : Str] : F64
+  ^errors [ParseError]
+  @doc "Reads a Float from `text`, ignoring surrounding whitespace, accepting the spellings the Gene reader accepts as a Float literal (including underscores such as `1_000`, exponents, `inf`, and `nan`). Raises `ParseError` when `text` is empty or has unparsed characters."
+  @see ["gene/parse/parse_int"]
+  @for "gene/parse/parse_float"
+  nil)

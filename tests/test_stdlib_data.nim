@@ -177,6 +177,69 @@ suite "text, radix, modulo, map, and environment helpers":
         ("($str/from_int 1.5)", "str/from_int expects an Int")]:
       check message in dataError(source)
 
+  test "parse_float accepts Gene Float spellings and raises ParseError on bad input":
+    check evalData("""
+      [($parse/parse_float "3.14") ($parse/parse_float " 1.5 ")
+       ($parse/parse_float "1_000") ($parse/parse_float "+5")
+       ($parse/parse_float "1e10") ($parse/parse_float "+.5")
+       ($parse/parse_float "-.5") ($parse/parse_float "inf")
+       ($parse/parse_float "-inf")]
+    """).print() == "[3.14 1.5 1000.0 5.0 10000000000.0 0.5 -0.5 inf -inf]"
+    check evalData("""($to_str ($parse/parse_float "nan"))""").print() == "\"nan\""
+    check evalData("""
+      [(try ($parse/parse_float "") catch ParseError "empty")
+       (try ($parse/parse_float "   ") catch ParseError "blank")
+       (try ($parse/parse_float "12abc") catch ParseError $err/.message)
+       (try ($parse/parse_float "1.2.3") catch ParseError "dots")
+       (try ($parse/parse_float "0x1f") catch ParseError "hex")]
+    """).print() == """["empty" "blank" "parse_float: invalid number: 12abc" "dots" "hex"]"""
+    for (source, message) in [
+        ("($parse/parse_float 1)", "expects a Str"),
+        ("($parse/parse_float \"1.0\" ^radix 10)", "does not accept named arguments")]:
+      check message in dataError(source)
+
+  test "node/general_map keeps written order, duplicates, and syntax keys":
+    check evalData("""
+      [($node/general_map [])
+       ($node/general_map [["a" 1] [2 "b"]])
+       ($node/general_map [[(quote a) 1] [(quote a) 2]])
+       ($node/general_map [[(quote (f x)) [1 2]]])]
+    """).print() == """[{{}} {{"a" : 1 2 : "b"}} {{a : 1 a : 2}} {{(f x) : [1 2]}}]"""
+    for (source, message) in [
+        ("($node/general_map 1)", "expects a List of [key value] pairs"),
+        ("($node/general_map [[1]])", "expects a List of [key value] pairs"),
+        ("($node/general_map)", "expects 1 argument")]:
+      check message in dataError(source)
+
+  test "node/pipeline constructs value pipelines and pipeline functions":
+    check evalData("""
+      (let p1 ($node/pipeline [[($to_sym "->") (quote (f c))]
+                               [($to_sym "=>") (quote (g _))]] ^input (quote a)))
+      (let p2 ($node/pipeline [[($to_sym "->") (quote (f ^k _))]
+                               [($to_sym "=>") (quote (g @trace 1))]] ^^immutable))
+      (let p3 ($node/pipeline [[($to_sym "->") (quote (f))]] ^input nil))
+      [p1 p2 p3
+       (== p1 (quote (a -> f c => g _)))
+       (== p2 (quote #(-> f ^k _ => g @trace 1)))
+       (== p3 (quote (nil -> f)))]
+    """).print() == "[(a -> f c => g _) #(-> f ^k _ => g @trace 1) (nil -> f) true true true]"
+    for (source, message) in [
+        ("($node/pipeline [])", "expects a non-empty List"),
+        ("($node/pipeline [[($to_sym \"~>\") (quote (f))]])", "expects a non-empty List"),
+        ("($node/pipeline [[($to_sym \"->\") 1]])", "expects a non-empty List"),
+        ("($node/pipeline [[($to_sym \"->\") (quote (f _ _))]])", "at most one direct '_' slot"),
+        ("($node/pipeline [[($to_sym \"->\") (quote (f))]] ^immutable 1)", "^immutable expects Bool"),
+        ("($node/pipeline [[($to_sym \"->\") (quote (f))]] ^bogus 1)", "unexpected argument: bogus")]:
+      check message in dataError(source)
+
+  test "time accepts a nil offset for floating zoned times":
+    check evalData("""
+      [($time 9 30 0 0 nil "America/New_York")
+       (== ($time 9 30 0 0 nil "America/New_York") 09:30[America/New_York])
+       ($time 9 30 15 500000 nil "Etc/UTC")
+       (== ($time 9 30 0 0 nil) 09:30)]
+    """).print() == "[09:30:00[America/New_York] true 09:30:15.5[Etc/UTC] true]"
+
   test "math/mod is floor modulo; // stays the truncating remainder":
     check evalData("""
       [($math/mod -30 360) ($math/mod 7 3) ($math/mod -7 3) ($math/mod 7 -3)

@@ -12079,10 +12079,10 @@ type HeapLayout* = object
   objKind*, bufStorage*: int
                            ## one byte each: what an object is, and how a
                            ## Buffer holds its items
-  bufLength*, bufItems*: int
+  bufElemType*, bufLength*, bufItems*: int
   bufferObject*: int       ## the `objKind` of a Buffer
   tagShift*: int
-  objectTag*, strTag*, intTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
+  objectTag*, strTag*, intTag*, symTag*, charTag*, listTag*, mapTag*, nodeTag*, floatZeroTag*, floatLimit*: uint64
 
 proc heapLayout*(): HeapLayout =
   ## Measured on real objects rather than assumed, and tried out once. A seq is
@@ -12090,6 +12090,8 @@ proc heapLayout*(): HeapLayout =
   result.tagShift = TAG_SHIFT
   result.strTag = STRING_TAG
   result.intTag = INT_TAG
+  result.symTag = SYMBOL_TAG
+  result.charTag = CHAR_TAG
   result.listTag = LIST_TAG
   result.mapTag = MAP_TAG
   result.nodeTag = NODE_TAG
@@ -12124,7 +12126,8 @@ proc heapLayout*(): HeapLayout =
     result.strings = true
     for i, c in "layout of a Str":
       if bytes[i] != c: result.strings = false
-  let buffer = newPackedBuffer(NIL, bskI16, 2)
+  let bufElem = newSym("I16")
+  let buffer = newPackedBuffer(bufElem, bskI16, 2)
   buffer.setBufferItem(0, newInt(-3))
   buffer.setBufferItem(1, newInt(4))
   let b {.cursor.} = cast[BufferData](objData(buffer))
@@ -12132,12 +12135,15 @@ proc heapLayout*(): HeapLayout =
   result.bufferObject = ord(okBuffer)
   result.objKind = cast[int](addr b.objKind) - payload(buffer)
   result.bufStorage = cast[int](addr b.storage) - payload(buffer)
+  result.bufElemType = cast[int](addr b.elemType) - payload(buffer)
   result.bufLength = cast[int](addr b.length) - payload(buffer)
   result.bufItems = cast[int](addr b.packed) - payload(buffer)
   result.buffers = sizeof(ObjKind) == 1 and sizeof(BufferStorageKind) == 1 and
     sizeof(b.packed) == 16 and buffer.bits shr TAG_SHIFT == OBJECT_TAG and
+    result.bufElemType mod 8 == 0 and
     result.bufLength mod 8 == 0 and result.bufItems mod 8 == 0 and
     result.objKind in 0 ..< 4096 and result.bufStorage in 0 ..< 4096 and
+    word(payload(buffer) + result.bufElemType) == bufElem.bits and
     word(payload(buffer) + result.bufLength) == 2 and
     word(payload(buffer) + result.bufItems) == 4
   if result.buffers:
