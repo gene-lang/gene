@@ -1,4 +1,0 @@
-{^format 1 ^name "genex/reader" ^version "0.1.0"
- ^description "The Gene reader, written in Gene"
- ^library {^entry "src/reader.gene"}
- ^files {^include ["package.gene" "README.md" "src/**"]}}
