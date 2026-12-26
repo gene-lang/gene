@@ -222,40 +222,64 @@ functions to machine code while the program runs. Nothing in the source asks for
 it, and a compiled function gives the same results and errors as an interpreted
 one. Other platforms interpret everything.
 
-A function is compiled when it does no more than compute, make instances, and
-write to Buffers: arithmetic, comparisons, `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a List or a
-`$range`, `break`, `continue`, `return`, local variables, and calls to other
-such functions, those of other modules included. It works on `Int`, `Float`, `Bool`, `nil`, and `Str`, and it can read
-them out of Lists, Maps, and instances: `p/x`, `rows/0/id`, `xs/%i`, `($size xs)`.
-A `Str` can be passed, returned, kept in a variable, and compared with `==` and
-`!=`; anything else done to one is the interpreter's.
-`(b .get i)`, `(b .set i v)`, and `(b .len)` compile for a `Buffer` of a
-fixed-width number type, such as `F32`. So do `$math/sqrt`, `$math/floor`, and
-`$to_int` of a `Float`.
+Compiled code runs without general heap side effects; any case it cannot finish
+natively rolls back logged `Buffer` writes and replays in the interpreter.
 
-It can send messages to instances whose bodies are of the same kind, and make
-instances of types without a `ctor`: `(Vec ^x x ^y y)`. One that is only used
-inside compiled code is never allocated: its fields are local variables of the
-machine code, so small types cost little there. A function stays interpreted
-when it returns an instance of more than six `Float` fields or five others, or
-one that holds two others it made. So does one that makes a string, that makes or changes a List or a
-Map, that changes an instance, or that assigns an outer variable.
+| Mode | Entry & exit | What compiles |
+|---|---|---|
+| Whole calls | Hot calls (500 units of work) or `^^jit` | Required positional parameters (including specialized callbacks), returning scalars or small uncopied instances |
+| Running loops | Mid-call takeover at a hot loop header | Runs through function return (including optional positional parameters) or, for `while`/`repeat` loops whose epilogue allocates, exits at `opLoopLeave` and writes changed locals back; refused when the function could have exposed its activation to an escaping closure |
+| `$jit` regions | Compiles on first entry | Expressions that may read and assign enclosing variables |
+| Cold branches | Conditional `fail`, `panic`, or unsupported branch arms | Compiled as a bailout that undoes `Buffer` writes and replays in the interpreter, leaving the common path native |
 
-Type annotations are optional, on parameters, results, and variables, and those
-the compiled code can prove cost nothing, as `Int`, `Float`, and the name of a
-type usually are. The kinds come from the arguments of the call
-that triggers the compile, and a function later called with other kinds is
-compiled again for those. What a field or a List holds is learned the same way,
-so a List of only `Int`s or only `Float`s suits it best. A function is compiled once its calls, its calls to
-itself, and the iterations of its loops add up to 500, which takes the
-interpreter about as long as the compile does. A loop that is already running
-switches to compiled code there and then, without waiting for the next call.
-When a result does not fit 64 bits, a divisor is zero, or recursion gets very
-deep, the interpreter runs that call again from its arguments. A function that
-keeps doing so goes back to being interpreted.
+Supported values and operations:
 
-`GENE_JIT_REPORT=1` prints a line to standard error for each function that is
-compiled, or that stays interpreted and why. `GENE_VM_JIT=0` turns the JIT off.
+- **Values**: `Int` (64-bit), `Float`, `Bool`, `nil`, `Sym`, `Char`, `Str`,
+  fixed-width numeric `Buffer`s (`I8`..`F64`), and read-only `List`s, `Map`s
+  (`PropMap`), and typed instances (`p/x`, `rows/0/id`, `xs/%i`).
+- **Control flow**: `if`, `&&`, `||`, `??`, `while`, `repeat`, `for` over a
+  `List` or plain `$range`, `break`, `continue`, `return`, simple `match`
+  (scalar literals, `%name`, `|` alternations, scalar type patterns such as
+  `(_ : Sym)`, fixed-length `List` patterns without rest, wildcards, plain
+  binders, and `else`), and happy-path `try`/`catch` without `ensure` or
+  `unwind`.
+- **Operations & messages**: arithmetic and comparisons, `$math/sqrt`,
+  `$math/floor`, `$math/ceil`, `$math/trunc`, `$math/abs`, `$math/sign`,
+  `$math/min`, `$math/max`, `$math/clamp` (same numeric kind), `$to_int`,
+  `$to_float`, `$bit/*` (`and`, `or`, `xor`, `not`, `shl`, `shr`, `sar`,
+  `rotl`, `rotr`, `popcount`, `leading_zeros`, `trailing_zeros`, `test?`,
+  `set`, `clear`), `$present?`, `$absent?`, `$assert`, `$size` / `List.size` /
+  `List.get` / `List.empty?`, `$map_size` / `Map.size` / `Map.get` /
+  `Map.empty?`, `$str/byte_size` / `Str.byte_size` / `Str.empty?` /
+  `$str/starts_with?` / `$str/ends_with?` (and `.starts_with?` / `.ends_with?`),
+  and `Buffer.len` / `Buffer.get` / `Buffer.set`.
+- **Instances & callbacks**: sends to instances of known types, construction of
+  types without a `ctor` (`(Vec ^x x ^y y)`), scalar field updates on freshly
+  constructed unaliased local instances, and read-only callback parameters or
+  locals (capture-free functions or immutable scalar-capture closures, with a
+  small polymorphic cache).
+
+A newly constructed instance used only inside compiled code is held in registers
+rather than allocated. A function stays interpreted when it returns an instance
+of more than six `Float` fields or five others, or one holding two others it
+made. General `List` pushes, `Map` insertion, `HashMap`s, aliased/borrowed
+instance writes, string construction, `try` with `ensure`/`unwind`, complex
+destructuring `match`, and effectful natives stay in the interpreter (or bail
+out when isolated to a cold branch).
+
+Type annotations are optional on parameters, results, and variables. Scalar
+annotations, nominal types, `Buffer` / `(Buffer T)` (guarded by element type),
+`Map` / `PropMap`, and bare-scalar `(List T)` (guarded via `List` item-kind
+proofs) compile without falling off the fast path. Parameter kinds and container
+item kinds are learned from runtime values, and a function called with new kinds
+or callbacks recompiles cleanly. When a result leaves 64-bit `Int`, a divisor is
+zero, a shift/rotate count is outside `0..63`, a guard misses, or recursion gets
+very deep, the interpreter runs the call from its arguments; a site that keeps
+bailing returns to the interpreter.
+
+`GENE_JIT_REPORT=1` prints a line to standard error for each function or loop
+that is compiled, or stays interpreted and why (permanently rejected loop
+headers are reported once). `GENE_VM_JIT=0` turns the JIT off.
 
 ```sh
 GENE_JIT_REPORT=1 gene run app.gene
@@ -298,9 +322,9 @@ the function named in the warning
 …)` keeps a function interpreted.
 
 Some reasons show only while the program runs, such as a variable that holds a
-`Char`. There is no warning when everything is interpreted on request, by
-`GENE_VM_JIT=0` or under an execution budget. A platform without the JIT says
-so once.
+`Bytes` value or an unsupported `HashMap`. There is no warning when everything
+is interpreted on request, by `GENE_VM_JIT=0` or under an execution budget. A
+platform without the JIT says so once.
 
 ## Loop coverage counters
 

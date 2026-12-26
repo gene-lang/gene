@@ -41,7 +41,10 @@ type
     jkSqrtFn, jkFloorFn, jkCeilFn, jkTruncFn, jkAbsFn, jkSignFn,
     jkMinFn, jkMaxFn, jkClampFn, jkToIntFn, jkToFloatFn,
     jkBitAndFn, jkBitOrFn, jkBitXorFn, jkBitNotFn,
-    jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitTestFn, jkBitSetFn, jkBitClearFn,
+    jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitRotlFn, jkBitRotrFn,
+    jkBitPopcountFn, jkBitClzFn, jkBitCtzFn,
+    jkBitTestFn, jkBitSetFn, jkBitClearFn,
+    jkStrStartsWithFn, jkStrEndsWithFn,
     jkSetFn, jkRange, jkMixed
 
   RegClass* = enum
@@ -82,6 +85,7 @@ type
                    ## out of range, and for a value the packing does not hold
     irCheckType    ## bails unless a, an instance, is of the type `key`
     irCheckBufElem ## bails unless a, a Buffer, has element type `key`
+    irCheckListKind ## bails unless a, a List, has itemsKind == `key`
     irUnboxInt, irUnboxFloat, irUnboxBool
     irUnboxNil     ## only checks a
     irUnboxHeap    ## dst = a, of the kind `heap` (also checks Sym and Char)
@@ -91,6 +95,8 @@ type
     irDiv, irRem             ## truncating; bail on a zero divisor
     irBitAnd, irBitOr, irBitXor, irBitNot
     irBitShl, irBitShr, irBitSar  ## bail unless shift count b is in 0..63
+    irBitRotl, irBitRotr          ## bail unless rotate count b is in 0..63
+    irBitPopcnt, irBitClz, irBitCtz
     irFAdd, irFSub, irFMul
     irFDiv                   ## bails on a zero divisor
     irFSqrt                  ## dst = the root of a; bails below zero
@@ -98,6 +104,7 @@ type
     irFloatToInt             ## truncates; bails for a NaN and past int64
     irCmp, irFCmp            ## dst = a <cond> b, as 0 or 1
     irStrCmp                 ## the same for two Strs; `cond` is cEq or cNe
+    irStrAffix               ## starts_with? (cEq) or ends_with? (cNe) on two Strs
     irJmp
     irBrTrue, irBrFalse      ## on a
     irBrCmp, irBrFCmp        ## to `target` when a <cond> b holds
@@ -131,8 +138,9 @@ type
 const
   irDefs* = {irMov, irFConst, irInput, irIntToFloat, irAdd, irSub, irMul, irDiv, irRem,
     irBitAnd, irBitOr, irBitXor, irBitNot, irBitShl, irBitShr, irBitSar,
+    irBitRotl, irBitRotr, irBitPopcnt, irBitClz, irBitCtz,
     irFAdd, irFSub, irFMul, irFDiv, irFSqrt, irFFloor, irFCeil, irFTrunc, irFAbs,
-    irFloatToInt, irCmp, irFCmp, irStrCmp, irBufLen, irStrLen, irMapLen, irBufItem,
+    irFloatToInt, irCmp, irFCmp, irStrCmp, irStrAffix, irBufLen, irStrLen, irMapLen, irBufItem,
     irCall, irSize, irItem, irField, irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxHeap}
   irBranches* = {irJmp, irBrTrue, irBrFalse, irBrCmp, irBrFCmp, irBrNotCmp,
     irBrNotFCmp}

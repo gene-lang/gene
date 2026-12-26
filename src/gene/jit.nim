@@ -18,7 +18,8 @@ when defined(arm64): import ./jit/arm64
 elif defined(amd64): import ./jit/x64
 export ir.JitKind, frontend.JitRef, frontend.JitRefKind, frontend.JitDep,
   frontend.JitResolver, frontend.JitStart, frontend.JitRange,
-  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.JitFits, frontend.JitNames, frontend.JitMade, frontend.ForeignScope, frontend.constructible, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile,
+  frontend.JitCallback, frontend.CallbackScopeBase,
+  frontend.JitBuiltinCheck, frontend.JitMessages, frontend.JitVariable, frontend.JitFits, frontend.JitNames, frontend.JitMade, frontend.ForeignScope, frontend.constructible, frontend.kindOf, frontend.mathFnOf, frontend.wantsEagerCompile, frontend.protoCanExposeScope,
   abi.JitContext, abi.JitWrite, abi.JitLogFull, ir.heapKinds, ir.bufferKinds, ir.addressKinds, ir.newKinds, ir.JitResultWords
 
 when defined(geneJitStats): export codemem.liveCodeBlocks
@@ -28,23 +29,37 @@ const jitSupported* =
   ## Whether this build has a backend for its machine.
 
 type
+  JitCaptureGuard* = object
+    ## An immutable scalar captured by a specialized callback closure.
+    depth*, slot*: int
+    bits*: uint64
+
+  JitCallbackGuard* = object
+    ## Guard for a parameter or local specialized to a concrete callback proto.
+    slot*: int
+    protoId*: uint64
+    captures*: seq[JitCaptureGuard]
+
   JitCode* = ref object of JitSlot
     ## One compiled function, for one combination of parameter kinds.
     entry*: JitEntry
     memory: CodeBlock
     params*: seq[JitKind]    ## of a loop entry: every local, by slot
     start*: int              ## the loop header it enters at, or 0
+    resumeIp*: int           ## >= 0 for a loop-exit region; -1 returns from frame
     ranges*: seq[JitRange]   ## the ranges it takes over there
     variables*: seq[JitVariable]  ## of a region: its words from
                                   ## `JitResultWords` on
     ret*: JitKind
     deps*: seq[JitGuard]
+    callbacks*: seq[JitCallbackGuard]
     reads*: bool             ## compiled for the values some object held
     checksArgs*: bool        ## see `JitUnit`
     keys: seq[Value]         ## see `JitUnit`
     made*: seq[JitMade]      ## see `JitUnit`
     foreign*: seq[pointer]   ## root scopes of other modules it calls into, by
                              ## `ForeignScope`; good for its epoch
+    cbRoots*: seq[pointer]   ## module roots for specialized callbacks
     sends*: bool
     writes*: bool            ## needs a log of what it writes
     logRoom*: int            ## entries the last run that ran out needed
@@ -112,6 +127,9 @@ when jitSupported:
         code.deps.add JitGuard(chunk: lone(dep.chunk, dep.slot), depth: dep.depth,
                                 name: dep.name)
         continue
+      if dep.depth >= CallbackScopeBase:
+        # Guarded via `code.callbacks` against the live callback argument.
+        continue
       code.deps.add JitGuard(depth: dep.depth, slot: dep.slot,
         isFunction: dep.refers.kind == jrkFunction, up: dep.refers.up,
         bits: (if dep.refers.kind == jrkFunction: dep.refers.proto.ensureJitId
@@ -129,20 +147,23 @@ template attempt(body: untyped): JitOutcome =
 proc compileJit*(proto: FunctionProto, params: seq[JitKind],
                  resolve: JitResolver, isBuiltin: JitBuiltinCheck,
                  messages: JitMessages, fits: JitFits, names: JitNames, start = JitStart(),
-                 samples: seq[uint64] = @[]): JitOutcome =
+                 samples: seq[uint64] = @[],
+                 callbacks: seq[JitCallback] = @[]): JitOutcome =
   attempt:
-    assemble(buildUnit(proto, params, resolve, isBuiltin, messages, fits, names, start, samples),
+    assemble(buildUnit(proto, params, resolve, isBuiltin, messages, fits, names,
+                       start, samples, callbacks),
              JitCode(params: (if start.slots.len > 0: start.slots else: params),
-                     start: start.ip, ranges: start.ranges))
+                     start: start.ip, resumeIp: -1, ranges: start.ranges))
 
 proc compileJitRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
                        whole: bool, resolve: JitResolver,
                        isBuiltin: JitBuiltinCheck,
                        messages: JitMessages, fits: JitFits,
-                       names: JitNames): JitOutcome =
-  ## The instructions `first ..< stop` of `chunk`, a `$jit` body or, when
-  ## `whole`, all of `owner`'s.
+                       names: JitNames, loopExit = false): JitOutcome =
+  ## The instructions `first ..< stop` of `chunk`, a `$jit` body, a loop-exit
+  ## region, or, when `whole`, all of `owner`'s.
   attempt:
     assemble(buildRegion(chunk, first, stop, owner, whole, resolve, isBuiltin,
-                         messages, fits, names),
-             JitCode())
+                         messages, fits, names, loopExit = loopExit),
+             JitCode(start: (if loopExit: first else: 0),
+                     resumeIp: (if loopExit: stop else: -1)))

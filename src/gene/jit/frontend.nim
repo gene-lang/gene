@@ -82,6 +82,12 @@ type
     step*: int64
     inclusive*: bool
 
+  JitCallback* = object
+    ## A parameter or local specialized to a concrete callback FunctionProto.
+    slot*: int
+    proto*: FunctionProto
+    up*: int
+
   JitDep* = object
     depth*, slot*: int       ## a depth from `ForeignScope` on is in another
                              ## module: that many times it, less one, is which
@@ -134,7 +140,7 @@ type
     skNop, skConst, skLoad, skDefine, skRedefine, skSet, skPop, skBin, skNot
     skJump, skBrFalse, skAnd, skOr, skLoadOuter
     skCallStack              ## the callee is below its arguments
-    skCallOuter, skCallSelf
+    skCallOuter, skCallSelf, skCallLocal
     skRet, skCheck, skDeclare, skLoopEnter, skLoopExit
     skRangeFn                ## `$range`
     skMake                   ## type, fields named by `names` -> an instance
@@ -152,6 +158,9 @@ type
     skReject                 ## `why`, if control gets here
     skBail                   ## always bails to the interpreter (e.g. fail/panic)
     skForget                 ## slots a ..< a + b start a new block undefined
+    skBrNotKind              ## pop target; jump to `a` unless its kind is JitKind(`b`)
+    skBrNotListLen           ## pop target; jump to `a` unless List of len `b`
+    skSetField               ## pop value, pop local jkNew; update field `value` in place
 
   Op = object
     kind: OpKind
@@ -172,6 +181,7 @@ type
     proto: int               ## for jkFunc: index into `Builder.protos`
     range: JitRange          ## for jkRange
     shape: int               ## for `newKinds`: index into `Builder.shapes`
+    origin: int              ## slot + 1 when loaded directly from a local, else 0
     sample: uint64           ## for a heap kind, an object like it; for jkInt
                              ## and jkStr the constant it is, or 0; for
                              ## jkType the type
@@ -208,6 +218,8 @@ type
     retType: Value
     takesOver: bool          ## starts at a loop header
     isRegion: bool
+    mutatedSlots: uint64     ## local jkNew slots updated by skSetField
+    escapedSlots: uint64     ## local slots whose value was aliased or passed out
 
   Decoded = object
     ops: seq[Op]
@@ -252,6 +264,7 @@ type
 
 const
   ForeignScope* = 1 shl 16
+  CallbackScopeBase* = 1 shl 24
   MaxInstances = 64
   MaxShapeDepth = 3
   MaxShapeFields = 16
@@ -264,15 +277,18 @@ const
                  jkAssertFn, jkSqrtFn, jkFloorFn, jkCeilFn, jkTruncFn, jkAbsFn,
                  jkSignFn, jkMinFn, jkMaxFn, jkClampFn, jkToIntFn, jkToFloatFn,
                  jkBitAndFn, jkBitOrFn, jkBitXorFn, jkBitNotFn, jkBitShlFn,
-                 jkBitShrFn, jkBitSarFn, jkBitTestFn, jkBitSetFn, jkBitClearFn,
+                 jkBitShrFn, jkBitSarFn, jkBitRotlFn, jkBitRotrFn,
+                 jkBitPopcountFn, jkBitClzFn, jkBitCtzFn,
+                 jkBitTestFn, jkBitSetFn, jkBitClearFn,
+                 jkStrStartsWithFn, jkStrEndsWithFn,
                  jkSetFn, jkRange}
   unplacedKinds = opaqueKinds - {jkRange} + {jkMixed, jkNone}
     ## Operands that are in no register.
   passableOps = {opLoadName, opLoadNativeFast,
-    opCallName0, opCallName1, opCallNameN, opCallLocal0,
-    opCallLocal1, opCallLocalN, opCallSplice, opMakeList, opMakeListSplice,
+    opCallName0, opCallName1, opCallNameN,
+    opCallSplice, opMakeList, opMakeListSplice,
     opMakeMap, opMakeHashMap, opMakeNode, opMatchBind, opMatchBindReplace,
-    opApplySelector, opApplySelectorTop, opSetPath, opSetStaticPath,
+    opApplySelector, opApplySelectorTop, opSetPath,
     opResolveMessage, opSend, opPlaceSendReceiver, opNew, opForEach, opJumpIfAbsent}
     ## Instructions the JIT does not compile but that may lie on a path the
     ## compiled code never takes, such as before the loop it starts at or inside
@@ -384,6 +400,8 @@ proc mathFn(name: string): JitKind =
   of "absent?": jkAbsentFn
   of "assert": jkAssertFn
   of "str/byte_size": jkStrLenFn
+  of "str/starts_with?": jkStrStartsWithFn
+  of "str/ends_with?": jkStrEndsWithFn
   of "map_size": jkMapLenFn
   of "bit/and": jkBitAndFn
   of "bit/or": jkBitOrFn
@@ -392,6 +410,11 @@ proc mathFn(name: string): JitKind =
   of "bit/shl": jkBitShlFn
   of "bit/shr": jkBitShrFn
   of "bit/sar": jkBitSarFn
+  of "bit/rotl": jkBitRotlFn
+  of "bit/rotr": jkBitRotrFn
+  of "bit/popcount": jkBitPopcountFn
+  of "bit/leading_zeros": jkBitClzFn
+  of "bit/trailing_zeros": jkBitCtzFn
   of "bit/test?": jkBitTestFn
   of "bit/set": jkBitSetFn
   of "bit/clear": jkBitClearFn
@@ -474,22 +497,89 @@ proc loadAround(d: var Decoder, depth, slot: int, name: string): Op =
   else:
     Op(kind: skLoad, a: d.variable(depth, slot, name), why: name)
 
+proc listElemKindByte(annotation: Value): uint8 =
+  ## Expected `GeneList.itemsKind` byte for `(List T)` of a bare scalar `T`,
+  ## or 0 when `annotation` does not require a List item kind guard.
+  if annotation.kind != vkNode or annotation.props.len != 0 or
+      annotation.head.kind != vkSymbol or annotation.head.symVal != "List" or
+      annotation.body.len != 1 or annotation.body[0].kind != vkSymbol:
+    return 0
+  case annotation.body[0].symVal
+  of "Int", "Integer": uint8(ord(vkInt)) + 1
+  of "Float", "F64": uint8(ord(vkFloat)) + 1
+  of "Bool": uint8(ord(vkBool)) + 1
+  of "Str", "String": uint8(ord(vkString)) + 1
+  of "Sym", "Symbol": uint8(ord(vkSymbol)) + 1
+  of "Char": uint8(ord(vkChar)) + 1
+  of "Nil": uint8(ord(vkNil)) + 1
+  else: 0
+
+proc matchScalarType(pat: Value): tuple[ok: bool, bindName: string, kind: JitKind] =
+  ## `(name : T)` or `(_ : T)` where `T` is a bare scalar builtin type or `Any`.
+  if pat.kind != vkNode or pat.props.len != 0 or pat.head.kind != vkSymbol or
+      pat.body.len != 2 or pat.body[0].kind != vkSymbol or pat.body[0].symVal != ":" or
+      pat.body[1].kind != vkSymbol:
+    return
+  let wanted =
+    case pat.body[1].symVal
+    of "Any": jkNone
+    of "Int", "Integer": jkInt
+    of "Float", "F64": jkFloat
+    of "Bool": jkBool
+    of "Str", "String": jkStr
+    of "Sym", "Symbol": jkSym
+    of "Char": jkChar
+    of "Nil": jkNil
+    else: jkMixed
+  if wanted == jkMixed: return
+  (true, (if pat.head.symVal == "_": "" else: pat.head.symVal), wanted)
+
+proc isRestItem(pat: Value): bool =
+  if pat.kind == vkSymbol: pat.symVal.len > 3 and pat.symVal.endsWith("...")
+  elif pat.kind == vkNode and pat.head.kind == vkSymbol and pat.head.symVal == "...":
+    true
+  else: false
+
 proc isSimpleAtomPattern(pat: Value): bool =
-  ## A non-binding pattern that matches by equality (`1`, `"x"`, `%K`, `_`).
+  ## A non-binding pattern that matches by equality or scalar kind (`1`, `"x"`, `%K`, `_`, `(_ : Sym)`).
   case pat.kind
   of vkInt, vkFloat, vkBool, vkNil, vkString, vkChar:
     kindOf(pat) != jkMixed
   of vkSymbol:
     pat.symVal == "_"
   of vkNode:
-    pat.head.kind == vkSymbol and pat.head.symVal == "unquote" and
-      pat.props.len == 0 and pat.body.len == 1 and pat.body[0].kind == vkSymbol
+    if pat.head.kind == vkSymbol and pat.head.symVal == "unquote" and
+        pat.props.len == 0 and pat.body.len == 1 and pat.body[0].kind == vkSymbol:
+      return true
+    let st = matchScalarType(pat)
+    st.ok and st.bindName.len == 0
   else:
     false
+
+proc isSimpleListItemPattern(pat: Value, seen: var seq[string]): bool =
+  if pat.isRestItem: return false
+  if pat.isSimpleAtomPattern: return true
+  if pat.kind == vkSymbol:
+    if pat.symVal in seen: return false
+    seen.add pat.symVal
+    return true
+  let st = matchScalarType(pat)
+  if st.ok:
+    if st.bindName.len > 0:
+      if st.bindName in seen: return false
+      seen.add st.bindName
+    return true
+  false
 
 proc isSimpleMatchPattern(pat: Value): bool =
   if pat.isSimpleAtomPattern: return true
   if pat.kind == vkSymbol: return true
+  if matchScalarType(pat).ok: return true
+  if pat.kind == vkList:
+    var seen: seq[string]
+    for sub in pat.listItems:
+      if not isSimpleListItemPattern(sub, seen): return false
+    return true
   if pat.kind == vkNode and pat.head.kind == vkSymbol and pat.head.symVal == "|" and
       pat.props.len == 0 and pat.body.len >= 1:
     for sub in pat.body:
@@ -587,6 +677,17 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
         of opCallLocal0: 0
         of opCallLocal1: 1
         else: inst.depth))
+    if inst.op in {opCallLocal0, opCallLocal1, opCallLocalN}:
+      if inst.names.len != 0:
+        emitOp Op(kind: skReject, why: chunk.activity(i))
+      else:
+        emitOp Op(kind: skCallLocal, a: local(inst.intArg),
+                  argc: (case inst.op
+                         of opCallLocal0: 0
+                         of opCallLocal1: 1
+                         else: inst.depth),
+                  tail: inst.tail and not d.region, why: inst.name)
+      continue
     if inst.names.len == 0 and
         inst.op in {opLoadName, opCallName0, opCallName1, opCallNameN}:
       if inTry and inst.op == opLoadName:
@@ -635,6 +736,16 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       continue
     if inst.op in {opSend, opResolveMessage} and inst.intArg == 0:
       emitOp Op(kind: skSend, why: inst.name)
+      continue
+    if inst.op == opSetPath and inst.intArg == 1:
+      emitOp Op(kind: skSetField, a: 1)
+      continue
+    if inst.op == opSetStaticPath:
+      let keys = plainKeys(chunk, i)
+      if keys.len == 1 and keys[0].kind == vkString:
+        emitOp Op(kind: skSetField, a: 0, value: keys[0])
+      else:
+        emitOp Op(kind: skReject, why: chunk.activity(i))
       continue
     if inst.op in passableOps + {opGetPath, opMakeSelector}:
       emitOp Op(kind: skReject, why: chunk.activity(i))
@@ -768,24 +879,74 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
         var missJumps: seq[int]
         var hitJumps: seq[int]
         var bindName = ""
+        var listBinds: seq[tuple[idx: int, name: string]]
+        let st = matchScalarType(pat)
         if pat.kind == vkSymbol:
           irrefutable = true
           if pat.symVal != "_": bindName = pat.symVal
+        elif st.ok:
+          bindName = st.bindName
+          if st.kind == jkNone:
+            irrefutable = true
+          else:
+            emitOp Op(kind: skLoad, a: targetSlot)
+            missJumps.add d.done.ops.len
+            emitOp Op(kind: skBrNotKind, b: ord(st.kind))
+        elif pat.kind == vkList:
+          emitOp Op(kind: skLoad, a: targetSlot)
+          missJumps.add d.done.ops.len
+          emitOp Op(kind: skBrNotListLen, b: pat.listItems.len)
+          for idx, sub in pat.listItems:
+            let itemType = matchScalarType(sub)
+            if sub.kind == vkSymbol:
+              if sub.symVal != "_": listBinds.add (idx, sub.symVal)
+            elif itemType.ok:
+              if itemType.kind != jkNone:
+                emitOp Op(kind: skLoad, a: targetSlot)
+                emitOp Op(kind: skRead, keys: @[newInt(idx)])
+                missJumps.add d.done.ops.len
+                emitOp Op(kind: skBrNotKind, b: ord(itemType.kind))
+              if itemType.bindName.len > 0:
+                listBinds.add (idx, itemType.bindName)
+            else:
+              emitOp Op(kind: skLoad, a: targetSlot)
+              emitOp Op(kind: skRead, keys: @[newInt(idx)])
+              if sub.kind == vkNode:
+                emitUnquote(sub.body[0].symVal)
+              else:
+                emitOp Op(kind: skConst, value: sub)
+              emitOp Op(kind: skBin, bin: nfkEq)
+              missJumps.add d.done.ops.len
+              emitOp Op(kind: skBrFalse)
         elif pat.kind == vkNode and pat.head.kind == vkSymbol and pat.head.symVal == "|":
           for sIdx, sub in pat.body:
-            if sub.kind == vkSymbol and sub.symVal == "_":
+            let subType = matchScalarType(sub)
+            if (sub.kind == vkSymbol and sub.symVal == "_") or
+                (subType.ok and subType.kind == jkNone):
               irrefutable = true
               hitJumps.add d.done.ops.len
               emitOp Op(kind: skJump)
               break
-            emitAtomEq(sub)
-            if sIdx < pat.body.high:
-              emitOp Op(kind: skNot)
-              hitJumps.add d.done.ops.len
-              emitOp Op(kind: skBrFalse)
+            if subType.ok:
+              emitOp Op(kind: skLoad, a: targetSlot)
+              if sIdx < pat.body.high:
+                let missIdx = d.done.ops.len
+                emitOp Op(kind: skBrNotKind, b: ord(subType.kind))
+                hitJumps.add d.done.ops.len
+                emitOp Op(kind: skJump)
+                d.done.ops[missIdx].a = d.done.ops.len
+              else:
+                missJumps.add d.done.ops.len
+                emitOp Op(kind: skBrNotKind, b: ord(subType.kind))
             else:
-              missJumps.add d.done.ops.len
-              emitOp Op(kind: skBrFalse)
+              emitAtomEq(sub)
+              if sIdx < pat.body.high:
+                emitOp Op(kind: skNot)
+                hitJumps.add d.done.ops.len
+                emitOp Op(kind: skBrFalse)
+              else:
+                missJumps.add d.done.ops.len
+                emitOp Op(kind: skBrFalse)
         else:
           emitAtomEq(pat)
           missJumps.add d.done.ops.len
@@ -801,6 +962,13 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
           let slot = cl.body.localNames.find(bindName)
           if slot >= 0:
             emitOp Op(kind: skLoad, a: targetSlot)
+            emitOp Op(kind: skDefine, a: armBase + slot)
+            emitOp Op(kind: skPop)
+        for (idx, bname) in listBinds:
+          let slot = cl.body.localNames.find(bname)
+          if slot >= 0:
+            emitOp Op(kind: skLoad, a: targetSlot)
+            emitOp Op(kind: skRead, keys: @[newInt(idx)])
             emitOp Op(kind: skDefine, a: armBase + slot)
             emitOp Op(kind: skPop)
         d.decodeBlock(cl.body, frames & armBase, frameChunks & cl.body, loops,
@@ -878,13 +1046,21 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       else:
         outward(skLoadOuter, inst.depth, inst.intArg)
     of opCallParentLocal0, opCallParentLocal1:
-      if held(1): reject "calls a local function"
-      outward(skCallOuter, 1, inst.intArg,
-              ord(inst.op == opCallParentLocal1), inst.tail)
+      if held(1):
+        emitOp Op(kind: skCallLocal, a: frames[^2] + inst.intArg,
+                  argc: ord(inst.op == opCallParentLocal1),
+                  tail: inst.tail and not d.region, why: inst.name)
+      else:
+        outward(skCallOuter, 1, inst.intArg,
+                ord(inst.op == opCallParentLocal1), inst.tail)
     of opCallOuterLocal0, opCallOuterLocal1:
-      if held(inst.depth): reject "calls a local function"
-      outward(skCallOuter, inst.depth, inst.intArg,
-              ord(inst.op == opCallOuterLocal1), inst.tail)
+      if held(inst.depth):
+        emitOp Op(kind: skCallLocal, a: frames[^(1 + inst.depth)] + inst.intArg,
+                  argc: ord(inst.op == opCallOuterLocal1),
+                  tail: inst.tail and not d.region, why: inst.name)
+      else:
+        outward(skCallOuter, inst.depth, inst.intArg,
+                ord(inst.op == opCallOuterLocal1), inst.tail)
     of opCall0, opCall1, opCall2, opCall:
       if inst.names.len != 0 and inst.op == opCall and inst.intArg == 0:
         let site = chunk.callSites.getOrDefault(i, NIL)
@@ -967,6 +1143,50 @@ proc decodeBlock(d: var Decoder, chunk: Chunk, frames: seq[int],
       reject chunk.activity(i)
   d.at[blockId][ends] = d.done.ops.len
 
+proc chunkCanExposeScope(chunk: Chunk): bool =
+  ## Whether `chunk` or any nested child chunk (including skipped catch,
+  ## ensure, match, or loop bodies) can retain a live reference to the
+  ## activation's scope. Loop takeover must refuse such functions because
+  ## modified locals live in native registers rather than the call scope.
+  if chunk == nil: return false
+  for inst in chunk.instructions:
+    case inst.op
+    of opMakeFn:
+      let fnProto = chunk.functions[inst.intArg]
+      if fnProto == nil or fnProto.capturePlan == nil or
+          fnProto.capturePlan.activationLevels > 0:
+        return true
+    of opMakeEnv, opEval, opSyntaxCall, opSpawn, opTaskScope, opSupervisor,
+       opDefineRuntimeMacro, opInvokeRuntimeMacro, opExecuteRuntimeMacro,
+       opRuntimePipelineStage, opYield:
+      return true
+    else: discard
+  for sub in chunk.subchunks:
+    if sub.chunkCanExposeScope: return true
+  for fl in chunk.forLoops:
+    if fl != nil and fl.body.chunkCanExposeScope: return true
+  for mp in chunk.matches:
+    if mp == nil: continue
+    for cl in mp.clauses:
+      if cl.body.chunkCanExposeScope: return true
+    if mp.elseBody.chunkCanExposeScope: return true
+  for tp in chunk.tries:
+    if tp == nil: continue
+    if tp.body.chunkCanExposeScope: return true
+    for c in tp.catches:
+      if c.body.chunkCanExposeScope: return true
+    if tp.ensureBody.chunkCanExposeScope: return true
+  false
+
+proc protoCanExposeScope*(proto: FunctionProto): bool =
+  if proto == nil: return true
+  if proto.chunk.chunkCanExposeScope: return true
+  for pd in proto.paramDefaults:
+    if pd.defaultChunk.chunkCanExposeScope: return true
+  for np in proto.namedParams:
+    if np.defaultValue.defaultChunk.chunkCanExposeScope: return true
+  false
+
 proc collapseMustBail(ops: var seq[Op]) =
   ## Any instruction from which every path leads to `skBail` can bail at once,
   ## so a cold error branch (such as `(if bad (fail ...))`) does not stop the
@@ -986,10 +1206,11 @@ proc collapseMustBail(ops: var seq[Op]) =
         of skRet, skRegionEnd, skLoopEnter: false
         of skJump, skLoopExit:
           op.a >= 0 and op.a < n and mustBail[op.a]
-        of skBrFalse, skAnd, skOr, skPresent, skRangeNext:
+        of skBrFalse, skAnd, skOr, skPresent, skRangeNext,
+           skBrNotKind, skBrNotListLen:
           i + 1 < n and mustBail[i + 1] and
             op.a >= 0 and op.a < n and mustBail[op.a]
-        of skCallOuter, skCallSelf, skCallStack:
+        of skCallOuter, skCallSelf, skCallStack, skCallLocal:
           not op.tail and i + 1 < n and mustBail[i + 1]
         else:
           i + 1 < n and mustBail[i + 1]
@@ -1000,7 +1221,65 @@ proc collapseMustBail(ops: var seq[Op]) =
     if mustBail[i]:
       ops[i] = Op(kind: skBail, blockId: ops[i].blockId, ip: ops[i].ip)
 
-proc decode(proto: FunctionProto): Decoded =
+proc collapsePartialBail(ops: var seq[Op], entryOp: int, loopEntry = false) =
+  ## Convert cold unsupported branch arms (`skReject`) into `skBail` when
+  ## `entryOp` still has a non-bailing path to a return/region-end and no loop
+  ## body bails unconditionally on every iteration. Otherwise leave `skReject`
+  ## intact so diagnostics name the real reason.
+  let n = ops.len
+  if entryOp < 0 or entryOp >= n: return
+  var hasReject = false
+  for op in ops:
+    if op.kind == skReject:
+      hasReject = true
+      break
+  if not hasReject: return
+  var canFinish = newSeq[bool](n)
+  for i, op in ops:
+    if op.kind in {skRet, skRegionEnd} or
+        (op.kind in {skCallOuter, skCallSelf, skCallStack, skCallLocal} and
+         op.tail):
+      canFinish[i] = true
+  var changed = true
+  while changed:
+    changed = false
+    for i in countdown(n - 1, 0):
+      if canFinish[i]: continue
+      let op = ops[i]
+      if op.kind in {skBail, skReject}: continue
+      let reaches =
+        case op.kind
+        of skJump, skLoopExit:
+          op.a >= 0 and op.a < n and canFinish[op.a]
+        of skBrFalse, skAnd, skOr, skPresent, skRangeNext,
+           skBrNotKind, skBrNotListLen:
+          (i + 1 < n and canFinish[i + 1]) or
+            (op.a >= 0 and op.a < n and canFinish[op.a])
+        else:
+          i + 1 < n and canFinish[i + 1]
+      if reaches:
+        canFinish[i] = true
+        changed = true
+  if not canFinish[entryOp]: return
+  # Do not compile a loop whose body unconditionally bails on every iteration:
+  # entering that loop with count > 0 would always bail immediately.
+  template loopBodyBails(startIdx: int): bool =
+    block:
+      var k = startIdx
+      while k < n and ops[k].kind notin {skBrFalse, skRangeNext, skJump,
+                                         skRet, skRegionEnd, skLoopEnter}:
+        inc k
+      k < n and ops[k].kind in {skBrFalse, skRangeNext} and
+        k + 1 < n and not canFinish[k + 1]
+  if loopEntry and loopBodyBails(entryOp): return
+  for i, op in ops:
+    if op.kind == skLoopEnter and loopBodyBails(i + 1):
+      return
+  for i in 0 ..< n:
+    if not canFinish[i]:
+      ops[i] = Op(kind: skBail, blockId: ops[i].blockId, ip: ops[i].ip)
+
+proc decode(proto: FunctionProto, allowOptional = false): Decoded =
   if proto.chunk == nil: reject "no bytecode"
   if proto.interpretOnly:
     # Compiled code calls only what is compiled with it, so this keeps a caller
@@ -1011,7 +1290,8 @@ proc decode(proto: FunctionProto): Decoded =
     reject "not an ordinary function"
   if proto.typeParams.len != 0: reject "generic"
   if proto.restParam.len != 0 or proto.namedParams.len != 0 or
-      proto.namedRest.len != 0 or proto.requiredPositional != proto.params.len:
+      proto.namedRest.len != 0 or
+      (not allowOptional and proto.requiredPositional != proto.params.len):
     reject "optional, rest or named parameters"
   if proto.params.len > MaxParams: reject "too many parameters"
   if proto.localNames.len > MaxSlots: reject "too many locals"
@@ -1033,10 +1313,19 @@ proc decode(proto: FunctionProto): Decoded =
 
 proc decodeRegion(chunk: Chunk, first, stop: int, whole: FunctionProto,
                   peek: JitResolver,
-                  variables: var seq[JitVariable]): Decoded =
+                  variables: var seq[JitVariable],
+                  loopExit = false): Decoded =
   var d = Decoder(region: true, whole: whole != nil, peek: peek)
-  d.decodeBlock(chunk, @[0], @[chunk], @[], first, stop)
-  if stop < chunk.instructions.len and chunk.instructions[stop].op == opPop or
+  var enclosing: seq[LoopTarget]
+  if loopExit:
+    if first <= 0 or chunk.instructions[first - 1].op != opLoopEnter:
+      reject "not an inline loop"
+    enclosing.add (0, 0, stop, chunk.instructions[first - 1].depth)
+    d.loops = 1
+  d.decodeBlock(chunk, @[0], @[chunk], enclosing, first, stop)
+  if loopExit:
+    d.done.ops.add Op(kind: skConst, value: NIL, ip: int32(first))
+  elif stop < chunk.instructions.len and chunk.instructions[stop].op == opPop or
       whole != nil and whole.returnType.kind == vkSymbol and
         whole.returnType.symVal == "Nil":
     # A statement, or a `: Nil` function: nothing sees its value, which may differ from path to path.
@@ -1120,6 +1409,7 @@ proc depthOf(b: Builder, kind: StackKind): int =
 proc plain(kind: StackKind): StackKind =
   ## Without the constant it may be: what a variable or a field remembers.
   result = kind
+  result.origin = 0
   if kind.kind notin heapKinds + bufferKinds + {jkNodeOrNil}: result.sample = 0
 
 proc shapeFor(b: var Builder, wanted: Shape): int =
@@ -1195,6 +1485,9 @@ proc join(b: var Builder, a: var StackKind, x: StackKind): bool =
     return true
   const family = instanceKinds + {jkNil}
   if a.kind == x.kind and a.shape == x.shape:
+    if a.kind == jkFunc and a.proto != x.proto:
+      a = StackKind(kind: jkMixed)
+      return true
     if a.sample == 0 and x.plain.sample != 0:
       a.sample = x.sample
       return true
@@ -1291,19 +1584,21 @@ proc binaryKind(op: NativeFastKind, a, b: JitKind): JitKind =
     reject "an operator the JIT does not know"
   if jkFloat in {a, b}: jkFloat else: jkInt
 
-proc protoIndex(b: var Builder, proto: FunctionProto, up: int): int =
+proc protoIndex(b: var Builder, proto: FunctionProto, up: int,
+                allowOptional = false): int =
   for i, known in b.protos:
     if cast[pointer](known) == cast[pointer](proto) and b.ups[i] == up:
       return i
   b.protos.add proto
   b.ups.add up
-  b.decoded.add decode(proto)
+  b.decoded.add decode(proto, allowOptional = allowOptional)
   b.protos.high
 
 proc sameKinds(a, b: openArray[StackKind]): bool =
   if a.len != b.len: return false
   for i in 0 ..< a.len:
     if a[i].kind != b[i].kind or a[i].shape != b[i].shape: return false
+    if a[i].kind == jkFunc and a[i].proto != b[i].proto: return false
   true
 
 proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
@@ -1325,9 +1620,10 @@ proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
   var loops = 0
   for op in made.ops:
     if op.kind in {skJump, skBrFalse, skAnd, skOr, skLoopExit, skRangeNext,
-                   skPresent}:
+                   skPresent, skBrNotKind, skBrNotListLen}:
       made.isTarget[op.a] = true
-    if op.kind == skLoopEnter: inc loops
+    if op.kind in {skLoopEnter, skLoopExit}:
+      loops = max(loops, op.b + 1)
   made.loopDepth = newSeq[int](loops)
   var defined = 0'u64
   for i, slot in source.positionalSlots:
@@ -1345,6 +1641,7 @@ proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
     if annotation notin {jkNone, jkMixed} and params[i].kind != annotation:
       reject("an argument that does not match its annotation", false)
     made.slotKinds[slot] = params[i].plain
+    made.escapedSlots = made.escapedSlots or (1'u64 shl slot)
     defined = defined or (1'u64 shl slot)
   if start.slots.len > 0:
     made.takesOver = true
@@ -1353,6 +1650,7 @@ proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
     for slot, given in params:
       let kind = given.kind
       made.slotKinds[slot] = given.plain
+      made.escapedSlots = made.escapedSlots or (1'u64 shl slot)
       if kind != jkNone: defined = defined or (1'u64 shl slot)
     var stack: seq[StackKind]
     for i, r in start.ranges:
@@ -1378,6 +1676,7 @@ proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
   made.states[made.start].reached = true
   made.states[made.start].surely = defined
   made.states[made.start].maybe = defined
+  collapsePartialBail(made.ops, made.start)
   if source.hasReturnType:
     # `: Nil` discards the body's value.
     made.retDeclared =
@@ -1392,7 +1691,7 @@ proc instanceFor(b: var Builder, proto: int, params: seq[StackKind],
   b.changed = true
   b.instances.high
 
-proc addRegion(b: var Builder, decoded: Decoded) =
+proc addRegion(b: var Builder, decoded: Decoded, loopExit = false) =
   ## The region's own instance: its variables are the slots, on entry holding
   ## what they hold now.
   b.protos.add FunctionProto(name: "$jit")
@@ -1407,10 +1706,12 @@ proc addRegion(b: var Builder, decoded: Decoded) =
   var loops = 0
   for op in made.ops:
     if op.kind in {skJump, skBrFalse, skAnd, skOr, skLoopExit, skRangeNext,
-                   skPresent}:
+                   skPresent, skBrNotKind, skBrNotListLen}:
       made.isTarget[op.a] = true
-    if op.kind == skLoopEnter: inc loops
+    if op.kind in {skLoopEnter, skLoopExit}:
+      loops = max(loops, op.b + 1)
   made.loopDepth = newSeq[int](loops)
+  collapsePartialBail(made.ops, 0, loopEntry = loopExit)
   var defined = 0'u64
   for known in b.variables:
     made.slotKinds[known.home] = StackKind(kind: known.kind, sample: known.sample)
@@ -1461,6 +1762,8 @@ proc outerKind(b: var Builder, op: Op, up: int): StackKind =
 
 proc callKind(b: var Builder, proto: int, args: openArray[StackKind]): StackKind =
   let source = b.protos[proto]
+  if source.requiredPositional != source.params.len:
+    reject("calls a function with optional parameters", false)
   if args.len != source.params.len:
     reject("a call with the wrong number of arguments", false)
   var kinds: seq[StackKind]
@@ -1645,6 +1948,10 @@ proc inferOnce(b: var Builder, index: int) =
                 old.stack[i].sample != st.stack[i].sample:
               old.stack[i].sample = 0
               changed = true
+            if old.stack[i].origin != 0 and
+                old.stack[i].origin != st.stack[i].origin:
+              old.stack[i].origin = 0
+              changed = true
         let surely = old.surely and st.surely
         let maybe = old.maybe or st.maybe
         let typed = old.typed and st.typed
@@ -1686,6 +1993,8 @@ proc inferOnce(b: var Builder, index: int) =
         st.stack.add kind
     template stores(slot: int, value: StackKind) =
       ## Assign to a slot, minding the type it was declared with.
+      if fn.slotKinds[slot].kind == jkFunc:
+        reject("assigns a callback variable", false)
       let declared = fn.declared[slot]
       if declared == jkMixed:
         if not b.fits(fn.declaredTypes[slot], b.ups[fn.proto], NIL, value):
@@ -1696,6 +2005,9 @@ proc inferOnce(b: var Builder, index: int) =
       if b.join(joined, value):
         b.changed = true
         fn.slotKinds[slot] = joined
+    template markEscaped(k: StackKind) =
+      if k.origin > 0:
+        fn.escapedSlots = fn.escapedSlots or (1'u64 shl (k.origin - 1))
     case op.kind
     of skNop: discard
     of skReject: reject op.why
@@ -1720,7 +2032,9 @@ proc inferOnce(b: var Builder, index: int) =
             reject("reads " & spoken(known.name) & ", which is " & known.what,
                    false)
         reject("reads a variable that holds values of more than one kind", false)
-      st.stack.add fn.slotKinds[op.a]
+      var loaded = fn.slotKinds[op.a]
+      loaded.origin = op.a + 1
+      st.stack.add loaded
     of skDefine, skRedefine, skSet:
       if op.kind == skDefine and (st.maybe and bit) != 0:
         reject "a local that may be defined twice"
@@ -1729,6 +2043,9 @@ proc inferOnce(b: var Builder, index: int) =
       if st.stack.len == 0: reject "an operand stack underflow"
       if st.stack[^1].kind in opaqueKinds:
         reject("a variable that holds a function", false)
+      if st.stack[^1].origin > 0 and st.stack[^1].origin - 1 != op.a:
+        markEscaped(st.stack[^1])
+        fn.escapedSlots = fn.escapedSlots or bit
       stores(op.a, st.stack[^1])
       st.surely = st.surely or bit
       st.maybe = st.maybe or bit
@@ -1747,6 +2064,77 @@ proc inferOnce(b: var Builder, index: int) =
       let truth = truthOf(pop().kind)
       if truth in {tkTested, tkFalse}: flow(op.a, st)
       falls = truth in {tkTested, tkTrue}
+    of skBrNotKind:
+      let target = pop()
+      let wanted = JitKind(op.b)
+      if target.kind == jkNone: falls = false
+      elif target.kind == jkMixed or target.kind in opaqueKinds:
+        reject("matches a value the JIT does not hold", false)
+      elif wanted == jkNone:
+        discard                                # Any always matches
+      elif wanted == jkNil:
+        if target.kind == jkNil: discard
+        elif target.kind in {jkNodeOrNil, jkNewOrNil}:
+          flow(op.a, st)
+        else:
+          flow(op.a, st)
+          falls = false
+      elif target.kind == wanted:
+        discard
+      else:
+        flow(op.a, st)
+        falls = false
+    of skBrNotListLen:
+      let target = pop()
+      if target.kind == jkNone: falls = false
+      elif target.kind in instanceKinds:
+        reject("matches a List pattern against an instance", false)
+      elif target.kind == jkList:
+        b.reads = true
+        flow(op.a, st)
+      elif target.kind == jkMixed or target.kind in opaqueKinds:
+        reject("matches a value the JIT does not hold", false)
+      else:
+        flow(op.a, st)
+        falls = false
+    of skSetField:
+      let val = pop()
+      let rawKey = if op.a == 1: pop() else: keyKind(op.value)
+      let target = pop()
+      if target.kind == jkNone or val.kind == jkNone or rawKey.kind == jkNone:
+        falls = false
+      else:
+        if rawKey.kind != jkStr or rawKey.sample == 0 or
+            target.kind != jkNew or target.origin <= 0 or
+            b.shapes[target.shape].copied:
+          let escaped = target.origin <= 0 or
+            (fn.escapedSlots and (1'u64 shl (target.origin - 1))) != 0
+          reject("changes a field or an item", escaped)
+        let key = b.asName(rawKey)
+        let shape = b.shapes[target.shape]
+        var fieldIdx = -1
+        for kIdx, kVal in shape.keys:
+          if kVal.bits == key.sample:
+            fieldIdx = kIdx
+            break
+        if fieldIdx < 0:
+          reject("changes a field an instance does not have", false)
+        var typeField: TypeField
+        var foundField = false
+        for f in shape.typ.borrowedTypeFields:
+          if f.nameKey.bits == key.sample:
+            typeField = f
+            foundField = true
+            break
+        if not foundField:
+          reject("changes a field an instance does not have", false)
+        if val.kind notin {jkInt, jkFloat, jkBool, jkNil, jkStr, jkSym, jkChar} or
+            val.kind != shape.fields[fieldIdx].kind:
+          reject("changes a field to another kind", false)
+        if not b.fits(typeField.typeExpr, b.ups[fn.proto], shape.typ, val):
+          reject("changes a field whose type the JIT cannot check", false)
+        fn.mutatedSlots = fn.mutatedSlots or (1'u64 shl (target.origin - 1))
+        st.stack.add val.plain
     of skAnd, skOr:
       let truth = truthOf(top().kind)
       let keeps = if op.kind == skAnd: tkFalse else: tkTrue
@@ -1777,7 +2165,10 @@ proc inferOnce(b: var Builder, index: int) =
         if current.kind == jkNone: falls = false
         else: st.stack.add current
     of skSend:
-      let receiver = pop().notNil
+      let rawReceiver = pop()
+      if rawReceiver.origin > 0:
+        fn.escapedSlots = fn.escapedSlots or (1'u64 shl (rawReceiver.origin - 1))
+      let receiver = rawReceiver.notNil
       case receiver.kind
       of jkNone: falls = false
       of jkNode, jkNew:
@@ -1807,6 +2198,8 @@ proc inferOnce(b: var Builder, index: int) =
       of jkStr:
         if op.why == "byte_size": push jkStrLenFn
         elif op.why == "empty?": push jkEmptyFn
+        elif op.why == "starts_with?": push jkStrStartsWithFn
+        elif op.why == "ends_with?": push jkStrEndsWithFn
         else: reject("sends ." & op.why & " to " & inWords(receiver.kind), false)
         st.stack.add receiver
       of bufferKinds:
@@ -1861,7 +2254,7 @@ proc inferOnce(b: var Builder, index: int) =
       b.handBack(index, st)
       falls = false
     of skLoadOuter: st.stack.add b.outerKind(op, b.ups[fn.proto])
-    of skCallOuter, skCallSelf, skCallStack:
+    of skCallOuter, skCallSelf, skCallStack, skCallLocal:
       if st.stack.len < op.argc: reject "an operand stack underflow"
       let first = st.stack.len - op.argc
       let args = st.stack[first .. ^1]
@@ -1872,6 +2265,10 @@ proc inferOnce(b: var Builder, index: int) =
           if fn.isRegion: StackKind(kind: jkFunc, proto: b.protoIndex(b.owner, 1))
           else: StackKind(kind: jkFunc, proto: fn.proto)
         of skCallOuter: b.outerKind(op, b.ups[fn.proto])
+        of skCallLocal:
+          if (st.surely and (1'u64 shl op.a)) == 0:
+            reject "a local that may be undefined"
+          fn.slotKinds[op.a]
         else: pop()
       if callee.kind == jkSizeFn:
         if args.len != 1: reject "calls $size with more than one argument"
@@ -1970,8 +2367,16 @@ proc inferOnce(b: var Builder, index: int) =
           reject("calls $math/clamp with mixed or non-numeric kinds", false)
         flow(i + 1, st)
         continue
-      if callee.kind == jkBitNotFn:
-        if args.len != 1: reject "calls $bit/not with other than one argument"
+      if callee.kind in {jkStrStartsWithFn, jkStrEndsWithFn}:
+        if args.len != 2: reject "calls a Str prefix/suffix test with other than two arguments"
+        if args[0].kind == jkNone or args[1].kind == jkNone: continue
+        if args[0].kind != jkStr or args[1].kind != jkStr:
+          reject("calls a Str predicate on a non-Str", false)
+        push jkBool
+        flow(i + 1, st)
+        continue
+      if callee.kind in {jkBitNotFn, jkBitPopcountFn, jkBitClzFn, jkBitCtzFn}:
+        if args.len != 1: reject "calls a unary bit operation with other than one argument"
         if args[0].kind == jkNone: continue
         if args[0].kind != jkInt:
           reject("bitwise operation on " & inWords(args[0].kind), false)
@@ -1988,8 +2393,8 @@ proc inferOnce(b: var Builder, index: int) =
         push jkInt
         flow(i + 1, st)
         continue
-      if callee.kind in {jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitTestFn,
-                         jkBitSetFn, jkBitClearFn}:
+      if callee.kind in {jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitRotlFn,
+                         jkBitRotrFn, jkBitTestFn, jkBitSetFn, jkBitClearFn}:
         if args.len != 2: reject "calls a bit operation with other than two arguments"
         if args[0].kind == jkNone or args[1].kind == jkNone: continue
         if args[0].kind != jkInt or args[1].kind != jkInt:
@@ -2017,6 +2422,9 @@ proc inferOnce(b: var Builder, index: int) =
           "needs the interpreter's form of the loop"
       if callee.kind != jkFunc:
         reject("a call to something that is not a known function", false)
+      for arg in args:
+        if arg.origin > 0:
+          fn.escapedSlots = fn.escapedSlots or (1'u64 shl (arg.origin - 1))
       let kind = b.callKind(callee.proto, args)
       called kind
     of skMake:
@@ -2024,6 +2432,9 @@ proc inferOnce(b: var Builder, index: int) =
       if st.stack.len <= count: reject "an operand stack underflow"
       let given = st.stack[^count .. ^1]
       st.stack.setLen st.stack.len - count
+      for val in given:
+        if val.origin > 0:
+          fn.escapedSlots = fn.escapedSlots or (1'u64 shl (val.origin - 1))
       let callee = pop()
       if callee.kind != jkType: reject("a call with named arguments", false)
       let typ = ownedValueFromBits(callee.sample)
@@ -2118,6 +2529,7 @@ type
     range: JitRange          ## for jkRange, whose `opnd` is the stop
     opnd: Opnd
     shape: int               ## for `newKinds`, whose registers are `parts`
+    origin: int              ## slot + 1 when loaded directly from a local, else 0
     parts: seq[Opnd]
 
   Translator = object
@@ -2380,9 +2792,17 @@ proc differs(t: Translator, wanted: openArray[StackKind]): bool =
     if t.stack[at].kind notin opaqueKinds and not t.stack[at].isKind(wanted[at]):
       return true
 
-proc checkHead(t: var Translator, b: var Builder, entry: Operand, kind: StackKind) =
-  ## Bail unless an instance or Buffer someone else owns has the type that
-  ## `fits` looked at, that of `kind`'s sample.
+proc checkHead(t: var Translator, b: var Builder, entry: Operand,
+               kind: StackKind, annotation: Value = NIL) =
+  ## Bail unless an instance, Buffer, or typed List someone else owns has the
+  ## type that `fits` looked at.
+  if entry.kind == jkList:
+    let elemByte = listElemKindByte(annotation)
+    if elemByte != 0:
+      b.reads = true
+      t.emit IrInst(op: irCheckListKind, dst: -1, a: entry.opnd,
+                    key: uint64(elemByte))
+    return
   if entry.kind in bufferKinds:
     let head = b.headOf(kind)
     if head.kind != vkNil:
@@ -2690,7 +3110,8 @@ proc translate(b: var Builder, index: int): IrFunction =
     t.settleFor(b, stateAt(goal))
     t.emit IrInst(op: irJmp, target: t.labels[goal])
   template assign(slot: int, value: StackKind) =
-    if fn.declared[slot] == jkMixed: t.checkHead(b, t.stack[^1], value)
+    if fn.declared[slot] == jkMixed:
+      t.checkHead(b, t.stack[^1], value, fn.declaredTypes[slot])
     if fn.slotKinds[slot].kind != jkMixed: t.store(b, slot, fn.slotKinds[slot])
   template giveBack(value: Operand) =
     ## Return `value`, or the nil of a function that gives nothing.
@@ -2707,7 +3128,7 @@ proc translate(b: var Builder, index: int): IrFunction =
         readInput(known.home, known.kind, JitResultWords + i)
   if fn.takesOver:
     for slot, kind in fn.params:           # the locals, by slot
-      if kind.kind notin {jkNone, jkMixed}: readInput(slot, kind.kind, slot)
+      if kind.kind notin {jkNone, jkMixed, jkFunc}: readInput(slot, kind.kind, slot)
     # The ranges follow the locals: a stop and a next value for each.
     for at in 0 ..< fn.states[fn.start].stack.len:
       t.emit IrInst(op: irInput, dst: t.temp(at, rcInt), a: imm(fn.params.len + at))
@@ -2734,7 +3155,7 @@ proc translate(b: var Builder, index: int): IrFunction =
     of skNop, skLoopEnter, skDeclare, skForget: discard
     of skCheck:
       if annotationKind(op.value) == jkMixed:
-        t.checkHead(b, t.stack[^1], stateAt(i)[^1])
+        t.checkHead(b, t.stack[^1], stateAt(i)[^1], op.value)
     of skConst:
       case kindOf(op.value)
       # The chunk this constant is in lives as long as its code.
@@ -2747,9 +3168,10 @@ proc translate(b: var Builder, index: int): IrFunction =
     of skLoad:
       let kind = fn.slotKinds[op.a]
       if kind.kind == jkNone: reject("a local of no known kind", false)
-      var made = Operand(kind: kind.kind, shape: kind.shape)
+      var made = Operand(kind: kind.kind, shape: kind.shape, origin: op.a + 1)
       if kind.kind in newKinds:
         for one in t.locals[op.a]: made.parts.add reg(one)
+      elif kind.kind == jkFunc: made.proto = kind.proto
       else: made.opnd = reg(t.locals[op.a][0])
       t.stack.add made
     of skDefine, skRedefine, skSet: assign(op.a, stateAt(i)[^1])
@@ -2773,6 +3195,67 @@ proc translate(b: var Builder, index: int): IrFunction =
         live = false
       of tkTrue: discard t.stack.pop
       else: t.branchFalse(b, t.labels[op.a], stateAt(op.a))
+    of skBrNotKind:
+      let entry = t.stack.pop
+      let wanted = JitKind(op.b)
+      if wanted == jkNone:
+        discard
+      elif wanted == jkNil:
+        if entry.kind == jkNil: discard
+        elif entry.kind in {jkNodeOrNil, jkNewOrNil}:
+          t.pushResult(jkBool, IrInst(op: irCmp, cond: cEq, a: entry.tested,
+                                      b: imm(0)))
+          t.branchFalse(b, t.labels[op.a], stateAt(op.a))
+        else:
+          jumpTo op.a
+          live = false
+      elif entry.kind == wanted:
+        discard
+      else:
+        jumpTo op.a
+        live = false
+    of skBrNotListLen:
+      let entry = t.stack.pop
+      if entry.kind == jkList:
+        let lenReg = t.newReg(rcInt)
+        t.emit IrInst(op: irSize, dst: lenReg, a: entry.opnd)
+        t.pushResult(jkBool, IrInst(op: irCmp, cond: cEq, a: reg(lenReg),
+                                    b: imm(op.b)))
+        t.branchFalse(b, t.labels[op.a], stateAt(op.a))
+      else:
+        jumpTo op.a
+        live = false
+    of skSetField:
+      let val = t.stack.pop
+      let rawKey = if op.a == 1:
+        discard t.stack.pop
+        stateAt(i)[^2]
+      else:
+        keyKind(op.value)
+      let target = t.stack.pop
+      let targetOrigin = if op.a == 1: stateAt(i)[^3].origin
+                         else: stateAt(i)[^2].origin
+      let key = b.asName(rawKey)
+      let shape = b.shapes[target.shape]
+      var fieldIdx = 0
+      for kIdx, kVal in shape.keys:
+        if kVal.bits == key.sample:
+          fieldIdx = kIdx
+          break
+      var partOffset = 0
+      for kIdx in 0 ..< fieldIdx:
+        partOffset += b.fieldCount(shape.fields[kIdx])
+      if shape.fields[fieldIdx].kind != jkNil:
+        let fieldReg = t.locals[targetOrigin - 1][partOffset]
+        for at in 0 ..< t.stack.len:
+          for one in t.stack[at].opnd & t.stack[at].parts:
+            if one.kind == okReg and one.reg == fieldReg:
+              t.settle at
+              break
+        t.emit IrInst(op: irMov, dst: fieldReg, a: val.opnd)
+        t.push(val.kind, reg(fieldReg))
+      else:
+        t.push(jkNil, imm(0))
     of skAnd, skOr:
       let truth = truthOf(t.stack[^1].kind)
       let keeps = if op.kind == skAnd: tkFalse else: tkTrue
@@ -2806,7 +3289,7 @@ proc translate(b: var Builder, index: int): IrFunction =
         of jkNil: t.push(jkNil, imm(0))
         # The guard on the slot also says that the object is still alive.
         else: t.push(kindOf(found.value), imm(cast[int64](found.value.bits)))
-    of skCallOuter, skCallSelf, skCallStack:
+    of skCallOuter, skCallSelf, skCallStack, skCallLocal:
       let first = t.stack.len - op.argc
       let math = case op.kind
         of skCallStack: t.stack[first - 1].kind
@@ -2986,10 +3469,23 @@ proc translate(b: var Builder, index: int): IrFunction =
         t.emit IrInst(op: irLabel, dst: -1, target: done)
         t.push(x.kind, reg(dst))
         continue
-      if math == jkBitNotFn:
+      if math in {jkStrStartsWithFn, jkStrEndsWithFn}:
+        let needle = t.stack.pop
+        let hay = t.stack.pop
+        if op.kind == skCallStack: discard t.stack.pop
+        t.pushResult(jkBool, IrInst(op: irStrAffix,
+          cond: (if math == jkStrStartsWithFn: cEq else: cNe),
+          a: hay.opnd, b: needle.opnd))
+        continue
+      if math in {jkBitNotFn, jkBitPopcountFn, jkBitClzFn, jkBitCtzFn}:
         let v = t.stack.pop
         if op.kind == skCallStack: discard t.stack.pop
-        t.pushResult(jkInt, IrInst(op: irBitNot, a: v.opnd))
+        let code = case math
+          of jkBitNotFn: irBitNot
+          of jkBitPopcountFn: irBitPopcnt
+          of jkBitClzFn: irBitClz
+          else: irBitCtz
+        t.pushResult(jkInt, IrInst(op: code, a: v.opnd))
         continue
       if math in {jkBitAndFn, jkBitOrFn, jkBitXorFn}:
         var vals: seq[Opnd]
@@ -3012,14 +3508,16 @@ proc translate(b: var Builder, index: int): IrFunction =
             acc = reg(into)
           t.push(jkInt, acc)
         continue
-      if math in {jkBitShlFn, jkBitShrFn, jkBitSarFn}:
+      if math in {jkBitShlFn, jkBitShrFn, jkBitSarFn, jkBitRotlFn, jkBitRotrFn}:
         let n = t.stack.pop
         let v = t.stack.pop
         if op.kind == skCallStack: discard t.stack.pop
         let code = case math
           of jkBitShlFn: irBitShl
           of jkBitShrFn: irBitShr
-          else: irBitSar
+          of jkBitSarFn: irBitSar
+          of jkBitRotlFn: irBitRotl
+          else: irBitRotr
         t.pushResult(jkInt, IrInst(op: code, a: v.opnd, b: n.opnd))
         continue
       if math in {jkBitTestFn, jkBitSetFn, jkBitClearFn}:
@@ -3070,6 +3568,7 @@ proc translate(b: var Builder, index: int): IrFunction =
         of skCallSelf:
           if fn.isRegion: b.protoIndex(b.owner, 1) else: fn.proto
         of skCallOuter: b.outerKind(op, b.ups[fn.proto]).proto
+        of skCallLocal: fn.slotKinds[op.a].proto
         else: t.stack.pop.proto
       let callee = b.instanceFor(proto, kinds)
       let kind = b.instances[callee].ret
@@ -3077,11 +3576,11 @@ proc translate(b: var Builder, index: int): IrFunction =
       for at, arg in given:
         if target.hasParamTypes and at < target.paramTypes.len and
             annotationKind(target.paramTypes[at]) == jkMixed:
-          t.checkHead(b, arg, kinds[at])
+          t.checkHead(b, arg, kinds[at], target.paramTypes[at])
         # A nil is passed, though it takes no register within an instance.
         if arg.kind in newKinds: args.add arg.parts else: args.add arg.opnd
       let checked = fn.retDeclared == jkMixed and
-        kind.kind in {jkNode, jkNodeOrNil} + bufferKinds
+        kind.kind in {jkNode, jkNodeOrNil, jkList} + bufferKinds
       if op.tail and kind.kind == fn.ret.kind and kind.shape == fn.ret.shape and
           not checked:
         t.emit IrInst(op: irTailCall, dst: -1, callee: int32(callee), args: args)
@@ -3102,7 +3601,7 @@ proc translate(b: var Builder, index: int): IrFunction =
                                          args: args))
         if op.tail:                       # its result is not yet this one's
           let value = t.stack.pop
-          if checked: t.checkHead(b, value, kind)
+          if checked: t.checkHead(b, value, kind, fn.retType)
           giveBack value
           live = false
     of skRead, skSelect:
@@ -3135,6 +3634,8 @@ proc translate(b: var Builder, index: int): IrFunction =
         let fnKind =
           if known.kind == jkMap and op.why in ["size", "map_size"]: jkMapLenFn
           elif known.kind == jkStr and op.why == "byte_size": jkStrLenFn
+          elif known.kind == jkStr and op.why == "starts_with?": jkStrStartsWithFn
+          elif known.kind == jkStr and op.why == "ends_with?": jkStrEndsWithFn
           elif op.why in ["empty?", "map_empty?"]: jkEmptyFn
           else:
             case op.why
@@ -3181,7 +3682,7 @@ proc translate(b: var Builder, index: int): IrFunction =
         if at < 0: continue
         wanted.keys.add field.nameKey
         wanted.fields.add known[first + at].plain
-        t.checkHead(b, t.stack[first + at], known[first + at])
+        t.checkHead(b, t.stack[first + at], known[first + at], field.typeExpr)
         made.parts.add t.stack[first + at].held
       made.shape = b.shapeFor(wanted)
       t.stack.setLen first - 1
@@ -3232,7 +3733,7 @@ proc translate(b: var Builder, index: int): IrFunction =
       t.pushResult(jkInt, IrInst(op: irAdd, a: current.opnd, b: imm(over.step)))
     of skRet:
       let value = t.stack.pop
-      if fn.retDeclared == jkMixed: t.checkHead(b, value, stateAt(i)[^1])
+      if fn.retDeclared == jkMixed: t.checkHead(b, value, stateAt(i)[^1], fn.retType)
       giveBack value
       live = false
     of skLoopExit:
@@ -3284,6 +3785,8 @@ proc finish(b: var Builder): JitUnit =
       inc i
   atChunk = nil
   for fn in b.instances:
+    if (fn.mutatedSlots and fn.escapedSlots) != 0:
+      reject "changes a field of an instance that may have another name"
     if fn.ret.kind == jkNone:
       let alwaysBails = fn.ops.len > 0 and fn.ops[0].kind == skBail
       reject((if b.reads and not alwaysBails:
@@ -3308,7 +3811,8 @@ proc finish(b: var Builder): JitUnit =
 proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
                 resolve: JitResolver, isBuiltin: JitBuiltinCheck,
                 messages: JitMessages, fits: JitFits, names: JitNames, start = JitStart(),
-                samples: seq[uint64] = @[]): JitUnit =
+                samples: seq[uint64] = @[],
+                callbacks: seq[JitCallback] = @[]): JitUnit =
   ## `proto`, and every function it reaches, for arguments of these kinds; the
   ## first function is the entry. With `start.slots`, that entry is the loop
   ## header `start.ip` and `params` is ignored. Raises `JitReject`.
@@ -3320,16 +3824,33 @@ proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
     for i, kind in kinds:
       result.add StackKind(kind: kind, sample: (
         if i < samples.len and kind in heapKinds + bufferKinds: samples[i] else: 0))
+  proc attachCallbacks(kinds: var seq[StackKind]) =
+    for cb in callbacks:
+      if cb.slot >= 0 and cb.slot < kinds.len and kinds[cb.slot].kind == jkFunc:
+        kinds[cb.slot] = StackKind(kind: jkFunc,
+                                   proto: b.protoIndex(cb.proto, cb.up))
   if start.slots.len > 0:
+    if proto.protoCanExposeScope:
+      reject "may expose its activation to a closure"
     if start.slots.len != proto.localNames.len: reject "locals out of step"
-    discard b.instanceFor(b.protoIndex(proto, 0),
-                          sampled(start.slots, start.samples), start)
+    var slotKinds = sampled(start.slots, start.samples)
+    attachCallbacks(slotKinds)
+    discard b.instanceFor(b.protoIndex(proto, 0, allowOptional = true),
+                          slotKinds, start)
   else:
-    for kind in params:
-      if kind in {jkNone, jkMixed, jkFunc}:
+    for i, kind in params:
+      if kind == jkFunc:
+        var hasCb = false
+        for cb in callbacks:
+          if cb.slot == i:
+            hasCb = true
+            break
+        if not hasCb: reject("an argument that is not a scalar", false)
+      elif kind in {jkNone, jkMixed}:
         reject("an argument that is not a scalar", false)
-    discard b.instanceFor(b.protoIndex(proto, 0), sampled(params, samples),
-                          entry = true)
+    var paramKinds = sampled(params, samples)
+    attachCallbacks(paramKinds)
+    discard b.instanceFor(b.protoIndex(proto, 0), paramKinds, entry = true)
   result = b.finish()
   if result.functions[0].ret in newKinds:
     discard b.handedBack(b.instances[0].ret.shape, result.made,
@@ -3341,17 +3862,21 @@ proc buildUnit*(proto: FunctionProto, params: seq[JitKind],
 proc buildRegion*(chunk: Chunk, first, stop: int, owner: FunctionProto,
                   whole: bool, resolve: JitResolver,
                   isBuiltin: JitBuiltinCheck, messages: JitMessages,
-                  fits: JitFits, names: JitNames): JitUnit =
-  ## The instructions `first ..< stop` of `chunk`, which leave one value, and
-  ## every function they reach. `owner` is the function `chunk` is the body of,
-  ## if it is one, and `whole` says that the instructions are all of it. Raises `JitReject`.
+                  fits: JitFits, names: JitNames,
+                  loopExit = false): JitUnit =
+  ## The instructions `first ..< stop` of `chunk`, which leave one value (or
+  ## none when `loopExit`), and every function they reach. `owner` is the
+  ## function `chunk` is the body of, if it is one, and `whole` says that the
+  ## instructions are all of it. Raises `JitReject`.
   atChunk = nil
   defer: atChunk = nil
+  if loopExit and owner != nil and owner.protoCanExposeScope:
+    reject "may expose its activation to a closure"
   var b = Builder(resolve: resolve, isBuiltin: isBuiltin, messages: messages,
                   fitsType: fits, slotNamed: names, owner: owner, whole: whole)
   let decoded = decodeRegion(chunk, first, stop, (if whole: owner else: nil),
-                             resolve, b.variables)
-  b.addRegion(decoded)
+                             resolve, b.variables, loopExit = loopExit)
+  b.addRegion(decoded, loopExit = loopExit)
   result = b.finish()
   if result.functions[0].ret in newKinds:
     discard b.handedBack(b.instances[0].ret.shape, result.made, scalars = false)

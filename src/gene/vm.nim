@@ -19943,6 +19943,17 @@ var jitHotWork* = 500'i32
 when defined(geneJitStats):
   var jitEntries*: int
     ## Runs of compiled code that did not give up, for tests of its coverage.
+  var jitCallEntries*: int
+  var jitLoopEntries*: int
+  var jitLoopExitEntries*: int
+  var jitRegionEntries*: int
+  var jitBailouts*: int
+  var jitGuardMisses*: int
+  var jitLogRetries*: int
+  var jitDropped*: int
+  var jitCompiles*: int
+  var jitCompileBytes*: int
+  var jitCompileUs*: int64
 
 var jitStackLimit {.threadvar.}: pointer
 
@@ -19978,15 +19989,74 @@ proc currentJitStackLimit(): pointer =
 
 proc jitRefsPending(scope: Scope): bool {.inline.}
 
-type JitForeign = ref object
-  ## Root scopes of the other modules one compile has met.
-  scopes: seq[pointer]
+type
+  JitCbForeign = object
+    slot: int
+    proto: FunctionProto
+    scope: pointer
+    moduleRoot: pointer
+    captures: seq[JitCaptureGuard]
 
-proc jitBase(scope: Scope, depth: int, foreign: openArray[pointer]): Scope {.inline.} =
-  ## Where `depth` starts: `scope`, or for one from `ForeignScope` on another
-  ## module's root.
-  if depth < ForeignScope: scope
-  else: cast[Scope](foreign[depth div ForeignScope - 1])
+  JitForeign = ref object
+    ## Root scopes of the other modules one compile has met, plus specialized
+    ## callbacks and any immutable scalar captures read from them.
+    scopes: seq[pointer]
+    callbacks: seq[JitCbForeign]
+
+proc jitStaticRoot(scope: Scope): Scope {.inline.} =
+  var cur {.cursor.} = scope
+  while cur != nil and not cur.moduleRoot and cur.parent != nil:
+    cur = cur.parent
+  cur
+
+proc jitBase(scope: Scope, depth: int, foreign: openArray[pointer],
+             cbRoots: openArray[pointer] = []): Scope {.inline.} =
+  ## Where `depth` starts: `scope`, a foreign module's root (`ForeignScope`),
+  ## or a specialized callback's static root (`CallbackScopeBase`).
+  if depth >= CallbackScopeBase:
+    let idx = (depth - CallbackScopeBase) div ForeignScope
+    if idx >= 0 and idx < cbRoots.len: cast[Scope](cbRoots[idx]) else: nil
+  elif depth >= ForeignScope:
+    cast[Scope](foreign[depth div ForeignScope - 1])
+  else: scope
+
+proc jitBaseForeign(scope: Scope, depth: int, foreign: JitForeign): Scope {.inline.} =
+  if depth >= CallbackScopeBase:
+    let idx = (depth - CallbackScopeBase) div ForeignScope
+    if idx >= 0 and idx < foreign.callbacks.len:
+      cast[Scope](foreign.callbacks[idx].moduleRoot)
+    else: nil
+  elif depth >= ForeignScope:
+    cast[Scope](foreign.scopes[depth div ForeignScope - 1])
+  else: scope
+
+proc jitRegisterCallback(value: Value, slot: int, scope: Scope,
+                         foreign: JitForeign, cb: var JitCallback): bool =
+  ## Register a candidate callback parameter/local for specialization.
+  if value.kind != vkFunction or value.isSyntaxFn or value.fnHasErrorLease or
+      value.fnScope == nil:
+    return false
+  let code {.cursor.} = cast[FunctionCode](value.fnCodeAddr)
+  if code == nil or not (code of FunctionProto): return false
+  let proto {.cursor.} = FunctionProto(code)
+  if proto.interpretOnly or proto.isGenerator or proto.isMacroBody or
+      proto.boundExecutionPolicy != nil:
+    return false
+  let cbRoot {.cursor.} = jitStaticRoot(value.fnScope)
+  let callerRoot {.cursor.} = jitStaticRoot(scope)
+  if cbRoot == nil or cbRoot.jitRefsPending: return false
+  if cbRoot != callerRoot:
+    when not dispatchCacheEnabled: return false
+    if not cbRoot.moduleRoot or not cbRoot.loadedModuleBase or
+        cbRoot.application() != scope.application():
+      return false
+  let idx = foreign.callbacks.len
+  foreign.callbacks.add JitCbForeign(
+    slot: slot, proto: proto, scope: value.fnScopeAddr,
+    moduleRoot: cast[pointer](cbRoot))
+  cb = JitCallback(slot: slot, proto: proto,
+                   up: CallbackScopeBase + idx * ForeignScope)
+  true
 
 proc jitOuterSlot(scope: Scope, depth, slot: int,
                   foreign: openArray[pointer] = []): ptr Value =
@@ -20085,6 +20155,29 @@ proc jitIsBuiltin(chunk: Chunk, site: int, name: string, scope: Scope): bool =
 
 proc jitResolver(scope: Scope, foreign: JitForeign): JitResolver =
   result = proc (depth, slot: int): JitRef =
+    if depth >= CallbackScopeBase:
+      # Outer lookup inside a specialized callback closure: only allow
+      # immutable copied scalar captures (`captureMirror`), guarded by value.
+      let idx = (depth - CallbackScopeBase) div ForeignScope
+      let relDepth = (depth - CallbackScopeBase) mod ForeignScope
+      if idx < 0 or idx >= foreign.callbacks.len: return
+      var cur {.cursor.} = cast[Scope](foreign.callbacks[idx].scope)
+      for _ in 0 ..< relDepth:
+        if cur == nil or not cur.captureMirror: return
+        cur = cur.parent
+      if cur == nil or not cur.captureMirror: return
+      if slot < 0 or slot >= cur.slots.len or not cur.slotDefined(slot): return
+      let val = cur.slots[slot]
+      # Only unmanaged immediate scalars are safe to guard by raw bits.
+      if val.isHeapBacked or kindOf(val) == jkMixed: return
+      result.found = true
+      result.value = val
+      result.kind = jrkValue
+      for existing in foreign.callbacks[idx].captures:
+        if existing.depth == relDepth and existing.slot == slot: return
+      foreign.callbacks[idx].captures.add JitCaptureGuard(
+        depth: relDepth, slot: slot, bits: val.bits)
+      return
     let held = jitOuterSlot(scope, depth, slot, foreign.scopes)
     var holder {.cursor.} = scope.jitBase(depth, foreign.scopes)
     for _ in 0 ..< depth mod ForeignScope:
@@ -20107,7 +20200,8 @@ proc jitResolver(scope: Scope, foreign: JitForeign): JitResolver =
 
 proc jitBuiltinCheck(scope: Scope, foreign: JitForeign): JitBuiltinCheck =
   result = proc (chunk: Chunk, site: int, name: string, up: int): bool =
-    jitIsBuiltin(chunk, site, name, scope.jitBase(up, foreign.scopes))
+    let base {.cursor.} = scope.jitBaseForeign(up, foreign)
+    base != nil and jitIsBuiltin(chunk, site, name, base)
 
 proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
   result = proc (annotation: Value, up: int, owner: Value, kind: JitKind,
@@ -20144,6 +20238,18 @@ proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
         of "|":
           for one in expr.body:
             if admits(one, kind): return true
+        of "List":
+          if kind != jkList: return false
+          if expr.body.len == 0: return true
+          if expr.body.len != 1: return false
+          if expr.body[0].isAnyTypeValue: return true
+          # Only admit `(List T)` when the raw annotation is directly `(List T)`
+          # for a bare scalar `T`, matching what `checkHead` guards via `irCheckListKind`.
+          return annotation.kind == vkNode and annotation.props.len == 0 and
+            annotation.head.kind == vkSymbol and annotation.head.symVal == "List" and
+            annotation.body.len == 1 and annotation.body[0].kind == vkSymbol and
+            annotation.body[0].symVal in ["Int", "Integer", "Float", "F64",
+              "Bool", "Str", "String", "Sym", "Symbol", "Char", "Nil"]
         of "Buffer":
           if kind notin bufferKinds: return false
           if expr.body.len == 0: return true
@@ -20157,7 +20263,7 @@ proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
         false
       else: false
     if annotation.kind == vkNil: return true
-    var holder {.cursor.} = scope.jitBase(up, foreign.scopes)
+    var holder {.cursor.} = scope.jitBaseForeign(up, foreign)
     for _ in 0 ..< up mod ForeignScope:
       if holder != nil: holder = holder.parent
     var where = holder
@@ -20171,6 +20277,7 @@ proc jitFits(scope: Scope, foreign: JitForeign): JitFits =
 
 proc jitNames(scope: Scope, foreign: JitForeign): JitNames =
   result = proc (up: int, name: string): int =
+    if up >= CallbackScopeBase: return -1
     let holder {.cursor.} = cast[Scope](jitScopeAt(scope, up, foreign.scopes))
     if holder == nil or not holder.moduleRoot: -1
     else: holder.slotNames.find(name)
@@ -20200,19 +20307,30 @@ proc jitEpoch(scope: Scope): uint64 {.inline.} =
 proc noteEpoch(code: JitCode, scope: Scope, foreign: JitForeign) =
   code.epoch = scope.jitEpoch
   code.foreign = foreign.scopes
+  for cb in foreign.callbacks:
+    code.cbRoots.add cb.moduleRoot
+    code.callbacks.add JitCallbackGuard(
+      slot: cb.slot, protoId: cb.proto.ensureJitId, captures: cb.captures)
   # Another module is there for as long as the epoch lasts.
-  if code.foreign.len > 0: code.sends = true
+  if code.foreign.len > 0 or code.cbRoots.len > 0: code.sends = true
 
 proc jitCompile(proto: FunctionProto, scope: Scope, kinds: seq[JitKind],
                 start = JitStart(),
-                samples: seq[uint64] = @[]): JitOutcome {.noinline.} =
-  let started = if jitReport: getMonoTime() else: MonoTime()
-  let foreign = JitForeign()
-  result = compileJit(proto, kinds, jitResolver(scope, foreign),
-                      jitBuiltinCheck(scope, foreign),
-                      jitMessages(scope, foreign), jitFits(scope, foreign),
-                      jitNames(scope, foreign), start, samples)
-  if result.code != nil: result.code.noteEpoch(scope, foreign)
+                samples: seq[uint64] = @[],
+                foreign: JitForeign = nil,
+                callbacks: seq[JitCallback] = @[]): JitOutcome {.noinline.} =
+  let started = if jitReport or defined(geneJitStats): getMonoTime() else: MonoTime()
+  let usedForeign = if foreign != nil: foreign else: JitForeign()
+  result = compileJit(proto, kinds, jitResolver(scope, usedForeign),
+                      jitBuiltinCheck(scope, usedForeign),
+                      jitMessages(scope, usedForeign), jitFits(scope, usedForeign),
+                      jitNames(scope, usedForeign), start, samples, callbacks)
+  if result.code != nil:
+    result.code.noteEpoch(scope, usedForeign)
+    when defined(geneJitStats):
+      inc jitCompiles
+      jitCompileBytes += result.bytes
+      jitCompileUs += (getMonoTime() - started).inMicroseconds
   proto.jit.heat = 0
   if jitReport:
     let took = (getMonoTime() - started).inMicroseconds
@@ -20235,8 +20353,8 @@ proc jitGuardsHold(code: JitCode, scope: Scope): bool {.inline.} =
   if code.sends and code.epoch != scope.jitEpoch: return false
   for guard in code.deps:
     if guard.chunk != nil:
-      if not jitIsBuiltin(guard.chunk, guard.slot, guard.name,
-                          scope.jitBase(guard.depth, code.foreign)):
+      let base {.cursor.} = scope.jitBase(guard.depth, code.foreign, code.cbRoots)
+      if base == nil or not jitIsBuiltin(guard.chunk, guard.slot, guard.name, base):
         return false
       continue
     let held = jitOuterSlot(scope, guard.depth, guard.slot, code.foreign)
@@ -20263,6 +20381,37 @@ proc interpreterObserved(): bool {.inline.} =
     if coverageAnyOn(): return true
   collectTailCallStats or reportTailFallbacks
 
+proc jitCallbackMatches(guard: JitCallbackGuard, val: Value): bool {.inline.} =
+  if val.kind != vkFunction or val.fnHasErrorLease: return false
+  let body {.cursor.} = cast[FunctionCode](val.fnCodeAddr)
+  if body == nil or not (body of FunctionProto) or
+      atomicLoadN(addr FunctionProto(body).jit.id, ATOMIC_RELAXED) != guard.protoId:
+    return false
+  if guard.captures.len == 0: return true
+  for cap in guard.captures:
+    var cur {.cursor.} = val.fnScope
+    for _ in 0 ..< cap.depth:
+      if cur == nil or not cur.captureMirror: return false
+      cur = cur.parent
+    if cur == nil or not cur.captureMirror: return false
+    if cap.slot < 0 or cap.slot >= cur.slots.len or not cur.slotDefined(cap.slot):
+      return false
+    if cur.slots[cap.slot].bits != cap.bits: return false
+  true
+
+proc jitCallbacksHold(code: JitCode, values: openArray[Value]): bool {.inline.} =
+  for guard in code.callbacks:
+    if guard.slot < 0 or guard.slot >= values.len: return false
+    if not jitCallbackMatches(guard, values[guard.slot]): return false
+  true
+
+proc jitLoopCallbacksHold(code: JitCode, scope: Scope): bool {.inline.} =
+  for guard in code.callbacks:
+    if guard.slot < 0 or guard.slot >= scope.slots.len or
+        not scope.slotDefined(guard.slot): return false
+    if not jitCallbackMatches(guard, scope.slots[guard.slot]): return false
+  true
+
 proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
   ## `value` as compiled code holds a `kind`, or false when it is not one.
   case kind
@@ -20284,6 +20433,9 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
   of jkChar:
     result = value.kind == vkChar
     word = value.bits
+  of jkFunc:
+    result = value.kind == vkFunction
+    word = 0
   else:
     # A heap value, borrowed from whoever holds it for the length of the run.
     result = kindOf(value) == kind
@@ -20291,11 +20443,17 @@ proc jitUnbox(value: Value, kind: JitKind, word: var uint64): bool {.inline.} =
 
 const
   JitLogStart = 1 shl 12     ## writes
-  JitLogKept = 1 shl 22      ## a larger log is freed after its run
+  JitLogKept = 1 shl 20      ## a larger log is freed after its run
   JitLogMost = 1 shl 24
 var
   jitLog {.threadvar.}: ptr UncheckedArray[JitWrite]
   jitLogRoom {.threadvar.}: int
+
+proc jitReleaseThreadLog() =
+  if jitLog != nil:
+    deallocShared(jitLog)
+    jitLog = nil
+    jitLogRoom = 0
 
 proc jitUndo(count: int) =
   ## Take back `count` writes, the latest first.
@@ -20327,6 +20485,7 @@ proc jitRun(code: JitCode, words: ptr UncheckedArray[uint64],
               sizeof(JitWrite))
     result = ended == 0
     if ended != JitLogFull or jitLogRoom >= JitLogMost: break
+    when defined(geneJitStats): inc jitLogRetries
     room = jitLogRoom * 4
     if not shared: code.logRoom = room
   if jitLogRoom > JitLogKept:
@@ -20394,6 +20553,9 @@ proc scopelessCheckedArgsOk(proto: FunctionProto, calleeScope: Scope,
                             stack: seq[Value], argsStart, argCount: int):
     bool {.noinline.}
 
+const
+  JitCallCodes = 4
+
 proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
                 argsStart: int, value: var Value): bool {.noinline.} =
   ## Run a call of `proto`, defined in `scope`, as compiled code, compiling it
@@ -20404,15 +20566,54 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
   # Code shared with other threads is only read: it is entered if it was
   # compiled before it was shared, and its counters are left alone.
   let shared = proto.chunk == nil or proto.chunk.jitShared
-  if proto.jit.phase == jpCold:
+  let paramCount = proto.params.len
+  var words {.noinit.}: array[JitMaxArgs + 8, uint64]
+  var code: JitCode = nil
+  var codeIdx = -1
+  if proto.jit.phase == jpReady:
+    # Fast path: check cached specializations (1 for monomorphic, up to 4 for
+    # polymorphic callbacks/kinds).
+    for idx in 0 ..< proto.jit.codes.len:
+      let cand {.cursor.} = cast[JitCode](proto.jit.codes[idx])
+      if cand == nil or cand.params.len != paramCount: continue
+      if atomicLoadN(addr cand.credit, ATOMIC_RELAXED) <= 0: continue
+      var ok = true
+      for i in 0 ..< paramCount:
+        if not jitUnbox(stack[argsStart + i], cand.params[i], words[i]):
+          ok = false
+          break
+      if ok and cand.jitCallbacksHold(
+          stack.toOpenArray(argsStart, argsStart + paramCount - 1)) and
+          cand.jitGuardsHold(scope):
+        code = cand
+        codeIdx = idx
+        break
+    if code == nil and not shared:
+      # Check if we should compile a new polymorphic variant (up to JitCallCodes)
+      # or age out a stale monomorphic one.
+      let primary {.cursor.} = cast[JitCode](proto.jit.code)
+      var canSpecialize = false
+      if proto.jit.codes.len < JitCallCodes and proto.jit.tries < JitMaxTries:
+        for i in 0 ..< paramCount:
+          if stack[argsStart + i].kind == vkFunction:
+            canSpecialize = true
+            break
+      if not canSpecialize:
+        when defined(geneJitStats): inc jitGuardMisses
+        if primary != nil:
+          inc primary.misses
+          if primary.misses >= JitMissLimit:
+            proto.jit.phase = if proto.jit.tries < JitMaxTries: jpCold else: jpNever
+            proto.jit.code = nil
+            proto.jit.codes.setLen 0
+        return false
+  if code == nil:
     if shared: return false
     if proto.interpretOnly:
       proto.jit.phase = jpNever
       proto.jit.loopPhase = jpNever
       return false
-    # A function marked `^^jit` compiles at its first call. When that fails,
-    # its body tries once more by itself and gives the warning (tryJitRegion).
-    if not proto.wantsJit:
+    if proto.jit.phase == jpCold and not proto.wantsJit:
       if proto.chunk.instructions.len < JitMinBody:
         proto.jit.phase = jpNever
         return false
@@ -20420,44 +20621,62 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
       if proto.jit.heat < jitHotWork and
           not (proto.jit.heat == 1 and proto.wantsEagerCompile):
         return false
+    let foreign = JitForeign()
     var kinds: seq[JitKind]
     var samples: seq[uint64]
-    for i in 0 ..< proto.params.len:
-      kinds.add kindOf(stack[argsStart + i])
-      samples.add jitSample(stack[argsStart + i])
-    let made = jitCompile(proto, scope, kinds, samples = samples)
+    var callbacks: seq[JitCallback]
+    for i in 0 ..< paramCount:
+      let arg = stack[argsStart + i]
+      var cb: JitCallback
+      if arg.kind == vkFunction and jitRegisterCallback(arg, i, scope, foreign, cb):
+        kinds.add jkFunc
+        samples.add 0
+        callbacks.add cb
+      else:
+        kinds.add kindOf(arg)
+        samples.add jitSample(arg)
+    let made = jitCompile(proto, scope, kinds, samples = samples,
+                          foreign = foreign, callbacks = callbacks)
     inc proto.jit.tries
     if made.code == nil:
-      if made.permanent or proto.jit.tries >= JitMaxTries:
+      if proto.jit.codes.len == 0 and (made.permanent or proto.jit.tries >= JitMaxTries):
         proto.jit.phase = jpNever
         # Its loop may be compiled even though its beginning cannot be.
         if proto.jit.loopCode != nil: proto.jit.heat = jitHotWork
       return false
+    if proto.jit.codes.len >= JitCallCodes:
+      proto.jit.codes.delete 0
+    proto.jit.codes.add made.code
     proto.jit.code = made.code
     proto.jit.phase = jpReady
-  let code {.cursor.} = cast[JitCode](proto.jit.code)
-  let count = code.params.len
-  if atomicLoadN(addr code.credit, ATOMIC_RELAXED) <= 0: return false
-  var words {.noinit.}: array[JitMaxArgs + 8, uint64]
-  var accepted = true
-  for i in 0 ..< count:
-    if not jitUnbox(stack[argsStart + i], code.params[i], words[i]):
-      accepted = false
-      break
-  if not accepted or not code.jitGuardsHold(scope) or
-      (code.checksArgs and count > 0 and not proto.jitArgsChecked(scope,
-         stack.toOpenArray(argsStart, argsStart + count - 1))):
+    code = made.code
+    codeIdx = proto.jit.codes.high
+    for i in 0 ..< paramCount:
+      if not jitUnbox(stack[argsStart + i], code.params[i], words[i]):
+        return false
+    if not code.jitCallbacksHold(
+        stack.toOpenArray(argsStart, argsStart + paramCount - 1)) or
+        not code.jitGuardsHold(scope):
+      return false
+  if code.checksArgs and paramCount > 0 and not proto.jitArgsChecked(scope,
+      stack.toOpenArray(argsStart, argsStart + paramCount - 1)):
     if not shared:
       inc code.misses
       if code.misses >= JitMissLimit:
-        # What it was compiled for is no longer what it is called with.
         proto.jit.phase = if proto.jit.tries < JitMaxTries: jpCold else: jpNever
         proto.jit.code = nil
+        proto.jit.codes.setLen 0
     return false
   if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), shared):
+    when defined(geneJitStats): inc jitBailouts
     if not shared: proto.jit.gaveUp = true
     # Running the call twice is only worth it when it is rare.
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0 and not shared:
+      if codeIdx >= 0 and codeIdx < proto.jit.codes.len:
+        proto.jit.codes.delete codeIdx
+      if proto.jit.codes.len > 0:
+        proto.jit.code = proto.jit.codes[^1]
+        return false
       if code.reads and proto.jit.tries < JitMaxTries:
         # Some object holds another kind of value than the one looked at.
         proto.jit.phase = jpCold
@@ -20465,32 +20684,92 @@ proc tryJitCall(proto: FunctionProto, scope: Scope, stack: seq[Value],
         proto.jit.code = nil
         return false
       proto.jit.phase = jpNever
+      when defined(geneJitStats): inc jitDropped
       if jitReport:
         stderr.writeLine "jit: " & proto.name &
           " dropped: it kept leaving compiled code"
       proto.jit.code = nil
     return false
-  when defined(geneJitStats): inc jitEntries
+  when defined(geneJitStats):
+    inc jitEntries
+    inc jitCallEntries
   if not shared: code.misses = 0
   value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
   true
 
+proc jitWriteBackRegionVars(code: JitCode, scope: Scope,
+                            words: ptr UncheckedArray[uint64]) =
+  # Everything is owned before anything is stored: a store can drop the object
+  # that another of these values was read from.
+  var held: seq[Value]
+  for i, known in code.variables:
+    if known.output in addressKinds:
+      held.add ownedValueFromBits(words[JitResultWords + i])
+  for i, known in code.variables:
+    if known.output == jkNone: continue
+    let changed = jitBox(words[JitResultWords + i], known.output)
+    if known.depth == 0:
+      scope.redefineSlot(known.slot, known.name, changed)
+      if known.declares.kind != vkNil:
+        scope.declareType(known.name, known.declares)
+    else:
+      scope.assignSlotAt(known.depth, known.slot, known.name, changed)
+
+const
+  JitLoopCodes = 8
+  JitLoopMaxTries = 8
+
+proc jitHasLoopCodeAt(proto: FunctionProto, header: int): bool {.inline.} =
+  for slot in proto.jit.loopCodes:
+    let cand {.cursor.} = cast[JitCode](slot)
+    if cand != nil and cand.start == header: return true
+  false
+
+proc jitNoteLoopHeaderFail(proto: FunctionProto, header: int,
+                           permanent: bool) =
+  ## Suppress repeated retries of a loop header that cannot compile, without
+  ## wiping out other compiled loop headers or cached callback specializations.
+  if proto.jitHasLoopCodeAt(header):
+    inc proto.jit.loopTries
+    return
+  if permanent:
+    if int32(header) notin proto.jit.rejectedLoops:
+      proto.jit.rejectedLoops.add int32(header)
+    return
+  for i in 0 ..< proto.jit.loopHeaderFails.len:
+    if proto.jit.loopHeaderFails[i].ip == int32(header):
+      inc proto.jit.loopHeaderFails[i].tries
+      if proto.jit.loopHeaderFails[i].tries >= 2'u8:
+        if int32(header) notin proto.jit.rejectedLoops:
+          proto.jit.rejectedLoops.add int32(header)
+      return
+  proto.jit.loopHeaderFails.add (int32(header), 1'u8)
+
+proc jitLoopKindNow(scope: Scope, known: JitVariable): JitKind {.inline.} =
+  let held = jitOuterSlot(scope, known.depth, known.slot)
+  if held == nil: jkNone else: kindOf(held[])
+
 proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
                 stack: seq[Value], base, height, header: int,
-                value: var Value): bool {.noinline.} =
+                value: var Value, resumeIp: var int): bool {.noinline.} =
   ## Finish the activation of `proto` that has just reached the loop header
   ## `header`, with only the ranges of its `for` loops on its operand stack
-  ## (`base ..< height`), as compiled code, and give the function's result. False means nothing has changed and the interpreter
+  ## (`base ..< height`), as compiled code, and give the function's result; or
+  ## run the single `while`/`repeat` loop to its `opLoopLeave` and set
+  ## `resumeIp` there. False means nothing has changed and the interpreter
   ## goes on from the header. The caller has checked that no budget runs.
+  resumeIp = -1
   if chunk.jitShared: return false
   proto.jit.heat = 0                        # what a failure waits for again
   if proto.interpretOnly:
     proto.jit.loopPhase = jpNever
     return false
   if not jitEnabled or interpreterObserved() or proto.chunk != chunk or
-      scope.slotMirror or scope.parent == nil or
+      scope.slotMirror or scope.closureHeld or scope.parent == nil or
       scope.strictErrorLease != nil or proto.boundExecutionPolicy != nil or
       not proto.needsCallScope or scope.jitRefsPending:
+    return false
+  if int32(header) in proto.jit.rejectedLoops:
     return false
   let count = proto.localNames.len
   if count == 0 or count > 64 or count > scope.slots.len: return false
@@ -20506,32 +20785,132 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
     else: return false
   template kindAt(slot: int): JitKind =
     (if scope.slotDefined(slot): kindOf(scope.slots[slot]) else: jkNone)
-  var code {.cursor.} = cast[JitCode](proto.jit.loopCode)
-  var usable = code != nil and code.start == header and code.ranges == ranges
-  if usable:
-    for slot in 0 ..< count:
-      if kindAt(slot) != code.params[slot]:
-        usable = false
+  var code: JitCode = nil
+  var codeIdx = -1
+  for idx in 0 ..< proto.jit.loopCodes.len:
+    let cand {.cursor.} = cast[JitCode](proto.jit.loopCodes[idx])
+    if cand == nil or cand.start != header: continue
+    if cand.resumeIp >= 0:
+      if ranges.len != 0: continue
+      var fits = true
+      for known in cand.variables:
+        if not known.fresh and scope.jitLoopKindNow(known) != known.kind:
+          fits = false
+          break
+      if fits and cand.jitGuardsHold(scope):
+        code = cand
+        codeIdx = idx
         break
-    usable = usable and code.jitGuardsHold(scope.parent)
-  if not usable:
-    if proto.jit.loopTries >= JitMaxTries:
-      proto.jit.loopPhase = jpNever
-      proto.jit.loopCode = nil
+    else:
+      if cand.ranges != ranges or cand.params.len != count: continue
+      var fits = true
+      for slot in 0 ..< count:
+        if cand.params[slot] == jkFunc:
+          if not scope.slotDefined(slot) or scope.slots[slot].kind != vkFunction:
+            fits = false
+            break
+        elif kindAt(slot) != cand.params[slot]:
+          fits = false
+          break
+      if fits and cand.jitLoopCallbacksHold(scope) and
+          cand.jitGuardsHold(scope.parent):
+        code = cand
+        codeIdx = idx
+        break
+  if code == nil:
+    if proto.jit.loopTries >= JitLoopMaxTries:
+      if proto.jit.loopCodes.len == 0:
+        proto.jit.loopPhase = jpNever
+        proto.jit.loopCode = nil
       return false
-    inc proto.jit.loopTries
+    let loopForeign = JitForeign()
     var start = JitStart(ip: header, ranges: ranges)
+    var loopCallbacks: seq[JitCallback]
     for slot in 0 ..< count:
-      start.slots.add kindAt(slot)
-      start.samples.add(if scope.slotDefined(slot): jitSample(scope.slots[slot])
-                        else: 0)
+      var cb: JitCallback
+      if scope.slotDefined(slot) and scope.slots[slot].kind == vkFunction and
+          jitRegisterCallback(scope.slots[slot], slot, scope.parent,
+                              loopForeign, cb):
+        start.slots.add jkFunc
+        start.samples.add 0
+        loopCallbacks.add cb
+      else:
+        start.slots.add kindAt(slot)
+        start.samples.add(if scope.slotDefined(slot): jitSample(scope.slots[slot])
+                          else: 0)
     for i in 0 ..< ranges.len:
       start.rangeSamples.add jitSample(stack[base + 2 * i])
-    let made = jitCompile(proto, scope.parent, @[], start)
+    var made = jitCompile(proto, scope.parent, @[], start,
+                          foreign = loopForeign, callbacks = loopCallbacks)
+    # If compiling to the function's return failed, try compiling just this
+    # while/repeat loop as a loop-exit region that resumes at opLoopLeave.
+    if made.code == nil and ranges.len == 0 and header > 0 and
+        chunk.instructions[header - 1].op == opLoopEnter:
+      let stopIp = chunk.instructions[header - 1].intArg
+      if stopIp > header and stopIp < chunk.instructions.len and
+          chunk.instructions[stopIp].op == opLoopLeave and
+          not proto.protoCanExposeScope:
+        let started = if jitReport: getMonoTime() else: MonoTime()
+        let foreign = JitForeign()
+        let regMade = compileJitRegion(chunk, header, stopIp, proto, false,
+                                       jitResolver(scope, foreign),
+                                       jitBuiltinCheck(scope, foreign),
+                                       jitMessages(scope, foreign),
+                                       jitFits(scope, foreign),
+                                       jitNames(scope, foreign),
+                                       loopExit = true)
+        if regMade.code != nil:
+          regMade.code.noteEpoch(scope, foreign)
+          made = regMade
+          when defined(geneJitStats):
+            inc jitCompiles
+            jitCompileBytes += made.bytes
+            jitCompileUs += (getMonoTime() - started).inMicroseconds
+          if jitReport:
+            let loc = instructionLocAt(chunk, header)
+            let name = (if proto.name.len > 0: proto.name else: "(fn)") &
+              " (" & loc.sourceName & ":" & $loc.line & ")"
+            stderr.writeLine "jit: compiled loop region of " & name & ", " &
+              $made.functions & " function(s), " & $made.bytes & " bytes, " &
+              $(getMonoTime() - started).inMicroseconds & " us"
     if made.code == nil:
+      proto.jitNoteLoopHeaderFail(header, made.permanent)
       return false
+    inc proto.jit.loopTries
+    if proto.jit.loopCodes.len >= JitLoopCodes:
+      proto.jit.loopCodes.delete 0
+    proto.jit.loopCodes.add made.code
     proto.jit.loopCode = made.code
     code = made.code
+    codeIdx = proto.jit.loopCodes.high
+  if code.resumeIp >= 0:
+    var words {.noinit.}: array[JitResultWords + 64, uint64]
+    for i, known in code.variables:
+      words[JitResultWords + i] = 0
+      if known.kind notin {jkNone, jkMixed}:
+        discard jitUnbox(jitOuterSlot(scope, known.depth, known.slot)[],
+                         known.kind, words[JitResultWords + i])
+    if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), false):
+      when defined(geneJitStats): inc jitBailouts
+      dec code.credit
+      if code.credit <= 0:
+        when defined(geneJitStats): inc jitDropped
+        if codeIdx >= 0 and codeIdx < proto.jit.loopCodes.len:
+          proto.jit.loopCodes.delete codeIdx
+        if not code.reads:
+          proto.jit.rejectedLoops.add int32(header)
+        if cast[pointer](proto.jit.loopCode) == cast[pointer](code):
+          proto.jit.loopCode =
+            if proto.jit.loopCodes.len > 0: proto.jit.loopCodes[^1] else: nil
+      return false
+    when defined(geneJitStats):
+      inc jitEntries
+      inc jitLoopExitEntries
+    jitWriteBackRegionVars(code, scope,
+                           cast[ptr UncheckedArray[uint64]](addr words[0]))
+    proto.jit.heat = jitHotWork
+    resumeIp = code.resumeIp
+    return true
   var words {.noinit.}: array[64 + 2 * JitMaxRanges, uint64]
   for slot in 0 ..< count:
     words[slot] = 0
@@ -20543,13 +20922,21 @@ proc tryJitLoop(proto: FunctionProto, chunk: Chunk, scope: Scope,
       else: cast[uint64](stack[base + 2 * i].rangeStop)
     words[count + 2 * i + 1] = cast[uint64](stack[base + 2 * i + 1].smallIntVal)
   if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), false):
+    when defined(geneJitStats): inc jitBailouts
     dec code.credit
     if code.credit <= 0:
-      # Code that reads is compiled again for what it met, a few times.
-      if not code.reads: proto.jit.loopPhase = jpNever
-      proto.jit.loopCode = nil
+      when defined(geneJitStats): inc jitDropped
+      if codeIdx >= 0 and codeIdx < proto.jit.loopCodes.len:
+        proto.jit.loopCodes.delete codeIdx
+      if not code.reads:
+        proto.jit.rejectedLoops.add int32(header)
+      if cast[pointer](proto.jit.loopCode) == cast[pointer](code):
+        proto.jit.loopCode =
+          if proto.jit.loopCodes.len > 0: proto.jit.loopCodes[^1] else: nil
     return false
-  when defined(geneJitStats): inc jitEntries
+  when defined(geneJitStats):
+    inc jitEntries
+    inc jitLoopEntries
   # The next call should be compiled from its start.
   proto.jit.heat = jitHotWork
   value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
@@ -20695,6 +21082,7 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
       discard jitUnbox(jitOuterSlot(scope, known.depth, known.slot)[],
                        known.kind, words[JitResultWords + i])
   if not code.jitRun(cast[ptr UncheckedArray[uint64]](addr words[0]), shared):
+    when defined(geneJitStats): inc jitBailouts
     if atomicSubFetch(addr code.credit, 1, ATOMIC_RELAXED) <= 0:
       if shared: return false
       if code.reads:
@@ -20706,35 +21094,27 @@ proc tryJitRegion(chunk: Chunk, site: int, scope: Scope,
         return false
       region[].never = true
       region[].codes = @[]
+      when defined(geneJitStats): inc jitDropped
       warnJitRegion(chunk, site,
         "it kept meeting an Int past 64 bits, a zero divisor or a very deep " &
         "recursion")
     return false
-  when defined(geneJitStats): inc jitEntries
-  # Everything is owned before anything is stored: a store can drop the object
-  # that another of these values was read from.
+  when defined(geneJitStats):
+    inc jitEntries
+    inc jitRegionEntries
   value = code.jitResult(cast[ptr UncheckedArray[uint64]](addr words[0]))
-  var held: seq[Value]
-  for i, known in code.variables:
-    if known.output in addressKinds: held.add ownedValueFromBits(words[JitResultWords + i])
-  for i, known in code.variables:
-    if known.output == jkNone: continue
-    let changed = jitBox(words[JitResultWords + i], known.output)
-    if known.depth == 0:
-      scope.redefineSlot(known.slot, known.name, changed)
-      if known.declares.kind != vkNil:
-        scope.declareType(known.name, known.declares)
-    else:
-      scope.assignSlotAt(known.depth, known.slot, known.name, changed)
+  jitWriteBackRegionVars(code, scope,
+                         cast[ptr UncheckedArray[uint64]](addr words[0]))
   true
 
-proc jitLoopFuel(chunk: Chunk): int {.inline.} =
+proc jitLoopFuel(chunk: Chunk, header = -1): int {.inline.} =
   ## How many iterations a loop of `chunk` may run before the JIT should look
   ## at it. Those of a shared chunk are not counted: it is not compiled.
   let owner {.cursor.} = chunk.owner
   # A loop in a block with a scope of its own cannot be entered (tryJitLoop).
   if not jitEnabled or owner == nil or owner.jit.loopPhase == jpNever or
-      owner.interpretOnly or owner.chunk != chunk or chunk.jitShared: high(int)
+      owner.interpretOnly or owner.chunk != chunk or chunk.jitShared or
+      (header >= 0 and int32(header) in owner.jit.rejectedLoops): high(int)
   else: max(1, int(jitHotWork - owner.jit.heat))
 
 when defined(geneFastLoopTests):
@@ -24413,15 +24793,20 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
 
   template tryLoopTakeover(header, height: int) =
     ## Return from this frame with what compiled code makes of the rest of it,
-    ## from a loop header reached with `height` operands; else fall through.
+    ## from a loop header reached with `height` operands; or resume at
+    ## `opLoopLeave` after a loop-exit region; else fall through.
     if curFrameKind == fkNormal and frames.len == returnDepth and
         height >= curStackBase and curOwnedScope == nil and
         curEnsureBody == nil and curPendingError == nil and
         curPendingCancel == nil and curPendingReturn == nil:
       var taken: Value
+      var resumeIp = -1
       if tryJitLoop(chunk.owner, chunk, scope, stack, curStackBase, height,
-                    header, taken):
+                    header, taken, resumeIp):
         sp = height
+        if resumeIp >= 0:
+          ip = resumeIp
+          continue
         frameReturn(taken)
         continue
     else:
@@ -27658,7 +28043,7 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
             if not partial or fastLoopResumeEnabled:
               let fuel =
                 if scope.slotMirror: high(int)
-                else: jitLoopFuel(chunk)
+                else: jitLoopFuel(chunk, loopHead)
               var ran = fastLoop(chunk, scope, stack, ip, sp, loopHead,
                                  fuel = fuel)
               if fuel != high(int):
@@ -27993,7 +28378,8 @@ proc runLoop(chunkArg: Chunk, scopeArg: Scope, stackArg: var seq[Value],
           if backward and jitEnabled:
             let owner {.cursor.} = chunk.owner
             if owner != nil and owner.jit.loopPhase != jpNever and
-                owner.chunk == chunk and not chunk.jitShared:
+                owner.chunk == chunk and not chunk.jitShared and
+                int32(ip) notin owner.jit.rejectedLoops:
               if owner.jit.heat < jitHotWork:
                 inc owner.jit.heat
               elif evalBudget == nil and
@@ -29554,6 +29940,7 @@ when compileOption("threads") and defined(gcAtomicArc):
 
   proc schedulerWorkerLoop(ctx: SchedulerWorkerContext) {.thread.} =
     {.cast(gcsafe).}:
+      defer: jitReleaseThreadLog()
       let s = ctx.scheduler
       activeScheduler = s
       activeWorkerThread = true

@@ -1071,6 +1071,7 @@ suite "JIT":
 
   test "random programs give the interpreter's results":
     let count = when defined(geneJitFuzz): 20000 else: 400
+    let entriesBefore = when defined(geneJitStats): jitEntries else: 0
     var compiled, finished, failed = 0
     for seed in 1 .. count:
       let source = program(seed)
@@ -1087,7 +1088,7 @@ suite "JIT":
     # they mostly fail.
     check failed > 0
     check failed < finished div 3
-    when defined(geneJitStats): check jitEntries > finished div 2
+    when defined(geneJitStats): check (jitEntries - entriesBefore) > finished div 2
     when jitSupported:
       check compiled > count div 3
 
@@ -1366,8 +1367,8 @@ suite "JIT":
         "[(f 0 0) (f 1 0) (f 10 0)]",
       # Match inside a $jit region.
       "(let x 2) ($jit (match x when 1 10 when (| 2 3) 20 else 30))",
-      # Complex destructuring match stays interpreted and agrees.
-      "(fn ^^jit f [xs] (match xs when [a b] (+ a b) else 0)) [(f [3 4]) (f [1])]"
+      # Complex destructuring match (rest pattern) stays interpreted and agrees.
+      "(fn ^^jit f [xs] (match xs when [a b...] a else 0)) [(f [3 4]) (f [1])]"
     ]
     for source in matchPrograms:
       checkpoint source
@@ -1375,7 +1376,7 @@ suite "JIT":
     when jitSupported:
       check phasesAt(1, "(fn ^^jit f [x : Int] : Int (match x when 0 10 when (| 1 2) 20 else -1)) (f 1)") == @[jpReady]
       check phasesAt(1, "(let A 10) (fn ^^jit f [x : Int] : Int (match x when %A 1 else (fail \"bad\"))) (f 10)") == @[jpReady]
-      check phasesAt(1, "(fn ^^jit f [xs] (match xs when [a b] (+ a b) else 0)) (f [1 2])") == @[jpNever]
+      check phasesAt(1, "(fn ^^jit f [xs] (match xs when [a b...] a else 0)) (f [1 2])") == @[jpNever]
 
   test "math, bitwise, presence, assert, Str, and Map builtins compile":
     const builtinPrograms = [
@@ -1478,3 +1479,211 @@ suite "JIT":
       let chunk = compileSource(loopSrc)
       discard run(chunk, newGlobalScope())
       check chunk.functions[0].jit.loopCode != nil
+
+  test "loop takeover never leaves escaped closures with stale locals":
+    const closureCases = [
+      # Capturing closure in catch, ensure, match, and direct body.
+      "(let out []) (fn f [n] (var t 0) (try (fail \"x\") catch Throwable (out .push (fn [] t))) (repeat i in n (set t (+ t 1))) t) [(f 2000) (out/0)]",
+      "(let out []) (fn f [n] (var t 0) (try 1 ensure (out .push (fn [] t))) (repeat i in n (set t (+ t 1))) t) [(f 2000) (out/0)]",
+      "(let out []) (fn f [n] (var t 0) (match [1] when [x] (out .push (fn [] t)) else nil) (repeat i in n (set t (+ t 1))) t) [(f 2000) (out/0)]",
+      "(let out []) (fn f [n] (var t 0) (out .push (fn [] t)) (repeat i in n (set t (+ t 1))) t) [(f 2000) (out/0)]",
+      # Escaped closure reading a slot after early return and after a bailout (div by 0).
+      "(let out []) (fn f [n] (var t 0) (try (fail \"x\") catch Throwable (out .push (fn [] t))) (repeat i in n (set t (+ t 1)) (if (== t 700) (return t))) t) [(f 2000) (out/0)]",
+      "(let out []) (fn f [n] (var t 0) (try (fail \"x\") catch Throwable (out .push (fn [] t))) (repeat i in n (set t (+ t 1)) (if (== t 700) (/ 1 0))) t) [(try (f 2000) catch Throwable \"err\") (out/0)]"
+    ]
+    for source in closureCases:
+      checkpoint source
+      check agrees(source)
+      for threshold in [1, 50, 500]:
+        withHotWork(threshold):
+          let want = outcome(source, false)
+          check outcome(source, true) == want
+      when jitSupported:
+        let chunk = compileSource(source)
+        discard run(chunk, newGlobalScope())
+        for fn in chunk.functions:
+          if fn.name == "f": check fn.jit.loopCode == nil
+    # Control: a non-capturing catch before the loop STILL compiles via takeover.
+    let controlSrc = "(fn f [n] (var t 0) (try (fail \"x\") catch Throwable nil) (repeat i in n (set t (+ t 1))) t) (f 2000)"
+    check agrees(controlSrc)
+    when jitSupported:
+      let chunk = compileSource(controlSrc)
+      discard run(chunk, newGlobalScope())
+      check chunk.functions[0].jit.loopCode != nil
+
+  test "cold unsupported branches bail and replay without losing effects":
+    const coldPrograms = [
+      # Side effect + buffer write before cold branch: buffer rolls back and runs once.
+      "(let log []) (let b ($buffer I32 [0])) " &
+        "(fn ^^jit f [x : Int] : Int (b .set 0 (+ (b .get 0) 1)) (if (< x 0) (do (log .push x) 0)) (+ x 2)) " &
+        "[(f 5) (f 10) (f -3) (f 1) log (b .get 0)]",
+      # Cold branch returning a List while hot branch returns an Int.
+      "(fn ^^jit f [x : Int] (if (< x 0) [x] else (+ x 10))) [(f 1) (f 2) (f -5) (f 3)]",
+      # Cold unsupported branch inside a hot loop.
+      "(let log []) (fn ^^jit f [n : Int hit : Int] : Int (var s 0) (repeat i in n (if (== i hit) (log .push i)) (set s (+ s i))) s) " &
+        "[(f 20 100) (f 20 5) log]"
+    ]
+    for source in coldPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      let hotCold = "(fn ^^jit f [x : Int] : Int (if (< x 0) ($println \"bad\")) (+ x 2)) [(f 1) (f 2) (f 3)]"
+      check phasesAt(1, hotCold) == @[jpReady]
+      when defined(geneJitStats):
+        let before = jitEntries
+        check outcome(hotCold, true) == "[3 4 5]"
+        check jitEntries - before >= 3
+      # Unconditional unsupported op inside a loop body must NOT compile.
+      check phasesAt(1, "(fn ^^jit f [n : Int] : Int (repeat i in n ($println i)) n) (f 0)") == @[jpNever]
+
+  test "optional parameters, loop-exit regions, and per-header suppression":
+    const loopExitPrograms = [
+      # Optional positional parameter + allocation after loop (like tensor/sum).
+      "(fn sum_wrap [b : (Buffer F32) scale : Float = 1.0] (var s 0.0) (repeat i in (b .len) (set s (+ s (* scale (b .get i))))) [s]) " &
+        "(let b ($buffer F32 ($list/fill 1000 1.5))) [(sum_wrap b) (sum_wrap b 2.0)]",
+      # Loop-exit region with break and continue, followed by heap allocation.
+      "(fn f [n : Int] (var s 0) (repeat i in n (if (== i 10) (continue)) (if (== i 800) (break)) (set s (+ s i))) [s]) (f 1200)",
+      # Loop-exit region bailing mid-loop rolls back buffer writes and resumes cleanly.
+      "(fn f [b : (Buffer I32) n : Int fail_at : Int] (var s 0) (repeat i in n (b .set 0 (+ (b .get 0) 1)) (if (== i fail_at) (/ 1 0)) (set s (+ s i))) [s (b .get 0)]) " &
+        "(let b ($buffer I32 [0])) [(f b 800 -1) (try (f b 800 600) catch Throwable \"err\") (b .get 0)]",
+      # Rejected first loop (push) must not suppress compiling second loop (read).
+      "(fn f [n : Int] (var xs []) (repeat i in n (xs .push (* i 2))) (var s 0) (repeat i in n (set s (+ s xs/%i))) s) (f 1000)"
+    ]
+    for source in loopExitPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      let sumSrc = "(fn sum_wrap [b : (Buffer F32) scale : Float = 1.0] (var s 0.0) (repeat i in (b .len) (set s (+ s (* scale (b .get i))))) [s]) (let b ($buffer F32 ($list/fill 1000 1.5))) (sum_wrap b)"
+      let beforeLoopExit = when defined(geneJitStats): jitLoopExitEntries else: 0
+      let chunk = compileSource(sumSrc)
+      discard run(chunk, newGlobalScope())
+      check chunk.functions[0].jit.loopCode != nil
+      when defined(geneJitStats): check jitLoopExitEntries > beforeLoopExit
+      # First loop header permanently rejected, second loop header compiles.
+      let twoLoops = "(fn f [n : Int] (var xs []) (repeat i in n (xs .push i)) (var s 0) (repeat i in n (set s (+ s xs/%i))) s) (f 1000)"
+      let chunk2 = compileSource(twoLoops)
+      discard run(chunk2, newGlobalScope())
+      check chunk2.functions[0].jit.loopCode != nil
+
+  test "callback and scalar-closure specialization with polymorphic caching":
+    const callbackPrograms = [
+      # Alternating callbacks at one whole-function site and one loop site.
+      "(fn ^^jit apply2 [op a : Float b : Float] : Float (op a b)) " &
+        "(let fadd (fn [x y] (+ x y))) (let fsub (fn [x y] (- x y))) (let fmul (fn [x y] (* x y))) " &
+        "(var out []) (repeat i in 6 (out .push (apply2 fadd 6.0 2.0)) (out .push (apply2 fsub 6.0 2.0)) (out .push (apply2 fmul 6.0 2.0))) out",
+      # Loop takeover with freshly constructed capture-free callbacks (like tensor/combine).
+      "(fn combine_buf [a : (Buffer F32) b : (Buffer F32) out : (Buffer F32) op] " &
+        "(repeat i in (a .len) (out .set i (op (a .get i) (b .get i)))) (out .get 0)) " &
+        "(let a ($buffer F32 ($list/fill 700 3.0))) (let b ($buffer F32 ($list/fill 700 2.0))) (let o ($buffer F32 700)) " &
+        "[(combine_buf a b o (fn [x y] (+ x y))) (combine_buf a b o (fn [x y] (- x y))) (combine_buf a b o (fn [x y] (* x y))) (combine_buf a b o (fn [x y] (+ x y)))]",
+      # Immutable scalar-capture closures sharing a prototype with different values!
+      "(fn make_adder [k : Int] (fn [x : Int] : Int (+ x k))) " &
+        "(fn run_add [n : Int k : Int] (let add (make_adder k)) (var total 0) (repeat i in n (set total (add total))) total) " &
+        "[(run_add 700 3) (run_add 700 5) (run_add 700 3) (run_add 700 -1)]",
+      # Mutable captured var closure must stay interpreted and never return stale values.
+      "(fn make_counter [] (var c 0) (fn [x] (set c (+ c x)) c)) " &
+        "(fn run_c [n] (let inc_c (make_counter)) (var t 0) (repeat i in n (set t (inc_c 1))) t) (run_c 700)"
+    ]
+    for source in callbackPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported and defined(geneJitStats):
+      let polySrc = "(fn ^^jit apply2 [op a : Float b : Float] : Float (op a b)) " &
+        "(let fadd (fn [x y] (+ x y))) (let fsub (fn [x y] (- x y))) (let fmul (fn [x y] (* x y))) " &
+        "(var s 0.0) (repeat i in 10 (set s (+ s (apply2 fadd 6.0 2.0) (apply2 fsub 6.0 2.0) (apply2 fmul 6.0 2.0)))) s"
+      let before = jitCallEntries
+      check outcome(polySrc, true) == "240.0"
+      check jitCallEntries - before >= 27
+      let closureSrc = "(fn make_adder [k : Int] (fn [x : Int] : Int (+ x k))) " &
+        "(fn run_add [n : Int k : Int] (let add (make_adder k)) (var total 0) (repeat i in n (set total (add total))) total) " &
+        "[(run_add 700 3) (run_add 700 5)]"
+      let beforeLoop = jitLoopEntries
+      check outcome(closureSrc, true) == "[2100 3500]"
+      check jitLoopEntries - beforeLoop >= 2
+
+  test "scalar type and fixed List match, typed Lists, Str predicates, remaining bit ops, and local field mutation":
+    const extraPrograms = [
+      # Scalar type match (like reader.gene's scalar? and sym?) + multi-type arms.
+      "(fn ^^jit scalar? [v] : Bool (match v when (_ : Sym) true when (_ : Int) true when (_ : Str) true else false)) " &
+        "[(scalar? `a) (scalar? 1) (scalar? \"x\") (scalar? 1.5) (scalar? nil) (scalar? 'c')]",
+      "(fn ^^jit describe [v] : Int (match v when (n : Int) (+ n 10) when (s : Str) (s .byte_size) when (_ : Sym) 99 when (_ : Nil) -1 else 0)) " &
+        "[(describe 5) (describe \"hello\") (describe `ok) (describe nil) (describe true)]",
+      "(fn ^^jit alt_type [v] : Bool (match v when (| (_ : Sym) (_ : Char)) true else false)) " &
+        "[(alt_type `a) (alt_type 'z') (alt_type 1)]",
+      # Fixed List match: empty, fixed, literals, heterogeneous, non-List, Node.
+      "(fn ^^jit pair [xs] : Int (match xs when [] 0 when [a] a when [1 b] (* b 10) when [a b] (+ a b) else -1)) " &
+        "[(pair []) (pair [7]) (pair [1 5]) (pair [3 4]) (pair [1 2 3]) (pair 42)]",
+      "(fn ^^jit hetero [xs] : Int (match xs when [(n : Int) (s : Str)] (+ n (s .byte_size)) else -1)) " &
+        "[(hetero [10 \"abc\"]) (hetero [\"abc\" 10]) (hetero [10])]",
+      "(fn ^^jit node_match [v] (match v when [a b] (+ a b) else -1)) [(node_match `(f 3 4)) (node_match [3 4])]",
+      # Typed List helper (bench_list_param) + mutation invalidation!
+      "(fn len_typed [xs : (List Int)] : Int ($size xs)) " &
+        "(fn ^^jit call_typed [xs] (len_typed xs)) " &
+        "(let xs [1 2 3]) (let a (call_typed xs)) (let b (call_typed xs)) " &
+        "(xs .set 1 \"bad\") (let c (try (call_typed xs) catch TypeFault \"type_err\")) [a b c]",
+      # Str starts_with? / ends_with? (namespace and receiver).
+      "(fn ^^jit sw [s : Str p : Str] : Bool (&& ($str/starts_with? s p) (s .starts_with? p))) " &
+        "(fn ^^jit ew [s : Str p : Str] : Bool (&& ($str/ends_with? s p) (s .ends_with? p))) " &
+        "[(sw \"hello\" \"\") (sw \"hello\" \"he\") (sw \"hello\" \"hello\") (sw \"hello\" \"hello!\") (sw \"hello\" \"hi\") (sw \"é😀x\" \"é\") " &
+        "(ew \"hello\" \"\") (ew \"hello\" \"lo\") (ew \"hello\" \"hello\") (ew \"hello\" \"!hello\") (ew \"hello\" \"la\") (ew \"é😀x\" \"😀x\")]",
+      # Remaining bit ops: rotl, rotr, popcount, leading_zeros, trailing_zeros.
+      "(fn ^^jit frotl [v : Int n : Int] : Int ($bit/rotl v n)) " &
+        "(fn ^^jit frotr [v : Int n : Int] : Int ($bit/rotr v n)) " &
+        "(fn ^^jit fpop [v : Int] : Int ($bit/popcount v)) " &
+        "(fn ^^jit fclz [v : Int] : Int ($bit/leading_zeros v)) " &
+        "(fn ^^jit fctz [v : Int] : Int ($bit/trailing_zeros v)) " &
+        "[(frotl 1 0) (frotl 1 1) (frotl 1 63) (frotl -1 7) (frotl -9223372036854775808 1) " &
+        "(try (frotl 1 -1) catch Throwable \"err\") (try (frotl 1 64) catch Throwable \"err\") " &
+        "(frotr 1 0) (frotr 1 1) (frotr 1 63) (frotr -9223372036854775808 63) " &
+        "(try (frotr 1 -1) catch Throwable \"err\") (try (frotr 1 64) catch Throwable \"err\") " &
+        "(fpop 0) (fpop 1) (fpop -1) (fpop 0x5555555555555555) (fpop -9223372036854775808) " &
+        "(fclz 0) (fclz 1) (fclz -1) (fclz -9223372036854775808) (fclz 256) " &
+        "(fctz 0) (fctz 1) (fctz -1) (fctz -9223372036854775808) (fctz 256)]",
+      # Unaliased local jkNew field mutation (whole-function) vs aliased (must stay exact).
+      "(type Pt ^props {^x Int ^y Int}) " &
+        "(fn ^^jit f [n : Int] : Int (let p (Pt ^x 1 ^y 2)) (var total 0) (repeat i in n (set p/x (+ p/x 1)) (set total (+ total p/x p/y))) total) " &
+        "[(f 0) (f 10) (f 100)]",
+      "(type Pt ^props {^x Int ^y Int}) " &
+        "(fn ^^jit f [n : Int] : Pt (let p (Pt ^x 0 ^y 5)) (repeat i in n (set p/x (+ p/x i))) p) (f 10)",
+      # Aliased local instance MUST observe mutation through alias!
+      "(type Pt ^props {^x Int ^y Int}) " &
+        "(fn ^^jit f [n : Int] : Int (let p (Pt ^x 1 ^y 2)) (let q p) (set p/x n) q/x) (f 99)",
+      # Local instance passed to helper that mutates field MUST stay interpreted & observe mutation!
+      "(type Pt ^props {^x Int ^y Int}) " &
+        "(fn mutate [a] (set a/x 99)) " &
+        "(fn ^^jit f [] : Int (let p (Pt ^x 1 ^y 2)) (mutate p) p/x) (f)"
+    ]
+    for source in extraPrograms:
+      checkpoint source
+      check agrees(source)
+    when jitSupported:
+      check phasesAt(1, "(fn ^^jit sym? [v] : Bool (match v when (_ : Sym) true else false)) (sym? `a)") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit pair [xs] : Int (match xs when [a b] (+ a b) else -1)) (pair [3 4])") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit sw [s : Str p : Str] : Bool (&& (s .starts_with? p) (s .ends_with? p))) (sw \"ab\" \"a\")") == @[jpReady]
+      check phasesAt(1, "(fn ^^jit b [v : Int n : Int] : Int (+ ($bit/rotl v n) ($bit/rotr v n) ($bit/popcount v) ($bit/leading_zeros v) ($bit/trailing_zeros v))) (b 15 3)") == @[jpReady]
+      check phasesAt(1, "(type Pt ^props {^x Int ^y Int}) (fn ^^jit f [n : Int] : Int (let p (Pt ^x 1 ^y 2)) (repeat i in n (set p/x (+ p/x 1))) p/x) (f 10)") == @[jpReady]
+      check phasesAt(1, "(type Pt ^props {^x Int ^y Int}) (fn ^^jit f [n : Int] : Int (let p (Pt ^x 1 ^y 2)) (let q p) (set p/x n) q/x) (f 99)") == @[jpNever]
+      when defined(geneJitStats):
+        let listParamSrc = "(fn len_typed [xs : (List Int)] : Int 1) (fn f [n : Int xs] : Int (var t 0) (repeat i in n (set t (+ t (len_typed xs)))) t) (let xs [1 2 3]) (f 600 xs) (f 10 xs)"
+        let before = jitEntries
+        check outcome(listParamSrc, true) == "10"
+        check jitEntries > before
+
+  test "worker threads using Buffer writes tear down cleanly":
+    let source = """
+      (fn ^^jit fill [b : (Buffer I32) v : Int] : Int
+        (for i in ($range 0 (b .len)) (b .set i (+ i v)))
+        (b .get (- (b .len) 1)))
+      (let warm ($buffer I32 16))
+      (fill warm 1)
+      (scope
+        (var tasks [])
+        (repeat k in 8
+          (tasks .push (spawn (do
+            (let buf ($buffer I32 64))
+            (fill buf k)))))
+        (var total 0)
+        (for t in tasks (set total (+ total (await t))))
+        total)
+    """
+    check agrees(source)

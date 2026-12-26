@@ -849,6 +849,42 @@ proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
   a.bindLabel(done)
   a.keepInt(s, inst.dst, RAX)
 
+proc strAffix(a: var Asm, s: FnState, inst: IrInst) =
+  ## starts_with? (`cEq`) or ends_with? (`cNe`) on two Strs.
+  let matched = a.newLabel
+  let missed = a.newLabel
+  let done = a.newLabel
+  let loop = a.newLabel
+  a.payloadTo(s, inst.a, RAX)
+  a.payloadTo(s, inst.b, RCX)
+  a.load(RSI, RAX, layout.strText)                       # hayLen
+  a.load(RDX, RCX, layout.strText)                       # nedLen
+  a.test(RDX)
+  a.jumpIf(ccE, matched)
+  a.rr(0x3B, RSI, RDX)
+  a.jumpIf(ccB, missed)
+  a.load(RAX, RAX, layout.strText + 8)
+  a.load(RCX, RCX, layout.strText + 8)
+  a.withImm(immAdd, RAX, 8)
+  a.withImm(immAdd, RCX, 8)
+  if inst.cond == cNe:                                   # ends_with?
+    a.rr(0x2B, RSI, RDX)
+    a.rr(0x03, RAX, RSI)
+  a.bindLabel(loop)
+  a.withImm(immSub, RDX, 1)
+  a.indexed(0x8A, RDI, RAX, RDX, wide = false)           # mov dil, [rax + rdx]
+  a.indexed(0x3A, RDI, RCX, RDX, wide = false)           # cmp dil, [rcx + rdx]
+  a.jumpIf(ccNe, missed)
+  a.test(RDX)
+  a.jumpIf(ccNe, loop)
+  a.bindLabel(matched)
+  a.loadImm(RAX, 1)
+  a.jump(done)
+  a.bindLabel(missed)
+  a.loadImm(RAX, 0)
+  a.bindLabel(done)
+  a.keepInt(s, inst.dst, RAX)
+
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
                   entries: openArray[int], bailLabel, fullLabel: int): bool =
   var s = FnState(fn: functions[index], bailLabel: bailLabel,
@@ -912,6 +948,9 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irCheckBufElem: a.checkBufElem(s, inst)
+    of irCheckListKind:
+      a.payloadTo(s, inst.a, RDI)
+      a.checkByte(s, layout.listItemsKind, int(inst.key))
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
       a.unbox(s, inst)
     of irBail: a.jump(s.bailLabel)
@@ -931,7 +970,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.put 0xF7
       a.modReg(2, d)                                     # not d
       a.keepInt(s, inst.dst, d)
-    of irBitShl, irBitShr, irBitSar:
+    of irBitShl, irBitShr, irBitSar, irBitRotl, irBitRotr:
       a.intTo(s, inst.b, RCX)
       a.withImm(immCmp, RCX, 64)
       a.jumpIf(ccAe, s.bailLabel)
@@ -941,7 +980,58 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.modReg((case inst.op
                 of irBitShl: 4
                 of irBitShr: 5
-                else: 7), RAX)
+                of irBitSar: 7
+                of irBitRotl: 0
+                else: 1), RAX)
+      a.keepInt(s, inst.dst, RAX)
+    of irBitClz:
+      let done = a.newLabel
+      a.intTo(s, inst.a, RCX)
+      a.loadImm(RAX, 64)
+      a.test(RCX)
+      a.jumpIf(ccE, done)
+      a.rex(true, RCX, 0, RCX)
+      a.put 0x0F, 0xBD                                   # bsr rcx, rcx
+      a.modReg(RCX, RCX)
+      a.loadImm(RAX, 63)
+      a.rr(0x2B, RAX, RCX)
+      a.bindLabel(done)
+      a.keepInt(s, inst.dst, RAX)
+    of irBitCtz:
+      let done = a.newLabel
+      a.intTo(s, inst.a, RCX)
+      a.loadImm(RAX, 64)
+      a.test(RCX)
+      a.jumpIf(ccE, done)
+      a.rex(true, RAX, 0, RCX)
+      a.put 0x0F, 0xBC                                   # bsf rax, rcx
+      a.modReg(RAX, RCX)
+      a.bindLabel(done)
+      a.keepInt(s, inst.dst, RAX)
+    of irBitPopcnt:
+      # Portable baseline x86-64 SWAR popcount (no SSE4.2 POPCNT required).
+      a.intTo(s, inst.a, RAX)
+      a.movReg(RCX, RAX)
+      a.shiftRight(RCX, 1)
+      a.loadImm(RDX, 0x5555555555555555'i64)
+      a.rr(0x23, RCX, RDX)
+      a.rr(0x2B, RAX, RCX)
+      a.movReg(RCX, RAX)
+      a.shiftRight(RCX, 2)
+      a.loadImm(RDX, 0x3333333333333333'i64)
+      a.rr(0x23, RAX, RDX)
+      a.rr(0x23, RCX, RDX)
+      a.rr(0x03, RAX, RCX)
+      a.movReg(RCX, RAX)
+      a.shiftRight(RCX, 4)
+      a.rr(0x03, RAX, RCX)
+      a.loadImm(RDX, 0x0F0F0F0F0F0F0F0F'i64)
+      a.rr(0x23, RAX, RDX)
+      a.loadImm(RDX, 0x0101010101010101'i64)
+      a.rex(true, RAX, 0, RDX)
+      a.put 0x0F, 0xAF                                   # imul rax, rdx
+      a.modReg(RAX, RDX)
+      a.shiftRight(RAX, 56)
       a.keepInt(s, inst.dst, RAX)
     of irFAdd, irFSub, irFMul, irFDiv: a.floatArithmetic(s, inst)
     of irFSqrt: a.rootOf(s, inst)
@@ -969,6 +1059,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       a.modReg(RAX, RAX)
       a.keepInt(s, inst.dst, RAX)
     of irStrCmp: a.compareStrs(s, inst)
+    of irStrAffix: a.strAffix(s, inst)
     of irJmp:
       if i + 1 >= s.fn.code.len or s.fn.code[i + 1].op != irLabel or
           s.fn.code[i + 1].target != inst.target:

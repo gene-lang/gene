@@ -12073,7 +12073,7 @@ type HeapLayout* = object
   ## heap object, and the tags of the values it tests.
   valid*: bool             ## a List, a Map and an instance read back right
   strings*, buffers*: bool ## and so does a Str, a packed Buffer
-  listItems*, mapEntries*, nodeProps*, nodeHead*, nodeConstructing*: int
+  listItems*, listItemsKind*, mapEntries*, nodeProps*, nodeHead*, nodeConstructing*: int
   strText*: int            ## its length, then a pointer to a block whose bytes
                            ## follow one word
   objKind*, bufStorage*: int
@@ -12111,6 +12111,7 @@ proc heapLayout*(): HeapLayout =
   let m = cast[ptr GeneMap](payload(map))
   let n = cast[ptr GeneNode](payload(node))
   result.listItems = cast[int](addr l.items) - payload(list)
+  result.listItemsKind = cast[int](addr l.itemsKind) - payload(list)
   result.mapEntries = cast[int](addr m.entries.data) - payload(map)
   result.nodeProps = cast[int](addr n.props.data) - payload(node)
   result.nodeHead = cast[int](addr n.head) - payload(node)
@@ -12151,7 +12152,10 @@ proc heapLayout*(): HeapLayout =
       int(word(payload(buffer) + result.bufItems + 8)) + 8)
     result.buffers = packed[0] == -3 and packed[1] == 4
   let items = int(word(payload(list) + result.listItems + 8))
+  list.noteListItemsKind(vkInt)
   result.valid = word(payload(list) + result.listItems) == 2 and
+    result.listItemsKind in 0 ..< 4096 and
+    cast[ptr uint8](payload(list) + result.listItemsKind)[] == uint8(ord(vkInt)) + 1 and
     word(items + 8) == newInt(5).bits and word(items + 16) == newInt(6).bits and
     word(payload(node) + result.nodeHead) == head.bits and
     cast[ptr uint8](payload(node) + result.nodeConstructing)[] == 0

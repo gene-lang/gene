@@ -455,6 +455,7 @@ type
     ## A function's standing with the JIT. Runtime-only: never serialized, and
     ## never copied to another prototype, whose bytecode may differ.
     code*: JitSlot
+    codes*: seq[JitSlot]     ## bounded cache for polymorphic whole-call entries
     id*: uint64              ## identity for guards; 0 until one is needed
     phase*: JitPhase         ## of whole calls
     loopPhase*: JitPhase     ## of entering a loop that is already running
@@ -463,6 +464,9 @@ type
                              ## code, so a `^^jit` body is not tried again
     heat*: int32             ## calls, self calls and loop iterations so far
     loopCode*: JitSlot       ## entered at a loop header instead of a call
+    loopCodes*: seq[JitSlot] ## bounded cache of compiled loop entries / headers
+    rejectedLoops*: seq[int32] ## loop header IPs that permanently failed
+    loopHeaderFails*: seq[tuple[ip: int32, tries: uint8]] ## per-header transient fails
 
   JitRegionState* = object
     ## A `$jit` body's standing. Runtime-only, like `JitState`.

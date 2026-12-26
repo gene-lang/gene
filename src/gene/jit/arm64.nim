@@ -642,6 +642,47 @@ proc compareStrs(a: var Asm, s: FnState, inst: IrInst) =
   a.bindLabel(done)
   a.finish(s, inst.dst, d)
 
+proc strAffix(a: var Asm, s: FnState, inst: IrInst) =
+  ## starts_with? (`cEq`) or ends_with? (`cNe`) on two Strs.
+  let matched = a.newLabel
+  let missed = a.newLabel
+  let done = a.newLabel
+  let loop = a.newLabel
+  template indexed(base: uint32, t, n, m: int) =
+    a.put base or uint32(m) shl 16 or uint32(n) shl 5 or uint32(t)
+  template compare(n, m: int) = a.rrr(0xEB00001F'u32, 0, n, m)
+  let x = a.intIn(s, inst.a, Scratch0)
+  let y = a.intIn(s, inst.b, Scratch1)
+  a.payload(0, x)
+  a.payload(1, y)
+  a.ldr(2, 0, layout.strText)                            # hayLen
+  a.ldr(3, 1, layout.strText)                            # nedLen
+  a.jumpZero(3, matched, zero = true)
+  compare(2, 3)
+  a.jumpIf(ccLo, missed)
+  a.ldr(0, 0, layout.strText + 8)
+  a.ldr(1, 1, layout.strText + 8)
+  a.addImm(0, 0, 8)
+  a.addImm(1, 1, 8)
+  if inst.cond == cNe:                                   # ends_with?
+    a.rrr(0xCB000000'u32, 2, 2, 3)                       # sub x2, x2, x3
+    a.rrr(0x8B000000'u32, 0, 0, 2)                       # add x0, x0, x2
+  a.bindLabel(loop)
+  a.subImm(3, 3, 1)
+  indexed(0x38606800'u32, 5, 0, 3)                       # ldrb w5, [x0, x3]
+  indexed(0x38606800'u32, 6, 1, 3)                       # ldrb w6, [x1, x3]
+  compare(5, 6)
+  a.jumpIf(ccNe, missed)
+  a.jumpZero(3, loop, zero = false)
+  let d = s.destination(inst.dst, Scratch0)
+  a.bindLabel(matched)
+  a.loadImm(d, 1)
+  a.jump(done)
+  a.bindLabel(missed)
+  a.loadImm(d, 0)
+  a.bindLabel(done)
+  a.finish(s, inst.dst, d)
+
 proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
                   entries: openArray[int], bailLabel, fullLabel: int): bool =
   var s = FnState(fn: functions[index], bailLabel: bailLabel,
@@ -713,6 +754,9 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
     of irField, irNoField: a.readField(s, inst)
     of irCheckType: a.checkType(s, inst)
     of irCheckBufElem: a.checkBufElem(s, inst)
+    of irCheckListKind:
+      a.payload(0, a.intIn(s, inst.a, Scratch0))
+      a.checkByte(s, layout.listItemsKind, int(inst.key))
     of irUnboxInt, irUnboxFloat, irUnboxBool, irUnboxNil, irUnboxHeap:
       a.unbox(s, inst)
     of irBail: a.jump(s.bailLabel)
@@ -737,16 +781,40 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
       let d = s.destination(inst.dst, Scratch0)
       a.rrr(0xAA200000'u32, d, ZR, m)                    # orn d, xzr, m (mvn)
       a.finish(s, inst.dst, d)
-    of irBitShl, irBitShr, irBitSar:
+    of irBitShl, irBitShr, irBitSar, irBitRotl, irBitRotr:
       let n = a.intIn(s, inst.a, Scratch0)
       let m = a.intIn(s, inst.b, Scratch1)
       a.put 0xF101001F'u32 or uint32(m) shl 5            # cmp m, #64
       a.jumpIf(ccHs, s.bailLabel)
       let d = s.destination(inst.dst, Scratch0)
-      a.rrr((case inst.op
-             of irBitShl: 0x9AC02000'u32                 # lslv
-             of irBitShr: 0x9AC02400'u32                 # lsrv
-             else: 0x9AC02800'u32), d, n, m)             # asrv
+      if inst.op == irBitRotl:
+        a.rrr(0xCB000000'u32, 0, ZR, m)                  # neg x0, m
+        a.rrr(0x9AC02C00'u32, d, n, 0)                   # rorv d, n, x0
+      else:
+        a.rrr((case inst.op
+               of irBitShl: 0x9AC02000'u32               # lslv
+               of irBitShr: 0x9AC02400'u32               # lsrv
+               of irBitSar: 0x9AC02800'u32               # asrv
+               else: 0x9AC02C00'u32), d, n, m)           # rorv
+      a.finish(s, inst.dst, d)
+    of irBitClz:
+      let n = a.intIn(s, inst.a, Scratch0)
+      let d = s.destination(inst.dst, Scratch0)
+      a.put 0xDAC01000'u32 or uint32(n) shl 5 or uint32(d)  # clz d, n
+      a.finish(s, inst.dst, d)
+    of irBitCtz:
+      let n = a.intIn(s, inst.a, Scratch0)
+      let d = s.destination(inst.dst, Scratch0)
+      a.put 0xDAC00000'u32 or uint32(n) shl 5 or uint32(Scratch0)   # rbit x16, n
+      a.put 0xDAC01000'u32 or uint32(Scratch0) shl 5 or uint32(d)   # clz d, x16
+      a.finish(s, inst.dst, d)
+    of irBitPopcnt:
+      let n = a.intIn(s, inst.a, Scratch0)
+      let d = s.destination(inst.dst, Scratch0)
+      a.put 0x9E670000'u32 or uint32(n) shl 5 or uint32(FScratch0)         # fmov d30, n
+      a.put 0x0E205800'u32 or uint32(FScratch0) shl 5 or uint32(FScratch0) # cnt v30.8b, v30.8b
+      a.put 0x0E31B800'u32 or uint32(FScratch0) shl 5 or uint32(FScratch0) # addv b30, v30.8b
+      a.put 0x9E660000'u32 or uint32(FScratch0) shl 5 or uint32(d)         # fmov d, d30
       a.finish(s, inst.dst, d)
     of irFAdd, irFSub, irFMul, irFDiv:
       let n = a.floatIn(s, inst.a, FScratch0)
@@ -797,6 +865,7 @@ proc emitFunction(a: var Asm, functions: openArray[IrFunction], index: int,
         a.cset(d, floatCC(inst.cond))
       a.finish(s, inst.dst, d)
     of irStrCmp: a.compareStrs(s, inst)
+    of irStrAffix: a.strAffix(s, inst)
     of irJmp:
       if i + 1 >= s.fn.code.len or s.fn.code[i + 1].op != irLabel or
           s.fn.code[i + 1].target != inst.target:
